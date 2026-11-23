@@ -568,7 +568,8 @@ mod tests {
             shared::limbs::{widest_injective_int_bits, witness_limb_bits},
             wide_witness_ints::{
                 rewriter::{
-                    division::EuclideanDivision, product::UnsignedProduct, sign::SignedProduct,
+                    division::EuclideanDivision, modular_product::ModularProduct,
+                    product::UnsignedProduct, sign::SignedProduct,
                 },
                 test_utils::bn254,
             },
@@ -590,6 +591,7 @@ mod tests {
             for bits in [h + 1, 2 * h, 3 * h - 1, 320, 1000, 16384] {
                 let limbs = LimbLayout::new(bits, h);
                 let full = Factor::full(limbs);
+                let quotient = Factor::full(LimbLayout::new(2 * bits, h));
                 let one_limb = one_limb(limbs);
                 for (first, factors) in [(&full, "full"), (&one_limb, "one-limb")] {
                     let identities = [
@@ -605,6 +607,11 @@ mod tests {
                         (
                             EuclideanDivision.instantiate(injective, (first, &full, &full, &full)),
                             "EuclideanDivision",
+                        ),
+                        (
+                            ModularProduct
+                                .instantiate(injective, (first, &full, &quotient, &full, &full)),
+                            "ModularProduct",
                         ),
                     ];
                     for (identity, shape) in identities {
