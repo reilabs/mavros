@@ -10,16 +10,14 @@ mod lower;
 
 /// An identity as the limb config judges it.
 pub(in super::super) trait IdentityShape: Debug + Sync {
-    /// Whether the identity holds over operands cut as `layout`.
-    fn does_identity_hold(&self, layout: LimbLayout, injective: usize) -> bool;
+    /// Whether the identity holds over operands of `bits`, cut into limbs of `limb_bits`.
+    fn does_identity_hold(&self, bits: usize, limb_bits: usize, injective: usize) -> bool;
 }
 
 /// Every identity is judged by laying out its own terms, over full-range factors.
 impl<T: IdentityTemplate> IdentityShape for T {
-    fn does_identity_hold(&self, layout: LimbLayout, injective: usize) -> bool {
-        let full = Factor::full(layout);
-        let (terms, target) = self.largest_terms(&full);
-        chain_layout(&terms, target, injective).is_some()
+    fn does_identity_hold(&self, bits: usize, limb_bits: usize, injective: usize) -> bool {
+        self.largest_layout(bits, limb_bits, injective).is_some()
     }
 }
 
@@ -32,8 +30,9 @@ pub(super) trait IdentityTemplate: Copy + Debug + Sync {
     /// Its terms over `factors`, and the target they are held to.
     fn terms<'a>(self, factors: Self::Factors<'a>) -> (Vec<Term<'a>>, Option<Target<'a>>);
 
-    /// Its terms at their largest, over `full`, a full-range factor.
-    fn largest_terms<'a>(self, full: &'a Factor) -> (Vec<Term<'a>>, Option<Target<'a>>);
+    /// Its layout at its largest, or [`None`] where the field cannot hold it.
+    fn largest_layout(self, bits: usize, limb_bits: usize, injective: usize)
+    -> Option<ChainLayout>;
 
     /// The identity this lays out over `factors`; or [`None`] where the field cannot hold it.
     fn instantiate<'a>(
@@ -130,6 +129,11 @@ impl PolynomialIdentity<'_> {
 
     pub(super) fn hint_bits(&self) -> usize {
         self.layout.hint_bits
+    }
+
+    /// How its carry chain is laid out, outliving the factors it was built over.
+    pub(super) fn into_layout(self) -> ChainLayout {
+        self.layout
     }
 }
 
@@ -381,7 +385,7 @@ pub(super) enum Limb {
 
 /// How an identity is cut into blocks.
 #[derive(Clone)]
-struct ChainLayout {
+pub(super) struct ChainLayout {
     /// The carries the chain commits.
     num_committed_carries: usize,
 
