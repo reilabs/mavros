@@ -74,6 +74,10 @@ names the Freigen commit and the Lean definition it came from. A failure test li
 it runs with a wrong input or `return`. Their circuit and binary sizes are in `STATUS.md` with the
 Noir tests'.
 
+Pass `--only-failing <status-file>` to run only the tests that report names as failing on a selected
+field, for example `--field goldilocks --only-failing STATUS.md --output STATUS-goldilocks.md`. The
+report written holds only those tests, so it needs `--output` too, away from the baseline.
+
 To investigate one package and field, run
 `cargo run --bin test-runner -- --run-single <package-path> --field <field>` inside the devshell.
 `--check-determinism` takes `--field` too, and checks every field without it. Library callers name
