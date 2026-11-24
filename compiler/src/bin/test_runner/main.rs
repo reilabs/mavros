@@ -138,6 +138,13 @@ fn main() {
         only.is_empty() || args.iter().any(|arg| arg == "--output"),
         "--only writes a partial report, so it needs --output"
     );
+    // `--only-failing <status-file>`: run only the tests that report names as failing on a field
+    // being run. The report covers those tests alone, as with `--only`.
+    let only_failing = parse_only_failing_arg(&args);
+    assert!(
+        only_failing.is_none() || args.iter().any(|arg| arg == "--output"),
+        "--only-failing writes a partial report, so it needs --output"
+    );
     run_parent(
         &output_path,
         jobs,
@@ -145,6 +152,7 @@ fn main() {
         &only,
         analyze,
         &fields,
+        only_failing.as_deref(),
     );
 }
 
@@ -194,7 +202,7 @@ fn parse_expected_error_arg(args: &[String]) -> Option<&str> {
 }
 
 /// The flags a full run takes that are followed by a value.
-const PARENT_VALUE_FLAGS: &[&str] = &["--output", "--jobs", "--field", "--only"];
+const PARENT_VALUE_FLAGS: &[&str] = &["--output", "--jobs", "--field", "--only", "--only-failing"];
 
 /// The flags a full run takes alone.
 const PARENT_SWITCHES: &[&str] = &["--analyze-r1cs"];
@@ -265,6 +273,15 @@ fn parse_only_args(args: &[String]) -> Vec<String> {
 /// The first nonzero exit code among `codes`, or 0 when every one succeeded.
 fn first_failure(codes: impl IntoIterator<Item = i32>) -> i32 {
     codes.into_iter().find(|&code| code != 0).unwrap_or(0)
+}
+
+/// The report named by `--only-failing <status-file>`, whose failing tests the run is limited to.
+fn parse_only_failing_arg(args: &[String]) -> Option<PathBuf> {
+    let index = args.iter().position(|arg| arg == "--only-failing")?;
+    let path = args
+        .get(index + 1)
+        .expect("--only-failing requires the path of a status report");
+    Some(PathBuf::from(path))
 }
 
 /// The field `--field` names, or `None` without the flag.
@@ -382,6 +399,7 @@ fn run_parent(
     only: &[String],
     analyze: bool,
     fields: &[FieldId],
+    only_failing: Option<&Path>,
 ) {
     let mut entries: Vec<TestEntry> = Vec::new();
 
@@ -441,6 +459,17 @@ fn run_parent(
     );
     apply_test_expectation_overrides(&mut entries);
     select_tests(&mut entries, only);
+
+    if let Some(baseline_path) = only_failing {
+        let baseline = parse_status_table(baseline_path);
+        validate_layout(&baseline, baseline_path);
+        let failing = failing_tests(&baseline, fields);
+        entries.retain(|entry| failing.contains(&entry.display_name));
+        if entries.is_empty() {
+            eprintln!("No test fails in {}", baseline_path.display());
+            return;
+        }
+    }
 
     // Build the wasm runtime once before spawning workers and hand children the artifact path.
     // If children built it themselves, their `cargo metadata`/`cargo build` invocations would

@@ -227,6 +227,23 @@ pub(crate) fn row_is_ignored(table: &StatusTable, row: &ParsedRow) -> bool {
         .all(|column| table.cell(row, column) == Some("➖"))
 }
 
+/// The tests with a stage `table` reports as unhandled on one of `fields`. A test that fails on one
+/// field is selected for every field, so each field's report keeps the same test list.
+pub(crate) fn failing_tests(table: &StatusTable, fields: &[FieldId]) -> HashSet<String> {
+    table
+        .rows
+        .iter()
+        .filter(|row| fields.iter().any(|field| field.name() == row.field))
+        .filter(|row| !row_is_ignored(table, row))
+        .filter(|row| {
+            REGRESSION_COLS
+                .iter()
+                .any(|column| !table.cell(row, column).is_some_and(cell_is_handled))
+        })
+        .map(|row| row.name.clone())
+        .collect()
+}
+
 pub(crate) fn check_regression(baseline_path: &Path, current_path: &Path) -> i32 {
     let baseline = parse_status_table(baseline_path);
     let current = parse_status_table(current_path);

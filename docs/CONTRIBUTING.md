@@ -74,6 +74,10 @@ mark with a file, such as one of Noir's programs, takes its expectation from the
 tests. To run a few tests into a partial report, pass `--only <test>` (repeatable) with
 `--output <path>`.
 
+Pass `--only-failing <status-file>` to run only the tests that report names as failing on a selected
+field, for example `--field goldilocks --only-failing STATUS.md --output STATUS-goldilocks.md`. The
+report written holds only those tests, so it needs `--output` too, away from the baseline.
+
 To investigate one package and field, run
 `cargo run --bin test-runner -- --run-single <package-path> --field <field>` inside the devshell.
 `--check-determinism` takes `--field` too, and checks every field without it. Library callers name

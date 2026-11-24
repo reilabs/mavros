@@ -1112,27 +1112,67 @@ fn info_lines_are_ignored_but_analysis_is_captured() {
     );
 }
 
-fn single_row_status(name: &str, stage_cell: &str) -> String {
-    let row: Vec<_> = STATUS_COLUMNS
-        .iter()
-        .map(|column| match *column {
-            "Test" => name,
-            "Field" => "bn254",
-            "Rows"
-            | "Cols"
-            | "Bytecode Size"
-            | "VM Debug Sidecar Size"
-            | "WASM Size"
-            | "WASM Debug Sidecar Size" => "-",
-            _ => stage_cell,
-        })
-        .collect();
-    format!(
-        "| {} |\n| {} |\n| {} |\n",
+/// A report of `(test, field, stage cell)` rows, every stage of a row holding its cell.
+fn status_rows(rows: &[(&str, &str, &str)]) -> String {
+    let mut report = format!(
+        "| {} |\n| {} |\n",
         STATUS_COLUMNS.join(" | "),
         vec!["---"; STATUS_COLUMNS.len()].join(" | "),
-        row.join(" | "),
-    )
+    );
+    for &(name, field, stage_cell) in rows {
+        let row: Vec<_> = STATUS_COLUMNS
+            .iter()
+            .map(|column| match *column {
+                "Test" => name,
+                "Field" => field,
+                "Rows"
+                | "Cols"
+                | "Bytecode Size"
+                | "VM Debug Sidecar Size"
+                | "WASM Size"
+                | "WASM Debug Sidecar Size" => "-",
+                _ => stage_cell,
+            })
+            .collect();
+        report.push_str(&format!("| {} |\n", row.join(" | ")));
+    }
+    report
+}
+
+fn single_row_status(name: &str, stage_cell: &str) -> String {
+    status_rows(&[(name, "bn254", stage_cell)])
+}
+
+#[test]
+fn only_failing_selects_the_tests_failing_on_a_selected_field() {
+    let args = lines(&["test-runner", "--only-failing", "STATUS.md"]);
+    assert_eq!(
+        parse_only_failing_arg(&args),
+        Some(PathBuf::from("STATUS.md"))
+    );
+    assert_eq!(parse_only_failing_arg(&lines(&["test-runner"])), None);
+
+    let table = parse_status_content(&status_rows(&[
+        ("passes", "bn254", "✅"),
+        ("passes", "goldilocks", "N/A"),
+        ("fails_on_goldilocks", "bn254", "✅"),
+        ("fails_on_goldilocks", "goldilocks", "❌"),
+        ("crashes_on_bn254", "bn254", "💥"),
+        ("crashes_on_bn254", "goldilocks", "✅"),
+        ("ignored", "bn254", "➖"),
+        ("ignored", "goldilocks", "➖"),
+    ]));
+    let failing = |fields: &[FieldId]| {
+        let mut names: Vec<_> = failing_tests(&table, fields).into_iter().collect();
+        names.sort();
+        names
+    };
+    assert_eq!(failing(&[FieldId::Goldilocks]), ["fails_on_goldilocks"]);
+    assert_eq!(failing(&[FieldId::Bn254]), ["crashes_on_bn254"]);
+    assert_eq!(
+        failing(&FieldId::ALL),
+        ["crashes_on_bn254", "fails_on_goldilocks"]
+    );
 }
 
 #[test]
