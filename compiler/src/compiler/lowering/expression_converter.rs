@@ -9,6 +9,7 @@ use noirc_frontend::{
         Assign, Binary, Definition, Expression, For, FuncId as AstFuncId, GlobalId, Ident, If,
         Index, LValue, Let, Literal, LocalId, Match, MatchCase, Type as AstType, While,
     },
+    shared::Builtin,
 };
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
@@ -993,7 +994,7 @@ impl<'a> ExpressionConverter<'a> {
             Expression::Call(call) => {
                 if let Expression::Ident(ident) = call.func.as_ref() {
                     if let Definition::Builtin(name) = &ident.definition {
-                        if name == "is_unconstrained" {
+                        if name.name() == "is_unconstrained" {
                             return Some(self.in_unconstrained);
                         }
                     }
@@ -1887,8 +1888,15 @@ impl<'a> ExpressionConverter<'a> {
                     }
                     // Builtin/LowLevel calls handle their own argument conversion
                     // since some arguments (e.g. string messages) must be skipped
-                    Definition::Builtin(name) => self.convert_builtin_call(name, call, b),
-                    Definition::LowLevel(name) => self.convert_lowlevel_call(name, call, b),
+                    Definition::Builtin(builtin) => {
+                        // Noir resolves a `#[builtin]` name against a closed list, so a Mavros
+                        // intrinsic is declared under `black_box` and named by its declaration.
+                        let intrinsic = matches!(builtin, Builtin::BlackBoxHint)
+                            .then(|| self.try_convert_mavros_intrinsic(&ident.name, call, b))
+                            .flatten();
+                        intrinsic.or_else(|| self.convert_builtin_call(builtin.name(), call, b))
+                    }
+                    Definition::LowLevel(name) => self.convert_lowlevel_call(name.name(), call, b),
                     Definition::Oracle { name, .. } if name == "print" => None,
                     // Defense in depth for hand-built programs; source calls are rejected
                     // by the frontend before reaching this lowering.
@@ -2190,19 +2198,14 @@ impl<'a> ExpressionConverter<'a> {
     fn convert_lowlevel_call(
         &mut self,
         name: &str,
-        call: &noirc_frontend::monomorphization::ast::Call,
-        b: &mut HLFunctionBuilder<'_>,
+        _call: &noirc_frontend::monomorphization::ast::Call,
+        _b: &mut HLFunctionBuilder<'_>,
     ) -> Option<ValueId> {
-        // Handle mavros intrinsics directly
-        if let Some(result) = self.try_convert_mavros_intrinsic(name, call, b) {
-            return Some(result);
-        }
-
         todo!("LowLevel function '{}' not yet supported", name)
     }
 
-    /// Handle mavros-specific foreign functions directly in SSA, without
-    /// requiring a Noir replacement crate.
+    /// Lower a call to the Mavros intrinsic that `mavros_stdlib/mavros.nr` declares as `name`
+    /// directly in SSA, without requiring a Noir replacement crate. `None` for any other name.
     fn try_convert_mavros_intrinsic(
         &mut self,
         name: &str,

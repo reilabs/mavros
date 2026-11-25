@@ -6,6 +6,7 @@ use super::*;
 fn string_abi(param_names: &[&str], has_return: bool) -> Abi {
     let string = AbiType::String { length: 2 };
     Abi {
+        abi_version: noirc_abi::ABI_VERSION,
         parameters: param_names
             .iter()
             .map(|name| AbiParameter {
