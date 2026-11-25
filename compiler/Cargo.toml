@@ -13,14 +13,14 @@ mavros-wasm-layout.workspace = true
 
 # The Noir crates that the compiler depends on (worldfnd/noir provekit-v2).
 # Keep every crate pinned to the same revision for wide-integer frontend support.
-acvm = { git = "https://github.com/worldfnd/noir.git", rev = "8276827cd05ebcd3cb9819e6211b56ab8a7644dd", package = "acvm" }
-fm = { git = "https://github.com/worldfnd/noir.git", rev = "8276827cd05ebcd3cb9819e6211b56ab8a7644dd", package = "fm" }
-nargo = { git = "https://github.com/worldfnd/noir.git", rev = "8276827cd05ebcd3cb9819e6211b56ab8a7644dd", package = "nargo" }
-nargo_toml = { git = "https://github.com/worldfnd/noir.git", rev = "8276827cd05ebcd3cb9819e6211b56ab8a7644dd", package = "nargo_toml" }
-noirc_abi = { git = "https://github.com/worldfnd/noir.git", rev = "8276827cd05ebcd3cb9819e6211b56ab8a7644dd", package = "noirc_abi" }
-noirc_driver = { git = "https://github.com/worldfnd/noir.git", rev = "8276827cd05ebcd3cb9819e6211b56ab8a7644dd", package = "noirc_driver" }
-noirc_errors = { git = "https://github.com/worldfnd/noir.git", rev = "8276827cd05ebcd3cb9819e6211b56ab8a7644dd", package = "noirc_errors" }
-noirc_frontend = { git = "https://github.com/worldfnd/noir.git", rev = "8276827cd05ebcd3cb9819e6211b56ab8a7644dd", package = "noirc_frontend" }
+acvm = { path = "../../noir/acvm-repo/acvm" }
+fm = { path = "../../noir/compiler/fm" }
+nargo = { path = "../../noir/tooling/nargo" }
+nargo_toml = { path = "../../noir/tooling/nargo_toml" }
+noirc_abi = { path = "../../noir/tooling/noirc_abi" }
+noirc_driver = { path = "../../noir/compiler/noirc_driver" }
+noirc_errors = { path = "../../noir/compiler/noirc_errors" }
+noirc_frontend = { path = "../../noir/compiler/noirc_frontend" }
 
 # The rest of the dependencies
 ark-ff.workspace = true
