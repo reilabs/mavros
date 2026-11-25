@@ -1,5 +1,5 @@
 [package]
-name = "to_le_bytes_past_the_element_fails"
+name = "to_le_bytes_past_the_element"
 type = "bin"
 authors = [""]
 
