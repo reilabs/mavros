@@ -12,21 +12,30 @@ use crate::compiler::{
         },
     },
 };
-use mavros_artifacts::FieldConfig;
 use mavros_int_semantics::IntBits;
 
-/// Whether a witnessed `to_bits` of `count` bits asks for more bits than a `field` element has.
-fn witness_to_bits_too_wide(count: usize, field: FieldConfig) -> bool {
-    count > field.field_bit_size() as usize
-}
-
-/// Whether a witnessed `to_radix` of `count` bytes asks for more bytes than a `field` element
-/// occupies.
+/// `digits` extended to `count` digits of `bits` bits each, with zeroes at its significant end.
 ///
-/// Unlike bits, the top byte may be only partially occupied (BN254 needs 32 bytes). Wider
-/// zero-padded decompositions need an explicit field-agnostic contract.
-fn witness_to_radix_too_wide(count: usize, field: FieldConfig) -> bool {
-    count > (field.field_bit_size() as usize).div_ceil(8)
+/// A field element has no digits past the modulus's own, so a decomposition into more of them
+/// witnesses only those, and the rest are this constant.
+fn zero_extend_digits(
+    b: &mut HLBlockEmitter<'_>,
+    digits: Vec<ValueId>,
+    bits: usize,
+    count: usize,
+    endianness: Endianness,
+) -> Vec<ValueId> {
+    let padding = count - digits.len();
+    if padding == 0 {
+        return digits;
+    }
+    let zero = b.int_const(IntBits::zero(bits));
+    let zero = b.cast_to_witness_of(zero);
+    let zeroes = vec![zero; padding];
+    match endianness {
+        Endianness::Little => digits.into_iter().chain(zeroes).collect(),
+        Endianness::Big => zeroes.into_iter().chain(digits).collect(),
+    }
 }
 
 pub struct LowerWitnessFieldOps {}
@@ -289,40 +298,12 @@ impl LowerWitnessFieldOps {
         }
     }
 
-    /// Lower a decomposition into more digits than a field element has to a false assert and a
-    /// dummy value.
-    ///
-    /// Decomposition fails rather than pads: a wider one needs a decision on how its leading
-    /// zeroes fit the field-agnostic lowering contract.
-    fn wider_than_the_field(
-        b: &mut HLBlockEmitter<'_>,
-        guard: Option<ValueId>,
-        result: ValueId,
-        count: usize,
-        digit_bits: usize,
-    ) {
-        let lhs = b.field_const(b.field().zero());
-        let rhs = b.field_const(b.field().one());
-        b.emit_guarded(
-            guard,
-            OpCode::AssertCmp {
-                kind: CmpKind::Eq,
-                lhs,
-                rhs,
-            },
-        );
-        let digits = Type::witness_of(Type::int(digit_bits)).array_of(count);
-        let default = b.default_value(&digits);
-        b.emit(OpCode::Cast {
-            result,
-            value: default,
-            target: CastTarget::Nop,
-        });
-    }
-
     /// Lower the bit-decomposition builtin. The builtin is designed to provide a raw decomposition,
     /// so this intentionally adds no canonicity check. That check is provided in unconstrained Noir
     /// code by the user-facing `to_le_bits`/`to_be_bits` wrappers.
+    ///
+    /// A `count` past the bits of a field element decomposes the element into its own bits and
+    /// zero-extends them, as the pure decomposition does.
     fn lower_to_bits(
         &self,
         b: &mut HLBlockEmitter<'_>,
@@ -336,16 +317,14 @@ impl LowerWitnessFieldOps {
         if !context.types().get_value_type(value).is_witness_of() {
             return false;
         }
-        if witness_to_bits_too_wide(count, b.field()) {
-            Self::wider_than_the_field(b, guard, result, count, 1);
-            return true;
-        }
+        // The bits the element has. Any others asked for are zero, and take no witness.
+        let digits = count.min(b.field().field_bit_size() as usize);
 
         // Compute the decomposition in witgen, then bind each hinted bit to a fresh circuit
         // witness. WitnessWriteToFresh removes this hint chain from the R1CS pipeline later.
         let pure_value = b.value_of(value);
-        let hint = b.to_bits(pure_value, endianness, count);
-        let mut witnesses = vec![ValueId(0); count];
+        let hint = b.to_bits(pure_value, endianness, digits);
+        let mut witnesses = vec![ValueId(0); digits];
 
         let guard_field = guard
             .map(|condition| b.ensure_field(condition, context.types().get_value_type(condition)));
@@ -357,8 +336,8 @@ impl LowerWitnessFieldOps {
         // Horner evaluation must visit the most-significant output bit first. The output array
         // itself retains the endianness requested by the source program.
         let visit_order: Box<dyn Iterator<Item = usize>> = match endianness {
-            Endianness::Little => Box::new((0..count).rev()),
-            Endianness::Big => Box::new(0..count),
+            Endianness::Little => Box::new((0..digits).rev()),
+            Endianness::Big => Box::new(0..digits),
         };
         for i in visit_order {
             let idx = b.int_const(IntBits::from_u128(32, i as u128));
@@ -386,6 +365,7 @@ impl LowerWitnessFieldOps {
             .into_iter()
             .map(|bit| b.cast_to(CastTarget::Int(1), bit))
             .collect();
+        let bit_elems = zero_extend_digits(b, bit_elems, 1, count, endianness);
         b.emit(OpCode::MkSeq {
             result,
             elems: bit_elems,
@@ -397,7 +377,8 @@ impl LowerWitnessFieldOps {
 
     /// Lower the radix-decomposition builtin. Like `lower_to_bits`, this is designed to provide a
     /// raw decomposition with no canonicity check; unconstrained Noir code in the user-facing
-    /// `to_le_bytes`/`to_be_bytes` wrappers provides that check.
+    /// `to_le_bytes`/`to_be_bytes` wrappers provides that check. A `count` past the bytes of a
+    /// field element zero-extends its own bytes too.
     fn lower_to_radix(
         &self,
         b: &mut HLBlockEmitter<'_>,
@@ -460,13 +441,13 @@ impl LowerWitnessFieldOps {
             return true;
         }
 
-        if witness_to_radix_too_wide(count, b.field()) {
-            Self::wider_than_the_field(b, guard, result, count, 8);
-            return true;
-        }
+        // The bytes the element occupies, the top one possibly in part. Any others asked for are
+        // zero, and take no witness.
+        let digits = count.min((b.field().field_bit_size() as usize).div_ceil(8));
+        let padding = count - digits;
 
         let pure_value = b.value_of(value);
-        let hint = b.to_radix(pure_value, radix, endianness, count);
+        let hint = b.to_radix(pure_value, radix, endianness, digits);
         let no_sum = b.field_const(b.field().zero());
         let guard_field = guard
             .map(|condition| b.ensure_field(condition, context.types().get_value_type(condition)));
@@ -487,13 +468,27 @@ impl LowerWitnessFieldOps {
             (byte_wit, b.uadd(shift_prev_res, byte_wit))
         };
 
+        // Where a byte of the hint goes in the output: past the zeroes, which come first when the
+        // most significant byte does.
+        let shift = match endianness {
+            Endianness::Big if padding > 0 => {
+                Some(b.int_const(IntBits::from_u128(32, padding as u128)))
+            }
+            _ => None,
+        };
+        let place = |b: &mut HLBlockEmitter<'_>, idx: ValueId| match shift {
+            Some(shift) => b.uadd(idx, shift),
+            None => idx,
+        };
+
         // The sum of the bytes, and the instruction that binds `result` to them.
-        let (sum, binding) = if count >= MIN_LOOPED_RUN {
+        let (sum, binding) = if digits >= MIN_LOOPED_RUN {
             // The first byte is taken before the loop, so the sum enters it already a witness: a
             // zero cast to a witness would leave a zero term in the recomposition. The array starts
-            // witness-typed for the same reason, so entering the loop converts nothing.
+            // witness-typed for the same reason, so entering the loop converts nothing. It starts
+            // as zeroes, which is what the bytes past the element's own stay.
             let (first, next) = match endianness {
-                Endianness::Little => (count - 1, count - 2),
+                Endianness::Little => (digits - 1, digits - 2),
                 Endianness::Big => (0, 1),
             };
             let first = b.int_const(IntBits::from_u128(32, first as u128));
@@ -506,10 +501,11 @@ impl LowerWitnessFieldOps {
             let zero = b.cast_to_witness_of(zero);
             let no_bytes = b.mk_repeated(zero, SequenceTargetType::Array(count), count, byte_type);
             let first_byte = b.cast_to(CastTarget::Int(8), first_byte);
-            let bytes = b.array_set(no_bytes, first, first_byte);
+            let first_place = place(b, first);
+            let bytes = b.array_set(no_bytes, first_place, first_byte);
 
             let results = b.build_counted_loop(
-                count - 1,
+                digits - 1,
                 vec![
                     (first_sum, Type::witness_of(Type::field())),
                     (bytes, bytes_type),
@@ -521,7 +517,8 @@ impl LowerWitnessFieldOps {
                     };
                     let (byte_wit, sum) = take_byte(b, idx, state[0]);
                     let byte = b.cast_to(CastTarget::Int(8), byte_wit);
-                    vec![sum, b.array_set(state[1], idx, byte)]
+                    let place = place(b, idx);
+                    vec![sum, b.array_set(state[1], place, byte)]
                 },
             );
             let binding = OpCode::Cast {
@@ -532,10 +529,10 @@ impl LowerWitnessFieldOps {
             (results[0], binding)
         } else {
             let visit_order: Box<dyn Iterator<Item = usize>> = match endianness {
-                Endianness::Little => Box::new((0..count).rev()),
-                Endianness::Big => Box::new(0..count),
+                Endianness::Little => Box::new((0..digits).rev()),
+                Endianness::Big => Box::new(0..digits),
             };
-            let mut witnesses = vec![ValueId(0); count];
+            let mut witnesses = vec![ValueId(0); digits];
             let mut sum = no_sum;
             for i in visit_order {
                 let idx = b.int_const(IntBits::from_u128(32, i as u128));
@@ -545,6 +542,7 @@ impl LowerWitnessFieldOps {
                 .iter()
                 .map(|&w| b.cast_to(CastTarget::Int(8), w))
                 .collect();
+            let elems = zero_extend_digits(b, elems, 8, count, endianness);
             let binding = OpCode::MkSeq {
                 result,
                 elems,
@@ -604,7 +602,7 @@ fn cast_target_for_integer_type(ty: &Type) -> CastTarget {
 
 #[cfg(test)]
 mod tests {
-    use mavros_artifacts::{Bn254, Goldilocks, InputValueOrdered, MavrosField};
+    use mavros_artifacts::{Bn254, FieldConfig, Goldilocks, InputValueOrdered, MavrosField};
 
     use super::*;
     use crate::{
@@ -613,7 +611,7 @@ mod tests {
             passes::instruction_lowering::InstructionLowering,
             ssa::{
                 SourceLocation, Terminator,
-                hlssa::{HLSSA, builder::HLSSABuilder},
+                hlssa::{Constant, HLSSA, builder::HLSSABuilder},
             },
         },
         forgery::{accepts_the_forgery, forge_radix_byte_hints},
@@ -864,5 +862,186 @@ mod tests {
                 .get_instructions()
                 .all(|op| !matches!(op, OpCode::Guard { .. }))
         );
+    }
+
+    /// The lowered decomposition of a witnessed Goldilocks element into `count` bits or bytes.
+    fn lowered_on_goldilocks(
+        bytes: bool,
+        endianness: Endianness,
+        count: usize,
+    ) -> (HLSSA, ValueId) {
+        let mut ssa = HLSSA::with_main(FieldConfig::goldilocks(), "main".to_string());
+        let value = ssa.fresh_value();
+        let result = ssa.fresh_value();
+        let digit = Type::int(if bytes { 8 } else { 1 });
+        let function = ssa.get_unique_entrypoint_mut();
+        function.add_return_type(Type::witness_of(digit).array_of(count));
+        let entry = function.get_entry_mut();
+        entry.push_parameter(value, Type::witness_of(Type::field()));
+        entry.push_test_instruction(if bytes {
+            OpCode::ToRadix {
+                result,
+                value,
+                radix: Radix::Bytes,
+                endianness,
+                count,
+            }
+        } else {
+            OpCode::ToBits {
+                result,
+                value,
+                endianness,
+                count,
+            }
+        });
+        entry.set_terminator(Terminator::Return(vec![result]));
+
+        InstructionLowering::witness_integer_ops()
+            .run(&mut ssa, &AnalysisStore::new())
+            .unwrap();
+        (ssa, result)
+    }
+
+    /// A decomposition into more bits than a Goldilocks element has witnesses the element's own
+    /// 64, and fills the significant end of the output with one constant zero.
+    #[test]
+    fn bits_past_the_element_are_constant_zeroes() {
+        let (count, own) = (70, 64);
+        for endianness in [Endianness::Little, Endianness::Big] {
+            let (ssa, result) = lowered_on_goldilocks(false, endianness, count);
+            let instructions: Vec<_> = ssa
+                .get_unique_entrypoint()
+                .get_entry()
+                .get_instructions()
+                .collect();
+
+            let written = instructions
+                .iter()
+                .filter(|op| matches!(op, OpCode::WriteWitness { .. }))
+                .count();
+            let checked = instructions
+                .iter()
+                .filter(|op| matches!(op, OpCode::Lookup { .. }))
+                .count();
+            assert_eq!((written, checked), (own, own), "{endianness:?}");
+            assert!(
+                instructions
+                    .iter()
+                    .any(|op| matches!(op, OpCode::ToBits { count, .. } if *count == own)),
+                "{endianness:?}: the hint is the element's own bits"
+            );
+
+            let elems = instructions
+                .iter()
+                .find_map(|op| match op {
+                    OpCode::MkSeq {
+                        result: r, elems, ..
+                    } if *r == result => Some(elems),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{endianness:?}: no output array"));
+            assert_eq!(elems.len(), count, "{endianness:?}");
+            let (padding, digits) = match endianness {
+                Endianness::Little => (&elems[own..], &elems[..own]),
+                Endianness::Big => (&elems[..count - own], &elems[count - own..]),
+            };
+            let zero = padding[0];
+            assert!(padding.iter().all(|elem| *elem == zero), "{endianness:?}");
+            assert!(!digits.contains(&zero), "{endianness:?}");
+            let lifted = instructions
+                .iter()
+                .find_map(|op| match op {
+                    OpCode::Cast {
+                        result: r,
+                        value,
+                        target: CastTarget::WitnessOf,
+                    } if *r == zero => Some(*value),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{endianness:?}: the padding is not a lifted constant"));
+            assert!(
+                matches!(
+                    ssa.get_const(lifted).as_deref(),
+                    Some(Constant::Int(pattern)) if pattern.is_zero()
+                ),
+                "{endianness:?}"
+            );
+        }
+    }
+
+    /// A decomposition into no more bits than the element has is all witnesses, with no padding.
+    #[test]
+    fn bits_within_the_element_get_no_padding() {
+        let count = 64;
+        let (ssa, result) = lowered_on_goldilocks(false, Endianness::Little, count);
+        let instructions: Vec<_> = ssa
+            .get_unique_entrypoint()
+            .get_entry()
+            .get_instructions()
+            .collect();
+        let written = instructions
+            .iter()
+            .filter(|op| matches!(op, OpCode::WriteWitness { .. }))
+            .count();
+        assert_eq!(written, count);
+        assert!(instructions.iter().all(|op| !matches!(
+            op,
+            OpCode::Cast {
+                target: CastTarget::WitnessOf,
+                ..
+            }
+        )));
+        assert!(instructions.iter().any(|op| matches!(
+            op,
+            OpCode::MkSeq { result: r, elems, .. } if *r == result && elems.len() == count
+        )));
+    }
+
+    /// A decomposition into more bytes than a Goldilocks element has hints the element's own 8,
+    /// and writes them into an output that starts as `count` zeroes.
+    #[test]
+    fn bytes_past_the_element_stay_the_zeroes_the_output_starts_as() {
+        let (count, own) = (12, 8);
+        for endianness in [Endianness::Little, Endianness::Big] {
+            let (ssa, _) = lowered_on_goldilocks(true, endianness, count);
+            let instructions: Vec<_> = ssa
+                .get_unique_entrypoint()
+                .get_entry()
+                .get_instructions()
+                .collect();
+            assert!(
+                instructions
+                    .iter()
+                    .any(|op| matches!(op, OpCode::ToRadix { count, .. } if *count == own)),
+                "{endianness:?}: the hint is the element's own bytes"
+            );
+            let element = instructions
+                .iter()
+                .find_map(|op| match op {
+                    OpCode::MkRepeated {
+                        element, count: c, ..
+                    } if *c == count => Some(*element),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{endianness:?}: no output of {count} bytes"));
+            let lifted = instructions
+                .iter()
+                .find_map(|op| match op {
+                    OpCode::Cast {
+                        result: r,
+                        value,
+                        target: CastTarget::WitnessOf,
+                    } if *r == element => Some(*value),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{endianness:?}: the output starts unlifted"));
+            assert!(
+                matches!(
+                    ssa.get_const(lifted).as_deref(),
+                    Some(Constant::Int(pattern)) if pattern.is_zero()
+                ),
+                "{endianness:?}"
+            );
+        }
     }
 }

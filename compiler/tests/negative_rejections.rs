@@ -58,16 +58,18 @@ fn source_checks_survive_unused_results_and_respect_inactive_branches() {
 /// innermost call in the program's source, with the failing assertion as a note.
 #[test]
 fn a_failing_stdlib_assertion_is_reported_at_the_programs_innermost_call() {
+    // A decomposition wider than the element is zero-padded rather than refused, so these fail the
+    // standard library's bound on a range check's width, at the field's width and past it.
     for (returned, decompose, check) in [
         (
-            "[bool; 255]",
-            "x.to_le_bits()",
-            "!decompose(Field::from(x))[254]",
+            "Field",
+            "x.assert_max_bit_size::<254>(); x",
+            "decompose(Field::from(x)) == Field::from(x)",
         ),
         (
-            "[u8; 33]",
-            "x.to_le_bytes()",
-            "decompose(Field::from(x))[32] == 0",
+            "Field",
+            "x.assert_max_bit_size::<300>(); x",
+            "decompose(Field::from(x)) == Field::from(x)",
         ),
     ] {
         let dir = common::noir_project(&format!(

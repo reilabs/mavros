@@ -276,62 +276,40 @@ fn a_witnessed_element_decomposes_into_its_bytes_in_either_order() {
     }
 }
 
-/// The line of the `static_assert` opening `to_le_bytes` in the standard library's `field/mod.nr`.
-fn to_le_bytes_assertion_line() -> u64 {
-    let (_, source) = noirc_driver::stdlib_paths_with_source()
-        .into_iter()
-        .find(|(path, _)| path.ends_with("field/mod.nr"))
-        .unwrap();
-    let mut lines = source.lines().zip(1..);
-    lines
-        .find(|(line, _)| line.contains("fn to_le_bytes"))
-        .unwrap();
-    let (_, number) = lines
-        .find(|(line, _)| line.contains("static_assert"))
-        .unwrap();
-    number
-}
-
-/// An unconstrained byte decomposition into more bytes than a field element holds compiles on
-/// every field, and fails at the standard library's `static_assert` on the byte count.
+/// A decomposition into more bytes or bits than a field element holds is the element's own, zero
+/// padded, witnessed or pure, on both fields.
 #[test]
-fn to_le_bytes_past_the_element_compiles_and_fails_at_its_bound() {
-    fn check<F: MavrosField>() {
-        let source = "unconstrained fn decompose(x: Field) -> [u8; 40] { x.to_le_bytes() }
-            fn main(x: u8) -> pub u8 {
-                // Safety: the decomposition fails before its bytes are used.
-                let bytes = unsafe { decompose(Field::from(x)) };
-                bytes[0]
-            }";
-        let dir = common::noir_project(source);
-        std::fs::write(dir.path().join("Prover.toml"), "x = 7\n").unwrap();
-        let (mut driver, r1cs) =
-            api::compile_to_r1cs::<F>(dir.path().to_path_buf(), false).unwrap();
-        let artifact = driver
-            .compile_bytecode_artifact(CodeGenOptions {
-                include_debug_info: true,
-                ..CodeGenOptions::default()
-            })
-            .unwrap();
-        let mut binary = artifact.binary;
-        let (params, _) = api::read_prover_inputs::<F>(dir.path(), driver.abi()).unwrap();
-        let Err(error) =
-            api::run_witgen_from_binary(&mut binary, &r1cs, &params, artifact.debug_info)
-        else {
-            panic!("{:?}: 40 bytes are past every field's element", F::ID);
-        };
-        // The trap carries no message, so its innermost frame tells the byte-count assertion from
-        // any other failure: the `static_assert` opening `to_le_bytes` in the standard library's
-        // `field/mod.nr`.
-        let frame = error.stack_trace().first();
-        assert!(
-            frame.is_some_and(|frame| frame.function.starts_with("to_le_bytes")
-                && frame.location.file.ends_with("field/mod.nr")
-                && frame.location.line == to_le_bytes_assertion_line()),
-            "{:?}: {error:?}",
-            F::ID
+fn decompositions_past_the_element_are_zero_padded() {
+    let le: Vec<u8> = [2, 1].into_iter().chain([0; 38]).collect();
+    let be: Vec<u8> = le.iter().rev().copied().collect();
+    let bytes = [format!("x = 258\nreturn = [{le:?}, {be:?}]\n")];
+    let bits = ["x = 258\nreturn = 2\n".to_owned()];
+    for mode in ["", "unconstrained "] {
+        let to_bytes = format!(
+            "{mode}fn main(x: u16) -> pub [[u8; 40]; 2] {{
+                let x = Field::from(x);
+                [x.to_le_bytes(), x.to_be_bytes()]
+            }}"
         );
+        // The two orders agree bit for bit, and only the two bits of 258 are set.
+        let to_bits = format!(
+            "{mode}fn main(x: u16) -> pub u16 {{
+                let x = Field::from(x);
+                let le: [bool; 300] = x.to_le_bits();
+                let be: [bool; 300] = x.to_be_bits();
+                let mut set: u16 = 0;
+                for i in 0..300 {{
+                    assert_eq(le[i], be[299 - i]);
+                    if le[i] {{
+                        set += 1;
+                    }}
+                }}
+                set
+            }}"
+        );
+        for (source, inputs) in [(&to_bytes, &bytes), (&to_bits, &bits)] {
+            check_program::<Bn254>(source, inputs, !mode.is_empty());
+            check_program::<Goldilocks>(source, inputs, !mode.is_empty());
+        }
     }
-    check::<Bn254>();
-    check::<Goldilocks>();
 }
