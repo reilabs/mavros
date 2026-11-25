@@ -1,6 +1,7 @@
 use std::{
     fmt::Debug,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use fm::{FileId, FileManager};
@@ -26,8 +27,8 @@ use crate::{collections::HashSet, error::Error};
 pub struct Project {
     project_root: PathBuf,
     nargo_workspace: Workspace,
-    nargo_file_manager: FileManager,
-    nargo_parsed_files: ParsedFiles,
+    nargo_file_manager: Arc<FileManager>,
+    nargo_parsed_files: Arc<ParsedFiles>,
 }
 
 /// Mavros stdlib extensions that get injected into the `std/` namespace.
@@ -360,8 +361,8 @@ impl Project {
         Ok(Self {
             project_root,
             nargo_workspace,
-            nargo_file_manager,
-            nargo_parsed_files,
+            nargo_file_manager: Arc::new(nargo_file_manager),
+            nargo_parsed_files: Arc::new(nargo_parsed_files),
         })
     }
 
@@ -379,11 +380,11 @@ impl Project {
         &self.get_only_crate().root_dir
     }
 
-    pub fn file_manager(&self) -> &FileManager {
+    pub fn file_manager(&self) -> &Arc<FileManager> {
         &self.nargo_file_manager
     }
 
-    pub fn parsed_files(&self) -> &ParsedFiles {
+    pub fn parsed_files(&self) -> &Arc<ParsedFiles> {
         &self.nargo_parsed_files
     }
 }
