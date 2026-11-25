@@ -301,16 +301,15 @@ fn parse_fields_arg(args: &[String]) -> Vec<FieldId> {
 
 // ── Parent: discover & run all tests ──────────────────────────────────
 
-/// Use `cargo metadata` to find the root of the noir git dependency, then
-/// return the path to `test_programs` inside it.
+/// Use `cargo metadata` to find the root of the noir dependency, a git checkout or a local path,
+/// then return the path to `test_programs` inside it.
 fn find_noir_test_programs_dir() -> Option<PathBuf> {
     let metadata = MetadataCommand::new().exec().ok()?;
-    // Find any package from the noir git repo (e.g. "nargo").
-    let noir_pkg = metadata.packages.iter().find(|p| {
-        p.source
-            .as_ref()
-            .is_some_and(|s| s.repr.contains("worldfnd/noir"))
-    })?;
+    // `nargo` is one of the noir crates the compiler depends on, whatever its source.
+    let noir_pkg = metadata
+        .packages
+        .iter()
+        .find(|p| p.name.as_str() == "nargo")?;
     // Walk up from the package manifest to find the repo root containing
     // `test_programs`.
     let mut dir: &Path = noir_pkg.manifest_path.as_std_path();
