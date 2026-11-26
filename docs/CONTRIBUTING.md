@@ -78,6 +78,11 @@ Pass `--only-failing <status-file>` to run only the tests that report names as f
 field, for example `--field goldilocks --only-failing STATUS.md --output STATUS-goldilocks.md`. The
 report written holds only those tests, so it needs `--output` too, away from the baseline.
 
+TEMPORARY: `expected_failures.txt`, in the directory the runner starts in, lists tests expected to
+fail on a field, one per line as `<test> [<field>]: <reason>`. The runner does not run a listed test
+on that field: its row counts as a success, stating the reason in the `Compiled` cell and N/A in the
+other stages. The reason is never checked.
+
 To investigate one package and field, run
 `cargo run --bin test-runner -- --run-single <package-path> --field <field>` inside the devshell.
 `--check-determinism` takes `--field` too, and checks every field without it. Library callers name
