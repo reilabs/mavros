@@ -56,7 +56,7 @@ pub fn ecdsa_secp256r1(
         123, 135, 39, 120, 193, 78, 7, 132,
     ]);
 
-    verify_ecdsa::<Secp256r1_Fq, Secp256r1_Fr, Secp256r1, 3>(
+    verify_ecdsa::<Secp256r1_Fq, Secp256r1_Fr, Secp256r1>(
         Secp256r1_Fq::from_be_bytes(public_key_x),
         Secp256r1_Fq::from_be_bytes(public_key_y),
         Secp256r1_Fr::from_be_bytes(message_hash),
