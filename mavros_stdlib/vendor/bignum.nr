@@ -10,6 +10,7 @@
 // (the ECDSA curves' moduli, coefficients and half-orders) do not depend on the proving field.
 
 use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
+#[field(bn254)]
 pub mod constants {
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
     pub(crate) global TWO_POW_120: u128 = 0x1000000000000000000000000000000;
@@ -19,6 +20,7 @@ pub mod constants {
         0x40000000000000000000000000000000000000000000000000000000000000;
 }
 
+#[field(bn254)]
 pub mod params {
 
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
@@ -39,6 +41,7 @@ pub mod params {
 
 }
 
+#[field(bn254)]
 pub mod utils {
 
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
@@ -86,6 +89,7 @@ pub mod utils {
 
 }
 
+#[field(bn254)]
 pub mod fns {
 
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
@@ -1658,9 +1662,14 @@ pub mod bignum {
 
 }
 
+#[field(bn254)]
 pub mod fields {
 
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
+    pub use secp256k1Fq::Secp256k1_Fq;
+    pub use secp256k1Fr::Secp256k1_Fr;
+    pub use secp256r1Fq::Secp256r1_Fq;
+    pub use secp256r1Fr::Secp256r1_Fr;
     pub mod secp256k1Fq {
         use crate::mavros::vendor::bignum::bignum::{BigNum, derive_bignum};
         use crate::mavros::vendor::bignum::params::BigNumParams;
@@ -1784,6 +1793,7 @@ pub mod fields {
 
 }
 
+#[field(bn254)]
 pub mod internal {
 
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
@@ -1797,7 +1807,3 @@ pub mod internal {
 }
 
 pub use bignum::{BigNum, derive_bignum, UnreducedFrom};
-pub use fields::secp256k1Fq::Secp256k1_Fq;
-pub use fields::secp256k1Fr::Secp256k1_Fr;
-pub use fields::secp256r1Fq::Secp256r1_Fq;
-pub use fields::secp256r1Fr::Secp256r1_Fr;

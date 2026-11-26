@@ -7,10 +7,16 @@ The injected library compiles under every supported field. AES is shared. SHA-25
 arithmetic on BN254 and ordinary wrapping integer arithmetic on every other field. The portable
 BLAKE implementation also keeps its carries in integers, avoiding native-field bit decomposition.
 
-The vendored bignum and curve gadgets require BN254's field headroom and are field-gated, along with
-the embedded-curve and Poseidon2 implementations. Calls to ECDSA or Poseidon2 on any other field
-produce unresolved-item compile-time errors. Porting those algorithms requires suitable limb layouts
-or parameters, because their BN254 constants reduced modulo another field would lose their meaning.
+The curve gadgets of `vendor/bigcurve.nr` work over any implementation of the `BigNum` trait, of
+which there are two. The vendored fields of `vendor/bignum.nr` hold 120-bit limbs in a `Field`,
+which requires BN254's headroom, so they and their curves are field-gated. The fields of
+`vendor/bignum_wide.nr` hold one native wide integer, and compile on every field. The ECDSA
+replacements still use the vendored fields: calls to ECDSA on any other field produce
+unresolved-item compile-time errors until they select the wide ones there.
+
+The embedded-curve and Poseidon2 implementations are field-gated too, and calls to them on any other
+field produce the same errors. Porting those requires suitable parameters, because their BN254
+constants reduced modulo another field would lose their meaning.
 
 [Issue #435](https://github.com/reilabs/mavros/issues/435) tracks replacing the vendored bignum and
 curve gadgets with native wide integers and portable implementations.
