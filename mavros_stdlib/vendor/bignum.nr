@@ -73,18 +73,6 @@ pub mod utils {
     pub mod map {
 
         use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
-        // Copied from crate::array, because I couldn't figure out how to import the `map` method of the weird trait for an array.
-        // And the reason I wanted direct access to it, is because I couldn't figure out how to implement a double map.
-        pub(crate) fn map<T, let N: u32, U, Env>(arr: [T; N], f: fn[Env](T) -> U) -> [U; N] {
-            let mut ret: [U; N] = crate::mem::zeroed();
-
-            for i in 0..N {
-                ret[i] = f(arr[i]);
-            }
-
-            ret
-        }
-
         pub(crate) fn invert_array<T, let M: u32>(array: [T; M]) -> [T; M] {
             let mut ret: [T; M] = crate::mem::zeroed();
 
@@ -1258,6 +1246,7 @@ pub mod fns {
 
         use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
         use crate::convert::UnsafeFrom;
+        use crate::mavros::vendor::bignum::constants::TWO_POW_120;
         use crate::mavros::vendor::bignum::utils::map::invert_array;
 
         // Conversions between big endian and little endian byte arrays and BigNum instances
@@ -1328,6 +1317,72 @@ pub mod fns {
             let result_be: [u8; (MOD_BITS + 7) / 8] = to_be_bytes(val);
             invert_array(result_be)
         }
+
+        // The limbs of `sum((2 * slices[i] - 15) * 16^(NSlices - 1 - i)) - skew`: the signed
+        // base-16 digits of a wNAF decomposition, most significant first. The high limb takes the
+        // digits of its bits and one more, and every lower limb takes 30. The caller bounds every
+        // slice below 16.
+        //
+        // FIELD-ASSUMPTION: each lower limb accumulates its signed digits in a native `Field`, and
+        // a negative sum is told by its `u128` truncation reaching 2^120, which holds because
+        // BN254's modulus is about 2^125 modulo 2^128.
+        pub fn from_wnaf_slices<let N: u32, let MOD_BITS: u32, let NSlices: u32>(
+            slices: [u8; NSlices],
+            skew: bool,
+        ) -> [u128; N] {
+            let mut last_bits: u32 = MOD_BITS % 120;
+            if (last_bits == 0) {
+                last_bits = 120;
+            }
+            let last_nibbles: u32 = last_bits / 4 + 1;
+            crate::static_assert(
+                NSlices == last_nibbles + 30 * (N - 1),
+                "The slices do not cover the limbs",
+            );
+
+            let mut result: [u128; N] = [0; N];
+            let mut count: u32 = 0;
+            {
+                let mut acc: u128 = 0;
+                for _ in 0..last_nibbles {
+                    acc = acc * 16;
+                    acc = acc + (slices[count] as u128) * 2 - 15;
+                    count = count + 1;
+                }
+                result[N - 1] = acc;
+            }
+            for i in 1..N {
+                // Using a Field type to allow for negative numbers.
+                let mut acc: Field = 0;
+                for _ in 0..30 {
+                    acc = acc * 16;
+                    acc = acc + Field::from(slices[count]) * 2 - 15;
+                    count = count + 1;
+                }
+                // Handle overflow using helper function
+                let acc_u128: u128 = handle_overflow(acc, &mut result, i);
+                result[N - 1 - i] = acc_u128;
+            }
+            result[0] = result[0] - skew as u128;
+            result
+        }
+
+        // Helper function to handle overflow in wNAF reconstruction
+        fn handle_overflow<let N: u32>(acc: Field, result: &mut [u128; N], limb_index: u32) -> u128 {
+            let mut acc_u128: u128 = u128::unsafe_from(acc);
+
+            // Handle negative numbers. If the number is negative, it is greater than 2^120 in Field.
+            // All positive numbers are less than 2^120 in Field.
+            // For example, 42 is -6 + 3 * 2^4 with wnaf algorithm, but it should be 42 = 10 + 2 * 2^4
+            // To get the actual number 10, we need to subtract the number 6 from 2^4.
+            if acc_u128 >= TWO_POW_120 {
+                // find the actual number needed to be subtracted.
+                let reverse: u128 = u128::unsafe_from(acc * -1);
+                acc_u128 = (1 as u128 << 120) - reverse;
+                result[N - limb_index] = result[N - limb_index] - 1;
+            }
+            acc_u128
+        }
     }
 
 }
@@ -1335,23 +1390,17 @@ pub mod fns {
 pub mod bignum {
 
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
-    use crate::mavros::vendor::bignum::params::BigNumParams;
     use crate::ops::{Add, Mul, Neg, Sub};
 
+    // An element of a non-native prime field of `MOD_BITS` bits. The trait says nothing of how an
+    // implementor represents the element, so the curve gadgets hold on any representation.
     pub trait BigNum: Neg + Add + Sub + Mul + crate::cmp::Eq {
-        let N: u32;
         let MOD_BITS: u32;
 
-        fn params() -> BigNumParams<N, MOD_BITS>;
         fn modulus_bits(_: Self) -> u32;
-        fn num_limbs(_: Self) -> u32;
         fn modulus() -> Self;
         fn zero() -> Self;
         fn one() -> Self;
-        fn from_limbs(limbs: [u128; N]) -> Self;
-        fn get_limbs(self) -> [u128; N];
-        fn set_limb(self: &mut Self, idx: u32, value: u128);
-        fn get_limb(self: Self, idx: u32) -> u128;
         fn from_be_bytes(x: [u8; (MOD_BITS + 7) / 8]) -> Self;
         fn to_le_bytes(self) -> [u8; (MOD_BITS + 7) / 8];
 
@@ -1362,10 +1411,40 @@ pub mod bignum {
         unconstrained fn __sub(self, other: Self) -> Self;
         unconstrained fn __mul(self, other: Self) -> Self;
         unconstrained fn __invmod(self) -> Self;
+        unconstrained fn __batch_invert<let M: u32>(x: [Self; M]) -> [Self; M];
+        // The quotient and remainder of the expression `evaluate_quadratic_expression` constrains.
+        unconstrained fn __compute_quadratic_expression<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
+            lhs_terms: [[Self; LHS_N]; NUM_PRODUCTS],
+            lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
+            rhs_terms: [[Self; RHS_N]; NUM_PRODUCTS],
+            rhs_flags: [[bool; RHS_N]; NUM_PRODUCTS],
+            linear_terms: [Self; ADD_N],
+            linear_flags: [bool; ADD_N],
+        ) -> (Self, Self);
 
         fn assert_is_not_equal(self: Self, other: Self);
         fn validate_in_range(self);
         fn validate_in_field(self);
+        // Asserts that `self` is `sum((2 * slices[i] - 15) * 16^(NSlices - 1 - i)) - skew`: the
+        // signed base-16 digits of a wNAF decomposition, most significant first. The caller bounds
+        // every slice below 16, and `NSlices` is `MOD_BITS / 4 + 1`.
+        fn assert_wnaf_slices<let NSlices: u32>(self: Self, slices: [u8; NSlices], skew: bool);
+        // Asserts that the sum of the products of each `lhs_terms[i]` sum and `rhs_terms[i]` sum,
+        // plus the `linear_terms`, is zero modulo the modulus. A set flag negates its term.
+        fn evaluate_quadratic_expression<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
+            lhs_terms: [[Self; LHS_N]; NUM_PRODUCTS],
+            lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
+            rhs_terms: [[Self; RHS_N]; NUM_PRODUCTS],
+            rhs_flags: [[bool; RHS_N]; NUM_PRODUCTS],
+            linear_terms: [Self; ADD_N],
+            linear_flags: [bool; ADD_N],
+        );
+    }
+
+    // A conversion from a `T` as wide as `Self` that keeps `T`'s integer and does not reduce it, so
+    // the result may be at or above `Self`'s modulus.
+    pub trait UnreducedFrom<T> {
+        fn unreduced_from(value: T) -> Self;
     }
 
 
@@ -1378,16 +1457,35 @@ pub mod bignum {
     ) -> Quoted {
         let typ = strukt.as_type();
         quote {
-            impl $crate::mavros::vendor::bignum::BigNum for $typ {
-                let N: u32 = $N;
-                let MOD_BITS: u32 = $MOD_BITS;
-
+            // The limb representation stays here, outside `BigNum`.
+            impl $typ {
                 fn params() -> $crate::mavros::vendor::bignum::params::BigNumParams<$N, $MOD_BITS> {
                     $params
                 }
 
+                fn from_limbs(limbs: [u128; $N]) -> Self { Self { limbs } }
+
+                fn limbs_of<let M: u32>(terms: [Self; M]) -> [[u128; $N]; M] {
+                    let mut limbs: [[u128; $N]; M] = crate::mem::zeroed();
+                    for i in 0..M {
+                        limbs[i] = terms[i].limbs;
+                    }
+                    limbs
+                }
+
+                fn limbs_of_sums<let M: u32, let P: u32>(sums: [[Self; M]; P]) -> [[[u128; $N]; M]; P] {
+                    let mut limbs: [[[u128; $N]; M]; P] = crate::mem::zeroed();
+                    for i in 0..P {
+                        limbs[i] = Self::limbs_of(sums[i]);
+                    }
+                    limbs
+                }
+            }
+
+            impl $crate::mavros::vendor::bignum::BigNum for $typ {
+                let MOD_BITS: u32 = $MOD_BITS;
+
                 fn modulus_bits(_: Self) -> u32 { $MOD_BITS }
-                fn num_limbs(_: Self) -> u32 { $N }
                 fn modulus() -> Self { Self { limbs: Self::params().modulus } }
                 fn zero() -> Self { Self { limbs: [0; $N] } }
 
@@ -1396,15 +1494,6 @@ pub mod bignum {
                     limbs[0] = 1;
                     Self { limbs }
                 }
-
-                fn from_limbs(limbs: [u128; $N]) -> Self { Self { limbs } }
-                fn get_limbs(self: Self) -> [u128; $N] { self.limbs }
-
-                fn set_limb(self: &mut Self, idx: u32, value: u128) {
-                    self.limbs[idx] = value;
-                }
-
-                fn get_limb(self: Self, idx: u32) -> u128 { self.limbs[idx] }
 
                 fn from_be_bytes(x: [u8; ($MOD_BITS + 7) / 8]) -> Self {
                     Self {
@@ -1444,6 +1533,37 @@ pub mod bignum {
                     Self { limbs: $crate::mavros::vendor::bignum::internal::__invmod(Self::params(), self.limbs) }
                 }
 
+                unconstrained fn __batch_invert<let M: u32>(x: [Self; M]) -> [Self; M] {
+                    let params = Self::params();
+                    assert(params.has_multiplicative_inverse);
+                    let inverses = $crate::mavros::vendor::bignum::fns::unconstrained_ops::batch_invert(params, Self::limbs_of(x));
+                    let mut result: [Self; M] = crate::mem::zeroed();
+                    for i in 0..M {
+                        result[i] = Self::from_limbs(inverses[i]);
+                    }
+                    result
+                }
+
+                unconstrained fn __compute_quadratic_expression<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
+                    lhs_terms: [[Self; LHS_N]; NUM_PRODUCTS],
+                    lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
+                    rhs_terms: [[Self; RHS_N]; NUM_PRODUCTS],
+                    rhs_flags: [[bool; RHS_N]; NUM_PRODUCTS],
+                    linear_terms: [Self; ADD_N],
+                    linear_flags: [bool; ADD_N],
+                ) -> (Self, Self) {
+                    let (q_limbs, r_limbs) = $crate::mavros::vendor::bignum::fns::expressions::__compute_quadratic_expression(
+                        Self::params(),
+                        Self::limbs_of_sums(lhs_terms),
+                        lhs_flags,
+                        Self::limbs_of_sums(rhs_terms),
+                        rhs_flags,
+                        Self::limbs_of(linear_terms),
+                        linear_flags,
+                    );
+                    (Self::from_limbs(q_limbs), Self::from_limbs(r_limbs))
+                }
+
                 fn assert_is_not_equal(self: Self, other: Self) {
                     $crate::mavros::vendor::bignum::internal::assert_is_not_equal(
                         Self::params(),
@@ -1461,6 +1581,30 @@ pub mod bignum {
 
                 fn validate_in_range(self: Self) {
                     $crate::mavros::vendor::bignum::internal::validate_in_range::<u128, $N, $MOD_BITS>(self.limbs);
+                }
+
+                fn assert_wnaf_slices<let NSlices: u32>(self: Self, slices: [u8; NSlices], skew: bool) {
+                    let limbs = $crate::mavros::vendor::bignum::internal::from_wnaf_slices::<$N, $MOD_BITS, NSlices>(slices, skew);
+                    assert(Self { limbs } == self);
+                }
+
+                fn evaluate_quadratic_expression<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
+                    lhs_terms: [[Self; LHS_N]; NUM_PRODUCTS],
+                    lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
+                    rhs_terms: [[Self; RHS_N]; NUM_PRODUCTS],
+                    rhs_flags: [[bool; RHS_N]; NUM_PRODUCTS],
+                    linear_terms: [Self; ADD_N],
+                    linear_flags: [bool; ADD_N],
+                ) {
+                    $crate::mavros::vendor::bignum::fns::expressions::evaluate_quadratic_expression(
+                        Self::params(),
+                        Self::limbs_of_sums(lhs_terms),
+                        lhs_flags,
+                        Self::limbs_of_sums(rhs_terms),
+                        rhs_flags,
+                        Self::limbs_of(linear_terms),
+                        linear_flags,
+                    )
                 }
             }
 
@@ -1511,67 +1655,6 @@ pub mod bignum {
         }
     }
 
-    pub unconstrained fn compute_quadratic_expression<T: BigNum, let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
-        lhs_terms: [[T; LHS_N]; NUM_PRODUCTS],
-        lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
-        rhs_terms: [[T; RHS_N]; NUM_PRODUCTS],
-        rhs_flags: [[bool; RHS_N]; NUM_PRODUCTS],
-        linear_terms: [T; ADD_N],
-        linear_flags: [bool; ADD_N],
-    ) -> (T, T) {
-        let params = T::params();
-        let (q_limbs, r_limbs) = crate::mavros::vendor::bignum::fns::expressions::__compute_quadratic_expression(
-            params,
-            crate::mavros::vendor::bignum::utils::map::map(
-                lhs_terms,
-                |bns| crate::mavros::vendor::bignum::utils::map::map(bns, |bn: T| bn.get_limbs()),
-            ),
-            lhs_flags,
-            crate::mavros::vendor::bignum::utils::map::map(
-                rhs_terms,
-                |bns| crate::mavros::vendor::bignum::utils::map::map(bns, |bn: T| bn.get_limbs()),
-            ),
-            rhs_flags,
-            crate::mavros::vendor::bignum::utils::map::map(linear_terms, |bn: T| bn.get_limbs()),
-            linear_flags,
-        );
-        (T::from_limbs(q_limbs), T::from_limbs(r_limbs))
-    }
-
-    pub fn evaluate_quadratic_expression<T: BigNum, let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
-        lhs_terms: [[T; LHS_N]; NUM_PRODUCTS],
-        lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
-        rhs_terms: [[T; RHS_N]; NUM_PRODUCTS],
-        rhs_flags: [[bool; RHS_N]; NUM_PRODUCTS],
-        linear_terms: [T; ADD_N],
-        linear_flags: [bool; ADD_N],
-    ) {
-        let params = T::params();
-        crate::mavros::vendor::bignum::fns::expressions::evaluate_quadratic_expression(
-            params,
-            crate::mavros::vendor::bignum::utils::map::map(
-                lhs_terms,
-                |bns| crate::mavros::vendor::bignum::utils::map::map(bns, |bn: T| bn.get_limbs()),
-            ),
-            lhs_flags,
-            crate::mavros::vendor::bignum::utils::map::map(
-                rhs_terms,
-                |bns| crate::mavros::vendor::bignum::utils::map::map(bns, |bn: T| bn.get_limbs()),
-            ),
-            rhs_flags,
-            crate::mavros::vendor::bignum::utils::map::map(linear_terms, |bn: T| bn.get_limbs()),
-            linear_flags,
-        )
-    }
-
-    pub unconstrained fn batch_invert<T: BigNum, let M: u32>(x: [T; M]) -> [T; M] {
-        let params = T::params();
-        assert(params.has_multiplicative_inverse);
-        crate::mavros::vendor::bignum::fns::unconstrained_ops::batch_invert(params, x.map(|bn: T| bn.get_limbs())).map(|limbs| {
-            T::from_limbs(limbs)
-        })
-    }
-
 }
 
 pub mod fields {
@@ -1598,7 +1681,7 @@ pub mod fields {
 
         #[derive_bignum(3, 256, quote { Secp256k1_Fq_PARAMS })]
         pub struct Secp256k1_Fq {
-            limbs: [u128; 3],
+            pub(crate) limbs: [u128; 3],
         }
 
         pub fn secp256k1_fq_from_limbs(limbs: [u128; 3]) -> Secp256k1_Fq {
@@ -1607,7 +1690,8 @@ pub mod fields {
     }
 
     pub mod secp256k1Fr {
-        use crate::mavros::vendor::bignum::bignum::{BigNum, derive_bignum};
+        use crate::mavros::vendor::bignum::bignum::{BigNum, derive_bignum, UnreducedFrom};
+        use crate::mavros::vendor::bignum::fields::secp256k1Fq::Secp256k1_Fq;
         use crate::mavros::vendor::bignum::params::BigNumParams;
 
         pub global Secp256k1_Fr_PARAMS: BigNumParams<3, 256> = BigNumParams {
@@ -1628,6 +1712,12 @@ pub mod fields {
         #[derive_bignum(3, 256, quote { Secp256k1_Fr_PARAMS })]
         pub struct Secp256k1_Fr {
             limbs: [u128; 3],
+        }
+
+        impl UnreducedFrom<Secp256k1_Fq> for Secp256k1_Fr {
+            fn unreduced_from(value: Secp256k1_Fq) -> Self {
+                Secp256k1_Fr { limbs: value.limbs }
+            }
         }
     }
 
@@ -1650,7 +1740,7 @@ pub mod fields {
 
         #[derive_bignum(3, 256, quote { Secp256r1_Fq_PARAMS })]
         pub struct Secp256r1_Fq {
-            limbs: [u128; 3],
+            pub(crate) limbs: [u128; 3],
         }
 
         pub fn secp256r1_fq_from_limbs(limbs: [u128; 3]) -> Secp256r1_Fq {
@@ -1663,6 +1753,8 @@ pub mod fields {
         use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
         use crate::mavros::vendor::bignum::bignum::BigNum;
         use crate::mavros::vendor::bignum::bignum::derive_bignum;
+        use crate::mavros::vendor::bignum::bignum::UnreducedFrom;
+        use crate::mavros::vendor::bignum::fields::secp256r1Fq::Secp256r1_Fq;
         use crate::mavros::vendor::bignum::params::BigNumParams;
 
         pub global Secp256r1_Fr_PARAMS: BigNumParams<3, 256> = BigNumParams {
@@ -1681,6 +1773,12 @@ pub mod fields {
             limbs: [u128; 3],
         }
 
+        impl UnreducedFrom<Secp256r1_Fq> for Secp256r1_Fr {
+            fn unreduced_from(value: Secp256r1_Fq) -> Self {
+                Secp256r1_Fr { limbs: value.limbs }
+            }
+        }
+
     }
 
 }
@@ -1694,10 +1792,10 @@ pub mod internal {
     pub use super::fns::unconstrained_ops::{
         __add, __eq, __invmod, __is_zero, __mul, __neg, __sub,
     };
-    pub use super::fns::serialization::{from_be_bytes, to_le_bytes};
+    pub use super::fns::serialization::{from_be_bytes, from_wnaf_slices, to_le_bytes};
 }
 
-pub use bignum::{BigNum, derive_bignum};
+pub use bignum::{BigNum, derive_bignum, UnreducedFrom};
 pub use fields::secp256k1Fq::Secp256k1_Fq;
 pub use fields::secp256k1Fr::Secp256k1_Fr;
 pub use fields::secp256r1Fq::Secp256r1_Fq;
