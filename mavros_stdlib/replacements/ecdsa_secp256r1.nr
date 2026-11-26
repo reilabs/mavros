@@ -2,7 +2,8 @@ use crate::mavros::replacements::ecdsa::verify_ecdsa;
 use crate::mavros::vendor::bigcurve::curves::secp256r1::{
     SECP256r1_PARAM, Secp256r1,
 };
-use crate::mavros::vendor::bignum::{BigNum, Secp256r1_Fq, Secp256r1_Fr};
+use crate::mavros::vendor::bignum::BigNum;
+use crate::mavros::vendor::bignum::fields::{Secp256r1_Fq, Secp256r1_Fr};
 
 /// Pure-Noir implementation of the `ecdsa_secp256r1` low-level function.
 pub fn ecdsa_secp256r1(

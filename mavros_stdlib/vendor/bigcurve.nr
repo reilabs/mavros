@@ -1296,6 +1296,8 @@ pub mod ops {
 
 }
 
+// The curves over the limbed fields of `bignum`.
+#[field(bn254)]
 pub mod curves {
 
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
@@ -1306,7 +1308,7 @@ pub mod curves {
         use crate::mavros::vendor::bigcurve::scalar_field::ScalarField;
         use crate::mavros::vendor::bignum::BigNum;
         use crate::mavros::vendor::bignum::fields::secp256k1Fq::secp256k1_fq_from_limbs;
-        pub use crate::mavros::vendor::bignum::{Secp256k1_Fq, Secp256k1_Fr};
+        pub use crate::mavros::vendor::bignum::fields::{Secp256k1_Fq, Secp256k1_Fr};
 
         pub global SECP256k1_PARAM: BigCurveParams<Secp256k1_Fq> = BigCurveParams {
             a: secp256k1_fq_from_limbs([0x00, 0x00, 0x00]),
@@ -1349,7 +1351,7 @@ pub mod curves {
             ],
         };
 
-        #[derive_curve_impl(quote { crate::mavros::vendor::bignum::Secp256k1_Fq }, quote { SECP256k1_PARAM })]
+        #[derive_curve_impl(quote { crate::mavros::vendor::bignum::fields::Secp256k1_Fq }, quote { SECP256k1_PARAM })]
         pub struct Secp256k1 {
             pub x: Secp256k1_Fq,
             pub y: Secp256k1_Fq,
@@ -1360,7 +1362,7 @@ pub mod curves {
     pub mod secp256r1 {
         use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
         use crate::mavros::vendor::bignum::BigNum;
-        pub use crate::mavros::vendor::bignum::{Secp256r1_Fq, Secp256r1_Fr};
+        pub use crate::mavros::vendor::bignum::fields::{Secp256r1_Fq, Secp256r1_Fr};
         use crate::mavros::vendor::bignum::fields::secp256r1Fq::secp256r1_fq_from_limbs;
 
         use crate::mavros::vendor::bigcurve::bigcurve::BigCurve;
@@ -1417,7 +1419,7 @@ pub mod curves {
             ],
         };
 
-        #[derive_curve_impl(quote { crate::mavros::vendor::bignum::Secp256r1_Fq }, quote { SECP256r1_PARAM })]
+        #[derive_curve_impl(quote { crate::mavros::vendor::bignum::fields::Secp256r1_Fq }, quote { SECP256r1_PARAM })]
         pub struct Secp256r1 {
             pub x: Secp256r1_Fq,
             pub y: Secp256r1_Fq,

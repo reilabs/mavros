@@ -11,7 +11,6 @@ pub mod blake_helper;
 // These replacements depend on BN254's embedded curve or large-field arithmetic.
 #[field(bn254)]
 pub mod derive_pedersen_generators;
-#[field(bn254)]
 pub mod ecdsa;
 #[field(bn254)]
 pub mod ecdsa_secp256k1;
