@@ -109,6 +109,10 @@ const MAVROS_STDLIB_FILES: &[(&str, &str)] = &[
         "std/mavros/vendor/bigcurve.nr",
         include_str!("../../mavros_stdlib/vendor/bigcurve.nr"),
     ),
+    (
+        "std/mavros/vendor/bignum_wide.nr",
+        include_str!("../../mavros_stdlib/vendor/bignum_wide.nr"),
+    ),
 ];
 
 /// Stdlib functions that mavros replaces with pure-Noir implementations from
