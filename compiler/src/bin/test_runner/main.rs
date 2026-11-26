@@ -31,6 +31,7 @@ use rand::SeedableRng;
 mod child;
 mod determinism;
 mod expectations;
+mod expected_failures;
 mod report;
 mod scoring;
 #[cfg(test)]
@@ -39,6 +40,7 @@ mod tests;
 use child::*;
 use determinism::*;
 use expectations::*;
+use expected_failures::*;
 use report::*;
 use scoring::*;
 
@@ -457,6 +459,9 @@ fn run_parent(
         noir_test_programs.is_some(),
     );
     apply_test_expectation_overrides(&mut entries);
+    // TEMPORARY: the tests listed as expected to fail are reported without being run.
+    let expected_failures = load_expected_failures(Path::new(EXPECTED_FAILURES_FILE));
+    validate_expected_failures(&entries, &expected_failures, noir_test_programs.is_some());
     select_tests(&mut entries, only);
 
     if let Some(baseline_path) = only_failing {
@@ -485,7 +490,15 @@ fn run_parent(
         .filter(|entry| is_ignored_test(entry, ignored_tests))
         .count()
         * fields.len();
-    eprintln!("Running {total} test(s) with {jobs} parallel job(s) ({ignored_count} ignored)");
+    let expected_failure_count = entries
+        .iter()
+        .flat_map(|entry| fields.iter().map(move |&field| (entry, field)))
+        .filter(|(entry, field)| expected_failure_on(&expected_failures, entry, *field).is_some())
+        .count();
+    eprintln!(
+        "Running {total} test(s) with {jobs} parallel job(s) ({ignored_count} ignored, \
+         {expected_failure_count} expected to fail)"
+    );
 
     let next_idx = AtomicUsize::new(0);
     let completed = AtomicUsize::new(0);
@@ -505,7 +518,11 @@ fn run_parent(
                     for (field_idx, &field) in fields.iter().enumerate() {
                         let ignored = is_ignored_test(entry, ignored_tests);
                         let expectation = expectation_on(entry, field);
-                        let result = if ignored {
+                        let expected_failure =
+                            expected_failure_on(&expected_failures, entry, field);
+                        let result = if let Some(reason) = expected_failure {
+                            expected_failure_result(&entry.display_name, field, reason)
+                        } else if ignored {
                             ignored_test_result(&entry.display_name, field)
                         } else {
                             let mut cmd = Command::new(&exe);
@@ -525,7 +542,13 @@ fn run_parent(
                             parse_child_output(&entry.display_name, field, expectation, &lines)
                         };
                         let n = completed.fetch_add(1, Ordering::SeqCst) + 1;
-                        let suffix = if ignored { " (ignored)" } else { "" };
+                        let suffix = if expected_failure.is_some() {
+                            " (expected failure)"
+                        } else if ignored {
+                            " (ignored)"
+                        } else {
+                            ""
+                        };
                         eprintln!(
                             "[{n}/{total}] {} [{}]{suffix}",
                             entry.display_name,

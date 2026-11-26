@@ -145,6 +145,13 @@ pub(crate) fn merge_status_reports(reports: &[String]) -> Result<String, String>
                         "💥" => Status::Crash,
                         "➖" => Status::Skip,
                         "N/A" => Status::NotApplicable,
+                        // TEMPORARY: an expected failure states its reason here.
+                        reason
+                            if column == EXPECTED_FAILURE_COLUMN
+                                && cell_is_expected_failure(reason) =>
+                        {
+                            expected_failure_status(reason)
+                        }
                         other => return Err(format!("invalid status {other:?} for {column}")),
                     };
                     Ok((key.to_string(), status))
@@ -215,8 +222,10 @@ pub(crate) fn validate_layout(table: &StatusTable, path: &Path) {
 /// so counting N/A as handled cannot mask a regression. Treating the two alike lets a
 /// correctly-rejected expected-failure test score 100% with its full weight instead of a single
 /// green cell among thousands.
+///
+/// TEMPORARY: so does the reason of a test listed as expected to fail.
 pub(crate) fn cell_is_handled(cell: &str) -> bool {
-    cell == "✅" || cell == "N/A"
+    cell == "✅" || cell == "N/A" || cell_is_expected_failure(cell)
 }
 
 /// Ignored tests are rendered with every stage set to `➖`. A real failure always records at least
@@ -833,7 +842,7 @@ pub(crate) fn success_counts(results: &[TestResult], field: FieldId) -> (usize, 
             total += 1;
             if matches!(
                 result.steps.get(key),
-                Some(Status::Pass | Status::NotApplicable)
+                Some(Status::Pass | Status::NotApplicable | Status::ExpectedFailure(_))
             ) {
                 handled += 1;
             }

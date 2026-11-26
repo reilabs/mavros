@@ -1596,3 +1596,164 @@ fn a_test_newly_refused_is_a_growth_warning() {
         assert!(!text.contains(WARNING), "R1CS {r1cs:?}: {text}");
     }
 }
+
+// ── TEMPORARY: expected failures ──────────────────────────────────────
+
+#[test]
+fn expected_failures_parse_from_their_lines() {
+    let failures = parse_expected_failures(
+        "# Known Goldilocks gaps.\n\
+         \n\
+         noir_tests/a [goldilocks]: no embedded curve\n  \
+         noir/test_programs/execution_success/b[bn254]:  uses [u8; 32]: too wide  \n",
+    );
+    let failure = |test: &str, field, reason: &str| ExpectedFailure {
+        test: test.to_string(),
+        field,
+        reason: reason.to_string(),
+    };
+    assert_eq!(
+        failures,
+        Ok(vec![
+            failure("noir_tests/a", FieldId::Goldilocks, "no embedded curve"),
+            failure(
+                "noir/test_programs/execution_success/b",
+                FieldId::Bn254,
+                "uses [u8; 32]: too wide"
+            ),
+        ])
+    );
+
+    const FORM: &str = "expected `<test> [<field>]: <reason>`";
+    for (content, error) in [
+        ("noir_tests/a: no field", format!("line 1: {FORM}")),
+        (
+            "# c\nnoir_tests/a [goldilocks] no colon",
+            format!("line 2: {FORM}"),
+        ),
+        ("[goldilocks]: no test", format!("line 1: {FORM}")),
+        (
+            "noir_tests/a [bls12]: reason",
+            "line 1: unknown field `bls12`; expected one of: bn254, goldilocks".to_string(),
+        ),
+        (
+            "noir_tests/a [bn254]:",
+            "line 1: the reason \"\" cannot fill a report cell".to_string(),
+        ),
+        (
+            "noir_tests/a [bn254]: a | b",
+            "line 1: the reason \"a | b\" cannot fill a report cell".to_string(),
+        ),
+        (
+            "noir_tests/a [bn254]: ✅",
+            "line 1: the reason \"✅\" cannot fill a report cell".to_string(),
+        ),
+    ] {
+        assert_eq!(parse_expected_failures(content), Err(error), "{content}");
+    }
+}
+
+#[test]
+fn a_missing_expected_failures_file_lists_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(EXPECTED_FAILURES_FILE);
+    assert_eq!(load_expected_failures(&path), []);
+    fs::write(&path, "noir_tests/a [goldilocks]: no embedded curve\n").unwrap();
+    assert_eq!(load_expected_failures(&path).len(), 1);
+}
+
+#[test]
+fn an_expected_failure_holds_on_its_field_only() {
+    let failures =
+        parse_expected_failures("a [goldilocks]: no embedded curve\nb [bn254]: other\n").unwrap();
+    let entries = [
+        entry_named("a", TestExpectation::ExecutionSuccess),
+        entry_named("b", TestExpectation::ExecutionSuccess),
+    ];
+    validate_expected_failures(&entries, &failures, true);
+    let on = |entry: &TestEntry, field| expected_failure_on(&failures, entry, field);
+    assert_eq!(
+        on(&entries[0], FieldId::Goldilocks),
+        Some("no embedded curve")
+    );
+    assert_eq!(on(&entries[0], FieldId::Bn254), None);
+    assert_eq!(on(&entries[1], FieldId::Bn254), Some("other"));
+    assert_eq!(on(&entries[1], FieldId::Goldilocks), None);
+}
+
+#[test]
+#[should_panic(expected = "the expected failure `gone` names no test")]
+fn an_expected_failure_naming_no_test_is_refused() {
+    let failures = parse_expected_failures("gone [goldilocks]: reason").unwrap();
+    let entries = [entry_named("a", TestExpectation::ExecutionSuccess)];
+    validate_expected_failures(&entries, &failures, true);
+}
+
+#[test]
+#[should_panic(expected = "`a` is listed as an expected failure twice on goldilocks")]
+fn a_test_expected_to_fail_twice_on_one_field_is_refused() {
+    let failures =
+        parse_expected_failures("a [goldilocks]: reason\na [bn254]: reason\na [goldilocks]: other")
+            .unwrap();
+    let entries = [entry_named("a", TestExpectation::ExecutionSuccess)];
+    validate_expected_failures(&entries, &failures, true);
+}
+
+#[test]
+fn only_expected_failures_of_noir_programs_wait_for_them() {
+    let failures = parse_expected_failures("noir/test_programs/x [goldilocks]: reason").unwrap();
+    let entries = [entry_named("a", TestExpectation::ExecutionSuccess)];
+    validate_expected_failures(&entries, &failures, false);
+}
+
+/// The reason fills the first stage cell, every other stage is N/A, and the row counts as a success
+/// wherever a report is read back.
+#[test]
+fn an_expected_failure_is_reported_as_a_success_stating_its_reason() {
+    const REASON: &str = "no embedded curve";
+    let results = [
+        ignored_test_result("case", FieldId::Bn254),
+        expected_failure_result("case", FieldId::Goldilocks, REASON),
+    ];
+    assert_eq!(success_counts(&results, FieldId::Goldilocks), (16, 16));
+
+    let report = render_markdown(&results[1..]);
+    let table = parse_status_content(&report);
+    let row = &table.rows[0];
+    for column in REGRESSION_COLS {
+        let expected = if *column == EXPECTED_FAILURE_COLUMN {
+            REASON
+        } else {
+            "N/A"
+        };
+        assert_eq!(table.cell(row, column), Some(expected), "{column}");
+    }
+    assert!(!row_is_ignored(&table, row));
+    assert!(failing_tests(&table, &FieldId::ALL).is_empty());
+    assert!(
+        report.contains("goldilocks success rate: 100.0%"),
+        "{report}"
+    );
+
+    // A stage that passed at the baseline has not regressed by becoming an expected failure.
+    let dir = tempfile::tempdir().unwrap();
+    let baseline = dir.path().join("baseline.md");
+    let current = dir.path().join("current.md");
+    fs::write(&baseline, status_rows(&[("case", "goldilocks", "✅")])).unwrap();
+    fs::write(&current, &report).unwrap();
+    assert_eq!(check_regression(&baseline, &current), 0);
+
+    // Merging the field reports keeps the reason.
+    let bn254 = status_rows(&[("case", "bn254", "✅")]);
+    let merged = merge_status_reports(&[bn254, report]).unwrap();
+    let table = parse_status_content(&merged);
+    assert_eq!(
+        table.cell(&table.rows[1], EXPECTED_FAILURE_COLUMN),
+        Some(REASON)
+    );
+    assert_eq!(table.cell(&table.rows[1], "R1CS"), Some("N/A"));
+    // A reason belongs to its column alone.
+    let stray = status_rows(&[("case", "goldilocks", REASON)]);
+    let bn254 = status_rows(&[("case", "bn254", "✅")]);
+    assert!(merge_status_reports(&[bn254, stray]).is_err());
+}

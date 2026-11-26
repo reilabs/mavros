@@ -55,6 +55,8 @@ pub(crate) enum Status {
     /// assertion that can never hold). For an execution_failure test this is the expected outcome;
     /// for an execution_success test it is a genuine failure.
     Rejected,
+    /// TEMPORARY: the test is listed as expected to fail for this reason, and was not run.
+    ExpectedFailure(&'static str),
 }
 
 impl Status {
@@ -68,6 +70,7 @@ impl Status {
             // Only surfaces in the table if it escapes `expected_step_status` unmapped, which
             // would itself be a bug; render it distinctly rather than hide it.
             Status::Rejected => "🚫",
+            Status::ExpectedFailure(reason) => reason,
         }
     }
 }

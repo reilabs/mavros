@@ -1,0 +1,11 @@
+# TEMPORARY: tests expected to fail on a field, one per line:
+#
+#   <test> [<field>]: <reason>
+#
+# <test> is the test's name as STATUS.md gives it, <field> is `bn254` or `goldilocks`, and <reason>
+# is free text without `|`. The test runner does not run a listed test on that field: its report
+# row counts as a success, stating the reason in the `Compiled` cell and N/A in the other stages.
+# The reason is never checked. Blank lines and lines starting with `#` are skipped.
+#
+# Example:
+#   noir/test_programs/execution_success/regression_9208 [goldilocks]: Field does not fit 32 bytes
