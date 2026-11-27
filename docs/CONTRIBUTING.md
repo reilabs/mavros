@@ -83,6 +83,12 @@ fail on a field, one per line as `<test> [<field>]: <reason>`. The runner does n
 on that field: its row counts as a success, stating the reason in the `Compiled` cell and N/A in the
 other stages. The reason is never checked.
 
+Each `nix develop` leaves a `nix-shell.*` and a `nix-develop-*` directory in `/tmp`, along with
+whatever ran in the shell and did not clean up. A full run removes the `/tmp/nix-*` directories that
+no live process uses, before the tests and again after them: a directory stays while a process has
+its temporary directory in it, as the shell the run is in does. The run's own temporary files go
+with the run, and a `--run-single` child removes only its own.
+
 To investigate one package and field, run
 `cargo run --bin test-runner -- --run-single <package-path> --field <field>` inside the devshell.
 `--check-determinism` takes `--field` too, and checks every field without it. Library callers name
