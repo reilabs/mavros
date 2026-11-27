@@ -11,12 +11,12 @@ The curve gadgets of `vendor/bigcurve.nr` work over any implementation of the `B
 which there are two. The vendored fields of `vendor/bignum.nr` hold 120-bit limbs in a `Field`,
 which requires BN254's headroom, so they and their curves are field-gated. The fields of
 `vendor/bignum_wide.nr` hold one native wide integer, and compile on every field. The ECDSA
-replacements still use the vendored fields: calls to ECDSA on any other field produce
-unresolved-item compile-time errors until they select the wide ones there.
+replacements use the vendored fields on BN254, where they cost about half the constraints, and the
+wide ones on every other field.
 
 The embedded-curve and Poseidon2 implementations are field-gated too, and calls to them on any other
-field produce the same errors. Porting those requires suitable parameters, because their BN254
-constants reduced modulo another field would lose their meaning.
+field produce unresolved-item compile-time errors. Porting those requires suitable parameters,
+because their BN254 constants reduced modulo another field would lose their meaning.
 
 [Issue #435](https://github.com/reilabs/mavros/issues/435) tracks replacing the vendored bignum and
 curve gadgets with native wide integers and portable implementations.

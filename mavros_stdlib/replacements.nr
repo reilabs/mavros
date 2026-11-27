@@ -8,14 +8,12 @@ pub mod aes128_encrypt;
 pub mod blake2s;
 pub mod blake3;
 pub mod blake_helper;
+pub mod ecdsa;
+pub mod ecdsa_secp256k1;
+pub mod ecdsa_secp256r1;
 // These replacements depend on BN254's embedded curve or large-field arithmetic.
 #[field(bn254)]
 pub mod derive_pedersen_generators;
-pub mod ecdsa;
-#[field(bn254)]
-pub mod ecdsa_secp256k1;
-#[field(bn254)]
-pub mod ecdsa_secp256r1;
 #[field(bn254)]
 pub mod embedded_curve_add;
 #[field(bn254)]
