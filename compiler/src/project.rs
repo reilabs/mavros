@@ -245,16 +245,13 @@ fn replace_foreign_function(function: &mut NoirFunction, replaced: &mut HashSet<
 }
 
 /// Upstream exposes these APIs on every field because its backend supplies the black boxes.
-/// Mavros' replacements require BN254. Gate the public APIs and their shims together, so Noir
-/// rejects unsupported uses before lowering, including calls from unconstrained functions.
+/// Mavros' replacements for them require BN254. Gate the public APIs and their shims together, so
+/// Noir rejects unsupported uses before lowering, including calls from unconstrained functions.
 fn gate_bn254_stdlib_apis(file_manager: &FileManager, parsed_files: &mut ParsedFiles) {
-    for (path, names) in [
-        ("std/lib.nr", ["ecdsa_secp256k1", "ecdsa_secp256r1"]),
-        (
-            "std/hash/mod.nr",
-            ["poseidon2_permutation", "poseidon2_permutation_internal"],
-        ),
-    ] {
+    for (path, names) in [(
+        "std/hash/mod.nr",
+        ["poseidon2_permutation", "poseidon2_permutation_internal"],
+    )] {
         let file = file_manager
             .name_to_id(PathBuf::from(path))
             .expect("stdlib file exists");

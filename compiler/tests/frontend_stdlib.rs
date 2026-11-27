@@ -23,6 +23,16 @@ fn portable_stdlib_replacements_compile_on_both_fields() {
             "fn main(x: [u8; 16], iv: [u8; 16], key: [u8; 16]) -> pub [u8; 32] {
                 std::aes128::aes128_encrypt(x, iv, key)
             }",
+            "fn main(x: [u8; 32], y: [u8; 32], sig: [u8; 64], hash: [u8; 32]) -> pub bool {
+                std::ecdsa_secp256k1::verify_signature(x, y, sig, hash)
+            }",
+            "fn main(x: [u8; 32], y: [u8; 32], sig: [u8; 64], hash: [u8; 32]) -> pub bool {
+                std::ecdsa_secp256r1::verify_signature(x, y, sig, hash)
+            }",
+            "unconstrained fn main(x: [u8; 32], y: [u8; 32], sig: [u8; 64], hash: [u8; 32])
+                -> pub bool {
+                std::ecdsa_secp256k1::verify_signature(x, y, sig, hash)
+            }",
         ] {
             frontend(source, field).unwrap_or_else(|error| panic!("{source}: {error}"));
         }
@@ -31,26 +41,12 @@ fn portable_stdlib_replacements_compile_on_both_fields() {
 
 #[test]
 fn bn254_crypto_stays_available_and_is_unresolved_on_goldilocks() {
-    for (source, unavailable_item) in [
-        (
-            "fn main(x: [u8; 32], y: [u8; 32], sig: [u8; 64], hash: [u8; 32]) -> pub bool {
-                std::ecdsa_secp256k1::verify_signature(x, y, sig, hash)
-            }",
-            "ecdsa_secp256k1",
-        ),
-        (
-            "fn main(x: [u8; 32], y: [u8; 32], sig: [u8; 64], hash: [u8; 32]) -> pub bool {
-                std::ecdsa_secp256r1::verify_signature(x, y, sig, hash)
-            }",
-            "ecdsa_secp256r1",
-        ),
-        (
-            "fn main(x: [u8; 4]) -> pub bool {
-                std::hash::poseidon2_permutation(x.map(|v| Field::from(v)))[0] != 0
-            }",
-            "poseidon2_permutation",
-        ),
-    ] {
+    for (source, unavailable_item) in [(
+        "fn main(x: [u8; 4]) -> pub bool {
+            std::hash::poseidon2_permutation(x.map(|v| Field::from(v)))[0] != 0
+        }",
+        "poseidon2_permutation",
+    )] {
         frontend(source, FieldConfig::bn254()).unwrap();
         for source in [
             source.to_owned(),

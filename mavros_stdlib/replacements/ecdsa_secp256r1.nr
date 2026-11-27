@@ -1,9 +1,20 @@
 use crate::mavros::replacements::ecdsa::verify_ecdsa;
-use crate::mavros::vendor::bigcurve::curves::secp256r1::{
-    SECP256r1_PARAM, Secp256r1,
-};
 use crate::mavros::vendor::bignum::BigNum;
-use crate::mavros::vendor::bignum::fields::{Secp256r1_Fq, Secp256r1_Fr};
+use backend::{SECP256r1_PARAM, Secp256r1, Secp256r1_Fq, Secp256r1_Fr};
+
+// The vendored fields need BN254's headroom, and cost about half the constraints of the wide
+// ones there. Every other field takes the wide ones.
+#[field(bn254)]
+mod backend {
+    pub use crate::mavros::vendor::bigcurve::curves::secp256r1::{SECP256r1_PARAM, Secp256r1};
+    pub use crate::mavros::vendor::bignum::fields::{Secp256r1_Fq, Secp256r1_Fr};
+}
+
+#[field(not(bn254))]
+mod backend {
+    pub use crate::mavros::vendor::bignum_wide::curves::secp256r1::{SECP256r1_PARAM, Secp256r1};
+    pub use crate::mavros::vendor::bignum_wide::{Secp256r1_Fq, Secp256r1_Fr};
+}
 
 /// Pure-Noir implementation of the `ecdsa_secp256r1` low-level function.
 pub fn ecdsa_secp256r1(
