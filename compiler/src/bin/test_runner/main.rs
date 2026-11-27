@@ -34,6 +34,7 @@ mod expectations;
 mod expected_failures;
 mod report;
 mod scoring;
+mod temp_dirs;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +44,7 @@ use expectations::*;
 use expected_failures::*;
 use report::*;
 use scoring::*;
+use temp_dirs::*;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -402,6 +404,9 @@ fn run_parent(
     fields: &[FieldId],
     only_failing: Option<&Path>,
 ) {
+    // Free the space earlier nix shells left behind before the tests need it.
+    sweep_nix_temp_dirs();
+
     let mut entries: Vec<TestEntry> = Vec::new();
 
     // 1. Local noir_tests/ directory
@@ -483,6 +488,13 @@ fn run_parent(
         wasm_runtime::locate_or_build().unwrap_or_else(|error| panic!("{error}"));
     eprintln!("Built wasm runtime at: {}", wasm_runtime_lib.display());
 
+    // Children keep their temporary files in a directory of this run's own, which goes with the
+    // run even where a child crashes before removing what it made.
+    let run_temp_dir = tempfile::Builder::new()
+        .prefix("mavros-test-runner-")
+        .tempdir()
+        .expect("Cannot create the run's temporary directory");
+
     let exe = env::current_exe().expect("Cannot determine own exe path");
     let total = entries.len() * fields.len();
     let ignored_count = entries
@@ -528,6 +540,7 @@ fn run_parent(
                             let mut cmd = Command::new(&exe);
                             cmd.args(child_args(&entry.path, field, expectation, analyze));
                             cmd.env(wasm_runtime::WASM_RUNTIME_LIB_ENV, &wasm_runtime_lib);
+                            cmd.env("TMPDIR", run_temp_dir.path());
                             let mut child = cmd
                                 .stdout(Stdio::piped())
                                 .stderr(Stdio::inherit())
@@ -561,6 +574,8 @@ fn run_parent(
         }
     });
 
+    drop(run_temp_dir);
+
     let results: Vec<TestResult> = slots
         .into_iter()
         .map(|m| m.into_inner().unwrap().expect("test slot unfilled"))
@@ -580,6 +595,9 @@ fn run_parent(
     fs::write(output_path, &md).expect("Cannot write output file");
     eprintln!("Wrote {}", output_path.display());
     print!("{md}");
+
+    // The nix shells that ended during the run left their directories too.
+    sweep_nix_temp_dirs();
 }
 
 /// The arguments that run the test at `path` on `field` in a child, which `main` reads back.

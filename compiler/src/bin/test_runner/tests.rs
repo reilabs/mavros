@@ -1757,3 +1757,94 @@ fn an_expected_failure_is_reported_as_a_success_stating_its_reason() {
     let bn254 = status_rows(&[("case", "bn254", "✅")]);
     assert!(merge_status_reports(&[bn254, stray]).is_err());
 }
+
+// ── Temporary directories ─────────────────────────────────────────────
+
+/// A fake `/proc` entry: process `pid` with `environment`.
+fn write_process(proc_root: &Path, pid: u32, environment: &[String]) {
+    let dir = proc_root.join(pid.to_string());
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("environ"), environment.join("\0") + "\0").unwrap();
+}
+
+/// A nix temporary directory goes unless a live process has its temporary directory in it, or is
+/// the `nix develop` that started from it. Nothing else in the root is touched.
+#[test]
+fn only_the_nix_temp_dirs_no_live_process_uses_are_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let proc_root = tempfile::tempdir().unwrap();
+    let in_root = |name: &str| root.path().join(name);
+    for dir in [
+        "nix-shell.used/.tmpabc",
+        "nix-shell.holds_a_used_shell/nix-shell.nested",
+        "nix-shell.stale/.tmpabc",
+        "nix-develop-41-7",
+        "nix-develop-42-7",
+        "mavros-test-runner-abc",
+    ] {
+        fs::create_dir_all(in_root(dir)).unwrap();
+    }
+    fs::write(in_root("nix-shell.stale/.tmpabc/program.ll"), "ir").unwrap();
+    fs::write(in_root("nix-file"), "").unwrap();
+    std::os::unix::fs::symlink(in_root("mavros-test-runner-abc"), in_root("nix-link")).unwrap();
+
+    write_process(
+        proc_root.path(),
+        41,
+        &[
+            "HOME=/home/user".to_string(),
+            format!("TMPDIR={}", in_root("nix-shell.used").display()),
+        ],
+    );
+    write_process(
+        proc_root.path(),
+        43,
+        &[format!(
+            "TMP={}/",
+            in_root("nix-shell.holds_a_used_shell/nix-shell.nested").display()
+        )],
+    );
+    // What `/proc` lists besides processes is not one.
+    fs::write(proc_root.path().join("meminfo"), "").unwrap();
+
+    let live = LiveProcesses::read(proc_root.path()).unwrap();
+    assert_eq!(remove_unused_nix_temp_dirs(root.path(), &live), 2);
+    let mut left: Vec<_> = fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            "mavros-test-runner-abc",
+            "nix-develop-41-7",
+            "nix-file",
+            "nix-link",
+            "nix-shell.holds_a_used_shell",
+            "nix-shell.used",
+        ]
+    );
+}
+
+/// Without a listing of the live processes no directory can be told to be unused.
+#[test]
+fn nothing_is_swept_where_the_live_processes_are_not_listed() {
+    let empty = tempfile::tempdir().unwrap();
+    assert!(LiveProcesses::read(empty.path()).is_none());
+    assert!(LiveProcesses::read(&empty.path().join("absent")).is_none());
+}
+
+/// The real listing holds this process, with the temporary directory its environment names.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_process_listing_holds_this_process() {
+    let live = LiveProcesses::read(Path::new(PROC_ROOT)).unwrap();
+    assert!(live.uses(Path::new(&format!(
+        "/tmp/nix-develop-{}-1",
+        std::process::id()
+    ))));
+    if let Some(dir) = env::var_os("TMPDIR").filter(|dir| !dir.is_empty()) {
+        assert!(live.uses(Path::new(&dir)));
+    }
+}

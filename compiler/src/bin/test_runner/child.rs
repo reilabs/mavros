@@ -393,11 +393,14 @@ pub(crate) fn run_single_wasm<F: MavrosField>(run: SingleRun<F>) {
     let ordered_params = inputs.as_ref().map(|(params, _)| params.clone());
 
     // 10. Compile WASM: a single module exporting both the witgen and AD entry
-    //     points (depends on R1CS).
+    //     points (depends on R1CS). Its directory is removed when this function returns.
+    let mut wasm_dir = None;
     let wasm_path = r1cs.as_ref().and_then(|r1cs| {
         emit("START:WASM_COMPILE");
-        let tmpdir = tempfile::tempdir().ok()?;
-        let wasm_path = tmpdir.keep().join("program.wasm");
+        let wasm_path = wasm_dir
+            .insert(tempfile::tempdir().ok()?)
+            .path()
+            .join("program.wasm");
         let wasm_opts = WasmCompileOpts::fast(
             wasm_runtime::locate_or_build().unwrap_or_else(|error| panic!("{error}")),
         )
