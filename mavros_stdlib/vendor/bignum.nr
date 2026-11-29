@@ -43,11 +43,12 @@ pub mod utils {
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
     pub mod split_bits {
         use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
+        use crate::convert::UnsafeFrom;
         use crate::mavros::vendor::bignum::constants::TWO_POW_120;
 
         pub(crate) unconstrained fn __split_120_bits(mut x: Field) -> (u128, Field) {
-            let low: u128 = (x as u128) % TWO_POW_120;
-            let high: Field = ((x - low as Field) / TWO_POW_120 as Field);
+            let low: u128 = u128::unsafe_from(x) % TWO_POW_120;
+            let high: Field = ((x - Field::from(low)) / Field::from(TWO_POW_120));
             (low, high)
         }
 
@@ -269,6 +270,7 @@ pub mod fns {
     pub mod constrained_ops {
 
         use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
+        use crate::convert::UnsafeFrom;
         use crate::mavros::vendor::bignum::constants::TWO_POW_120;
 
         use crate::mavros::vendor::bignum::fns::{
@@ -292,13 +294,13 @@ pub mod fns {
             let mut r: Field = 0;
             let mut modulus_mod_p: Field = 0;
             for i in 0..N {
-                l *= TWO_POW_120 as Field;
-                r *= TWO_POW_120 as Field;
-                modulus_mod_p *= TWO_POW_120 as Field;
+                l *= Field::from(TWO_POW_120);
+                r *= Field::from(TWO_POW_120);
+                modulus_mod_p *= Field::from(TWO_POW_120);
 
-                l += lhs[N - i - 1] as Field;
-                r += rhs[N - i - 1] as Field;
-                modulus_mod_p += params.modulus[N - i - 1] as Field;
+                l += Field::from(lhs[N - i - 1]);
+                r += Field::from(rhs[N - i - 1]);
+                modulus_mod_p += Field::from(params.modulus[N - i - 1]);
             }
 
             let diff: Field = l - r;
@@ -346,9 +348,9 @@ pub mod fns {
 
         pub(crate) fn validate_quotient_in_range<let N: u32, let MOD_BITS: u32>(limbs: [u128; N]) {
             for i in 0..(N - 1) {
-                (limbs[i] as Field).assert_max_bit_size::<120>();
+                Field::from(limbs[i]).assert_max_bit_size::<120>();
             }
-            (limbs[N - 1] as Field).assert_max_bit_size::<MOD_BITS - (N - 1) * 120 + 6>();
+            Field::from(limbs[N - 1]).assert_max_bit_size::<MOD_BITS - (N - 1) * 120 + 6>();
         }
 
         fn assert_sub_no_overflow<let N: u32, let MOD_BITS: u32>(
@@ -358,22 +360,22 @@ pub mod fns {
         ) -> [u128; N] {
             let mut result: [u128; N] = [0; N];
             let limb_0: Field =
-                (lhs[0] as Field) - (rhs[0] as Field) + (borrow_flags[0] as Field) * (TWO_POW_120 as Field);
+                Field::from(lhs[0]) - Field::from(rhs[0]) + (borrow_flags[0] as Field) * Field::from(TWO_POW_120);
             limb_0.assert_max_bit_size::<128>();
-            result[0] = limb_0 as u128;
+            result[0] = u128::unsafe_from(limb_0);
 
             for i in 1..N - 1 {
-                let limb_i: Field = (lhs[i] as Field) - (rhs[i] as Field)
-                    + (borrow_flags[i] as Field) * (TWO_POW_120 as Field)
+                let limb_i: Field = Field::from(lhs[i]) - Field::from(rhs[i])
+                    + (borrow_flags[i] as Field) * Field::from(TWO_POW_120)
                     - (borrow_flags[i - 1] as Field);
                 limb_i.assert_max_bit_size::<128>();
-                result[i] = limb_i as u128;
+                result[i] = u128::unsafe_from(limb_i);
             }
 
             let limb_last: Field =
-                (lhs[N - 1] as Field) - (rhs[N - 1] as Field) - (borrow_flags[N - 2] as Field);
+                Field::from(lhs[N - 1]) - Field::from(rhs[N - 1]) - (borrow_flags[N - 2] as Field);
             limb_last.assert_max_bit_size::<128>();
-            result[N - 1] = limb_last as u128;
+            result[N - 1] = u128::unsafe_from(limb_last);
             validate_in_range::<u128, N, MOD_BITS>(result);
             result
         }
@@ -391,31 +393,31 @@ pub mod fns {
             let mut result: [u128; N] = [0; N];
 
             // Compute first limb
-            let limb_0: Field = (lhs[0] as Field) - (rhs[0] as Field)
-                + (addend[0] as Field)
-                + (borrow_flags[0] as Field) * (TWO_POW_120 as Field)
-                - (carry_flags[0] as Field) * (TWO_POW_120 as Field);
+            let limb_0: Field = Field::from(lhs[0]) - Field::from(rhs[0])
+                + Field::from(addend[0])
+                + (borrow_flags[0] as Field) * Field::from(TWO_POW_120)
+                - (carry_flags[0] as Field) * Field::from(TWO_POW_120);
             limb_0.assert_max_bit_size::<128>();
-            result[0] = limb_0 as u128;
+            result[0] = u128::unsafe_from(limb_0);
 
             // Compute middle limbs
             for i in 1..N - 1 {
-                let limb_i: Field = (lhs[i] as Field) - (rhs[i] as Field)
-                    + (addend[i] as Field)
-                    + (borrow_flags[i] as Field) * (TWO_POW_120 as Field)
-                    - (carry_flags[i] as Field) * (TWO_POW_120 as Field)
+                let limb_i: Field = Field::from(lhs[i]) - Field::from(rhs[i])
+                    + Field::from(addend[i])
+                    + (borrow_flags[i] as Field) * Field::from(TWO_POW_120)
+                    - (carry_flags[i] as Field) * Field::from(TWO_POW_120)
                     - (borrow_flags[i - 1] as Field)
                     + (carry_flags[i - 1] as Field);
                 limb_i.assert_max_bit_size::<128>();
-                result[i] = limb_i as u128;
+                result[i] = u128::unsafe_from(limb_i);
             }
 
             // Compute last limb
-            let limb_last: Field = (lhs[N - 1] as Field) - (rhs[N - 1] as Field) + (addend[N - 1] as Field)
+            let limb_last: Field = Field::from(lhs[N - 1]) - Field::from(rhs[N - 1]) + Field::from(addend[N - 1])
                 - (borrow_flags[N - 2] as Field)
                 + (carry_flags[N - 2] as Field);
             limb_last.assert_max_bit_size::<128>();
-            result[N - 1] = limb_last as u128;
+            result[N - 1] = u128::unsafe_from(limb_last);
 
             // Validate that the result is a valid BigNum value (120-bit limbs, TOP_LIMB_BITS for last)
             validate_in_range::<u128, N, MOD_BITS>(result);
@@ -436,31 +438,31 @@ pub mod fns {
             let mut result: [u128; N] = [0; N];
 
             // Compute first limb
-            let limb_0: Field = (lhs[0] as Field) + (rhs[0] as Field) - (subtrahend[0] as Field)
-                + (borrow_flags[0] as Field) * (TWO_POW_120 as Field)
-                - (carry_flags[0] as Field) * (TWO_POW_120 as Field);
+            let limb_0: Field = Field::from(lhs[0]) + Field::from(rhs[0]) - Field::from(subtrahend[0])
+                + (borrow_flags[0] as Field) * Field::from(TWO_POW_120)
+                - (carry_flags[0] as Field) * Field::from(TWO_POW_120);
             limb_0.assert_max_bit_size::<128>();
-            result[0] = limb_0 as u128;
+            result[0] = u128::unsafe_from(limb_0);
 
             // Compute middle limbs
             for i in 1..N - 1 {
-                let limb_i: Field = (lhs[i] as Field) + (rhs[i] as Field)
-                    - (subtrahend[i] as Field)
+                let limb_i: Field = Field::from(lhs[i]) + Field::from(rhs[i])
+                    - Field::from(subtrahend[i])
                     - (borrow_flags[i - 1] as Field)
                     + (carry_flags[i - 1] as Field)
-                    + (borrow_flags[i] as Field) * (TWO_POW_120 as Field)
-                    - (carry_flags[i] as Field) * (TWO_POW_120 as Field);
+                    + (borrow_flags[i] as Field) * Field::from(TWO_POW_120)
+                    - (carry_flags[i] as Field) * Field::from(TWO_POW_120);
                 limb_i.assert_max_bit_size::<128>();
-                result[i] = limb_i as u128;
+                result[i] = u128::unsafe_from(limb_i);
             }
 
             // Compute last limb
-            let limb_last: Field = (lhs[N - 1] as Field) + (rhs[N - 1] as Field)
-                - (subtrahend[N - 1] as Field)
+            let limb_last: Field = Field::from(lhs[N - 1]) + Field::from(rhs[N - 1])
+                - Field::from(subtrahend[N - 1])
                 - (borrow_flags[N - 2] as Field)
                 + (carry_flags[N - 2] as Field);
             limb_last.assert_max_bit_size::<128>();
-            result[N - 1] = limb_last as u128;
+            result[N - 1] = u128::unsafe_from(limb_last);
 
             // Validate that the result is a valid BigNum value (120-bit limbs, TOP_LIMB_BITS for last)
             validate_in_range::<u128, N, MOD_BITS>(result);
@@ -480,15 +482,15 @@ pub mod fns {
             let borrow_flags: [bool; (N - 1)] = unsafe { compute_borrow_flags(modulus, val) };
 
             let mut p_minus_self: [Field; N] = [0; N];
-            p_minus_self[0] = (modulus[0] as Field) - (val[0] as Field)
-                + (borrow_flags[0] as Field) * (TWO_POW_120 as Field);
+            p_minus_self[0] = Field::from(modulus[0]) - Field::from(val[0])
+                + (borrow_flags[0] as Field) * Field::from(TWO_POW_120);
             for i in 1..N - 1 {
-                p_minus_self[i] = (modulus[i] as Field) - (val[i] as Field)
-                    + (borrow_flags[i] as Field) * (TWO_POW_120 as Field)
+                p_minus_self[i] = Field::from(modulus[i]) - Field::from(val[i])
+                    + (borrow_flags[i] as Field) * Field::from(TWO_POW_120)
                     - (borrow_flags[i - 1] as Field);
             }
             p_minus_self[N - 1] =
-                (modulus[N - 1] as Field) - (val[N - 1] as Field) - (borrow_flags[N - 2] as Field);
+                Field::from(modulus[N - 1]) - Field::from(val[N - 1]) - (borrow_flags[N - 2] as Field);
             validate_in_range::<Field, N, MOD_BITS>(p_minus_self);
         }
 
@@ -747,7 +749,7 @@ pub mod fns {
             let mut mulout_field: [Field; 3 * N] = [0; 3 * N];
             for i in 0..(2 * N) {
                 for j in 0..N {
-                    mulout_field[i + j] += (x[i] as Field) * (redc_param[j] as Field);
+                    mulout_field[i + j] += Field::from(x[i]) * Field::from(redc_param[j]);
                 }
             }
             let mulout: [u128; 3 * N] = __normalize_limbs(mulout_field);
@@ -827,7 +829,7 @@ pub mod fns {
             let mut result: [Field; 2 * N] = [0; 2 * N];
             for i in 0..N {
                 for j in 0..N {
-                    result[i + j] += (lhs[i] as Field) * (rhs[j] as Field);
+                    result[i + j] += Field::from(lhs[i]) * Field::from(rhs[j]);
                 }
             }
             __normalize_limbs(result)
@@ -913,11 +915,11 @@ pub mod fns {
             for i in 0..M {
                 if (flags[i]) {
                     for j in 0..N {
-                        sum[j] = sum[j] + (modulus2[j] as Field) - (vals[i][j] as Field);
+                        sum[j] = sum[j] + Field::from(modulus2[j]) - Field::from(vals[i][j]);
                     }
                 } else {
                     for j in 0..N {
-                        sum[j] = sum[j] + (vals[i][j] as Field);
+                        sum[j] = sum[j] + Field::from(vals[i][j]);
                     }
                 }
             }
@@ -962,7 +964,7 @@ pub mod fns {
             let mut borrow_flags: [bool; N - 1] = [false; N - 1];
             let borrow_shift: Field = TWO_POW_246; // 2^{246}
             let borrow_carry: Field = TWO_POW_126; // 2^{126} = 2^{246 - 120}
-            let downshift_120: Field = 1 / (TWO_POW_120 as Field);
+            let downshift_120: Field = 1 / Field::from(TWO_POW_120);
 
             // determine whether we need to borrow from more significant limbs.
             // initial limb is "simple" comparison operation
@@ -1020,7 +1022,7 @@ pub mod fns {
             let mut mulout_n: [Field; 2 * N] = [0; 2 * N];
             for i in 0..N {
                 for j in 0..N {
-                    mulout_n[i + j] += (quotient[i] as Field) * (params.modulus[j] as Field);
+                    mulout_n[i + j] += Field::from(quotient[i]) * Field::from(params.modulus[j]);
                 }
             }
 
@@ -1087,19 +1089,19 @@ pub mod fns {
                     for j in 0..LHS_N {
                         // Note: if lhs_flags[k][j] - `is_negative` is not known at comptime this is very expensive
                         if (lhs_flags[k][j]) {
-                            lhs_linear[k][i] -= lhs_terms[k][j][i] as Field;
-                            lhs_linear[k][i] += params.double_modulus[i] as Field;
+                            lhs_linear[k][i] -= Field::from(lhs_terms[k][j][i]);
+                            lhs_linear[k][i] += Field::from(params.double_modulus[i]);
                         } else {
-                            lhs_linear[k][i] += lhs_terms[k][j][i] as Field;
+                            lhs_linear[k][i] += Field::from(lhs_terms[k][j][i]);
                         }
                     }
                     for j in 0..RHS_N {
                         // Note: if rhs_flags[k][j] - `is_negative` is not known at comptime this is very expensive
                         if (rhs_flags[k][j]) {
-                            rhs_linear[k][i] -= rhs_terms[k][j][i] as Field;
-                            rhs_linear[k][i] += params.double_modulus[i] as Field;
+                            rhs_linear[k][i] -= Field::from(rhs_terms[k][j][i]);
+                            rhs_linear[k][i] += Field::from(params.double_modulus[i]);
                         } else {
-                            rhs_linear[k][i] += rhs_terms[k][j][i] as Field;
+                            rhs_linear[k][i] += Field::from(rhs_terms[k][j][i]);
                         }
                     }
                 }
@@ -1109,10 +1111,10 @@ pub mod fns {
                 for j in 0..ADD_N {
                     // Note: if linear_flags[j] - `is_negative` is not known at comptime this is very expensive
                     if (linear_flags[j]) {
-                        lin_expr[i] -= linear_terms[j][i] as Field;
-                        lin_expr[i] += params.double_modulus[i] as Field;
+                        lin_expr[i] -= Field::from(linear_terms[j][i]);
+                        lin_expr[i] += Field::from(params.double_modulus[i]);
                     } else {
-                        lin_expr[i] += linear_terms[j][i] as Field;
+                        lin_expr[i] += Field::from(linear_terms[j][i]);
                     }
                 }
             }
@@ -1169,7 +1171,7 @@ pub mod fns {
                     for k in 0..NUM_PRODUCTS {
                         if k == 0 {
                             let new_term: Field = lhs_linear[k][i] * rhs_linear[k][j]
-                                - (quotient[i] as Field) * (params.modulus[j] as Field);
+                                - Field::from(quotient[i]) * Field::from(params.modulus[j]);
                             // width-4 optimization
                             crate::as_witness(new_term);
                             expression_limbs[i + j] += new_term;
@@ -1179,7 +1181,7 @@ pub mod fns {
                     }
                     // This is the fallback for pure linear expression
                     if (NUM_PRODUCTS == 0) {
-                        expression_limbs[i + j] -= (quotient[i] as Field) * (params.modulus[j] as Field);
+                        expression_limbs[i + j] -= Field::from(quotient[i]) * Field::from(params.modulus[j]);
                     }
                 }
                 expression_limbs[i] += lin_expr[i];
@@ -1206,7 +1208,7 @@ pub mod fns {
         }
 
         fn validate_expression_is_zero<let N: u32>(mut limbs: [Field; N]) {
-            let hi_shift: Field = TWO_POW_120 as Field;
+            let hi_shift: Field = Field::from(TWO_POW_120);
             let hi_downshift: Field = 1 / hi_shift;
             for i in 0..N - 1 {
                 limbs[i] *= hi_downshift;
@@ -1255,6 +1257,7 @@ pub mod fns {
     pub mod serialization {
 
         use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
+        use crate::convert::UnsafeFrom;
         use crate::mavros::vendor::bignum::utils::map::invert_array;
 
         // Conversions between big endian and little endian byte arrays and BigNum instances
@@ -1272,26 +1275,26 @@ pub mod fns {
             let mut limb: Field = 0;
             for i in 0..last_limb_bytes {
                 limb *= 256;
-                limb += x[i] as Field;
+                limb += Field::from(x[i]);
             }
 
             limb.assert_max_bit_size::<120>();
-            result[N - 1] = limb as u128;
+            result[N - 1] = u128::unsafe_from(limb);
 
             let mut byte_ptr: u32 = last_limb_bytes;
             for i in 1..N {
                 let mut limb: Field = 0;
                 for _ in 0..15 {
                     limb *= 256;
-                    limb += x[byte_ptr] as Field;
+                    limb += Field::from(x[byte_ptr]);
                     byte_ptr += 1;
                 }
                 limb.assert_max_bit_size::<120>();
-                result[N - i - 1] = limb as u128;
+                result[N - i - 1] = u128::unsafe_from(limb);
             }
 
             if (MOD_BITS % 8 != 0) {
-                let most_significant_byte: Field = x[0] as Field;
+                let most_significant_byte: Field = Field::from(x[0]);
                 most_significant_byte.assert_max_bit_size::<MOD_BITS % 8>();
             }
             result
@@ -1305,7 +1308,7 @@ pub mod fns {
             // First we deal with the full limbs
             for i in 0..N - 1 {
                 let idx: u32 = (N - 1) - i - 1;
-                let limb_bytes: [u8; 15] = (val[idx] as Field).to_be_bytes();
+                let limb_bytes: [u8; 15] = Field::from(val[idx]).to_be_bytes();
                 for j in 0..15 {
                     result[byte_ptr] = limb_bytes[j];
                     byte_ptr += 1;
@@ -1313,7 +1316,7 @@ pub mod fns {
             }
 
             let last_limb_bytes: [u8; ((MOD_BITS + 7) / 8 - (N - 1) * 15)] =
-                (val[N - 1] as Field).to_be_bytes();
+                Field::from(val[N - 1]).to_be_bytes();
             for i in 0..last_limb_num_bytes {
                 result[i] = last_limb_bytes[i];
             }

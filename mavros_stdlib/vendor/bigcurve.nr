@@ -11,6 +11,7 @@ pub mod constants {
 pub mod scalar_field {
 
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
+    use crate::convert::UnsafeFrom;
     use crate::mavros::vendor::bigcurve::constants::TWO_POW_120;
     use crate::mavros::vendor::bignum::BigNum;
 
@@ -71,7 +72,7 @@ pub mod scalar_field {
             let skew: bool = slices_result.skew;
 
             for i in 0..N {
-                (slices[i] as Field).assert_max_bit_size::<4>();
+                Field::from(slices[i]).assert_max_bit_size::<4>();
             }
 
             let mut result: BN = BN::zero();
@@ -95,7 +96,7 @@ pub mod scalar_field {
                 let mut acc: Field = 0;
                 for _ in 0..30 {
                     acc = acc * 16;
-                    acc = acc + (slices[count] as Field) * 2 - 15;
+                    acc = acc + Field::from(slices[count]) * 2 - 15;
                     count = count + 1;
                 }
                 // Handle overflow using helper function
@@ -138,7 +139,7 @@ pub mod scalar_field {
 
     // Helper function to handle overflow in wNAF reconstruction
     fn handle_overflow<B: BigNum>(acc: Field, result: &mut B, limb_index: u32) -> u128 {
-        let mut acc_u128: u128 = acc as u128;
+        let mut acc_u128: u128 = u128::unsafe_from(acc);
 
         // Handle negative numbers. If the number is negative, it is greater than 2^120 in Field.
         // All positive numbers are less than 2^120 in Field.
@@ -146,7 +147,7 @@ pub mod scalar_field {
         // To get the actual number 10, we need to subtract the number 6 from 2^4.
         if acc_u128 >= TWO_POW_120 {
             // find the actual number needed to be subtracted.
-            let reverse: u128 = (acc * -1) as u128;
+            let reverse: u128 = u128::unsafe_from(acc * -1);
             acc_u128 = (1 as u128 << 120) - reverse;
             result.set_limb(
                 result.num_limbs() - limb_index,
