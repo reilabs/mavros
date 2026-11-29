@@ -35,7 +35,7 @@ fn check_writes(enabled: bool, index: u32) {
     // A whole-array replacement must preserve both arms' values.
     let replaced = if enabled { [11, 12, 13] } else { original };
     for j in 0..3 {
-        assert_eq(replaced[j], c * (11 + j as Field) + (1 - c) * original[j]);
+        assert_eq(replaced[j], c * (11 + Field::from(j)) + (1 - c) * original[j]);
     }
 }
 

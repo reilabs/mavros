@@ -61,7 +61,7 @@ unconstrained fn check_unconstrained(x: Field) -> Field {
 }
 
 fn main(x: u8) {
-    let x = x as Field;
+    let x = Field::from(x);
 
     assert_eq(check_shapes(x), x);
     // Safety: the returned identity value is checked against the input below.

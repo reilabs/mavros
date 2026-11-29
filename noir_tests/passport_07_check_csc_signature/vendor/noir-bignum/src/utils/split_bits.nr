@@ -1,10 +1,11 @@
 use crate::constants::TWO_POW_120;
+use std::convert::UnsafeFrom;
 
 unconstrained fn split_120_bits(mut x: Field) -> (u128, u128) {
     // Here we're taking advantage of truncating 128 bit limbs from the input field
     // and then subtracting them from the input such that the field division is equivalent to integer division.
-    let low = (x as u128) % TWO_POW_120;
-    let high = ((x - low as Field) / TWO_POW_120 as Field) as u128;
+    let low = u128::unsafe_from(x) % TWO_POW_120;
+    let high = u128::unsafe_from((x - Field::from(low)) / Field::from(TWO_POW_120));
     (low, high)
 }
 
@@ -17,7 +18,7 @@ pub(crate) unconstrained fn __normalize_limbs<let N: u32>(
     for i in 0..(range - 1) {
         let (lo, hi) = split_120_bits(next);
         normalized[i] = lo as u128;
-        next = input[i + 1] + hi as Field;
+        next = input[i + 1] + Field::from(hi);
     }
     {
         let (lo, hi) = split_120_bits(next);

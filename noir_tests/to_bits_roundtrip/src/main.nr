@@ -19,7 +19,7 @@ fn from_be_bits<let N: u32>(bits: [bool; N]) -> Field {
 }
 
 fn main(x: u32) {
-    let x = x as Field;
+    let x = Field::from(x);
 
     // Exercise the maximum supported BN254 width through both native bytecode operations.
     let le: [bool; 254] = x.to_le_bits();

@@ -3,7 +3,7 @@ fn store_through_nested(pp: &mut &mut Field, x: Field) {
 }
 
 fn main(x: u8) {
-    let x = x as Field;
+    let x = Field::from(x);
 
     let mut inner = 0;
     let mut p = &mut inner;

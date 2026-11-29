@@ -4,7 +4,7 @@ unconstrained fn read(values: [Field], index: u32) -> Field {
 }
 
 fn main(value: u8, index: u32) {
-    let value = value as Field;
+    let value = Field::from(value);
 
     let values = [value, value + 1].as_vector();
     // Safety: exercise an invalid unconstrained read; execution must trap.

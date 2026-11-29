@@ -17,9 +17,9 @@ fn apply_n_times(f: fn(Field) -> Field, x: Field, n: u32) -> Field {
 }
 
 fn main(x: u8, y: u8, expected_dot: pub u8) {
-    let x = x as Field;
-    let y = y as Field;
-    let expected_dot = expected_dot as Field;
+    let x = Field::from(x);
+    let y = Field::from(y);
+    let expected_dot = Field::from(expected_dot);
 
     test_basic_map();
     test_map_with_capture(x);
@@ -177,10 +177,10 @@ fn test_closure_capture_multiple(x: Field, y: Field) {
 fn test_mapi() {
     let arr: [Field; 4] = [10, 20, 30, 40];
 
-    let indexed = arr.mapi(|i: u32, val: Field| val + i as Field);
+    let indexed = arr.mapi(|i: u32, val: Field| val + Field::from(i));
     assert(indexed == [10, 21, 32, 43]);
 
-    let weighted = arr.mapi(|i: u32, val: Field| val * (i as Field + 1));
+    let weighted = arr.mapi(|i: u32, val: Field| val * (Field::from(i) + 1));
     assert(weighted == [10, 40, 90, 160]);
 
     let weighted_sum = weighted.fold(0, |acc, n| acc + n);
@@ -217,7 +217,7 @@ fn test_closure_pipeline(x: Field) {
         .fold(factor, |acc, n| acc + n);
     assert(result == 11 * x + 4);
 
-    let indexed = arr.mapi(|i: u32, val: Field| val * factor + i as Field);
+    let indexed = arr.mapi(|i: u32, val: Field| val * factor + Field::from(i));
     let idx_sum = indexed.fold(0, |acc, n| acc + n);
     assert(idx_sum == 10 * x + 6);
 }

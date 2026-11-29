@@ -3,17 +3,18 @@ use crate::fns::unconstrained_ops::{__add, __gte, __mul, __neg, __one, __pow};
 use crate::params::BigNumParams as P;
 use crate::utils::msb::get_msb;
 use crate::utils::split_bits::__normalize_limbs;
+use std::convert::UnsafeFrom;
 
 pub(crate) unconstrained fn __from_field<let N: u32>(field: Field) -> [u128; N] {
     let mut x = field;
-    let x_first_u128 = (x as u128);
+    let x_first_u128 = u128::unsafe_from(x);
     let first: u128 = x_first_u128 % TWO_POW_120;
     // this becomes the same as a integer division because we're removing the remainder
-    x = (x - (first as Field)) / (TWO_POW_120 as Field);
-    let x_second_u128 = (x as u128);
+    x = (x - Field::from(first)) / Field::from(TWO_POW_120);
+    let x_second_u128 = u128::unsafe_from(x);
     let second = x_second_u128 % TWO_POW_120;
-    x = (x - (second as Field)) / (TWO_POW_120 as Field);
-    let x_third_u128 = (x as u128);
+    x = (x - Field::from(second)) / Field::from(TWO_POW_120);
+    let x_third_u128 = u128::unsafe_from(x);
     let third = x_third_u128 % TWO_POW_120;
     let mut result: [u128; N] = [0; N];
     if N > 2 {
@@ -196,7 +197,7 @@ pub(crate) unconstrained fn __barrett_reduction<let N: u32>(
     let mut mulout_field: [Field; 3 * N] = [0; 3 * N];
     for i in 0..(N + N) {
         for j in 0..N {
-            mulout_field[i + j] += x[i] as Field * redc_param[j] as Field;
+            mulout_field[i + j] += Field::from(x[i]) * Field::from(redc_param[j]);
         }
     }
 
@@ -233,7 +234,7 @@ pub(crate) unconstrained fn __barrett_reduction<let N: u32>(
     for j in 0..N {
         for i in 0..(N + N - j) {
             quotient_mul_modulus_normalized[i + j] +=
-                partial_quotient_full[i] * modulus[j] as Field;
+                partial_quotient_full[i] * Field::from(modulus[j]);
         }
     }
 
@@ -469,7 +470,7 @@ pub(crate) fn __get_bit<let N: u32>(input: [u128; N], bit: u32) -> bool {
 pub(crate) fn __into_field_array<let N: u32>(input: [u128; N]) -> [Field; N] {
     let mut result: [Field; N] = [0; N];
     for i in 0..N {
-        result[i] = input[i] as Field;
+        result[i] = Field::from(input[i]);
     }
     result
 }

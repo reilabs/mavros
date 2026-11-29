@@ -6,9 +6,9 @@ fn add_to(p: &mut Field, delta: Field) {
 }
 
 fn main(x: u8, delta: u8, expected: pub u8) {
-    let x = x as Field;
-    let delta = delta as Field;
-    let expected = expected as Field;
+    let x = Field::from(x);
+    let delta = Field::from(delta);
+    let expected = Field::from(expected);
 
     let mut v = x;
     add_to(&mut v, delta);

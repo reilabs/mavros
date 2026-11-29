@@ -5,7 +5,7 @@ fn id(p: &mut Field) -> &mut Field {
 }
 
 fn main(x: u8) {
-    let x = x as Field;
+    let x = Field::from(x);
 
     let mut value = 0;
     let r = id(&mut value);

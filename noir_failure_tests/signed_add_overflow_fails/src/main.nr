@@ -14,7 +14,7 @@ fn add_i8(a: i8, b: i8) -> i8 {
 }
 
 fn main(w: u8) {
-    let w = w as Field;
+    let w = Field::from(w);
 
     // Keeps `main` from folding away entirely; the addition below is what is under test.
     assert(w != 0);

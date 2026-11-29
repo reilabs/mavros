@@ -4,10 +4,10 @@
 // whenever the first guard was off (the appended copy becomes garbage). Expected values are
 // public inputs so the same circuit checks different guard worlds.
 fn main(w1: u8, w2: u8, expected1: pub u8, expected_len: pub u8) {
-    let w1 = w1 as Field;
-    let w2 = w2 as Field;
-    let expected1 = expected1 as Field;
-    let expected_len = expected_len as Field;
+    let w1 = Field::from(w1);
+    let w2 = Field::from(w2);
+    let expected1 = Field::from(expected1);
+    let expected_len = Field::from(expected_len);
 
     let mut s: [Field] = [10];
     if w1 == 1 {
@@ -16,7 +16,7 @@ fn main(w1: u8, w2: u8, expected1: pub u8, expected_len: pub u8) {
     if w2 == 1 {
         s = s.push_back(30);
     }
-    assert_eq(s.len() as Field, expected_len);
+    assert_eq(Field::from(s.len()), expected_len);
     assert_eq(s[0], 10);
     assert_eq(s[1], expected1);
 }

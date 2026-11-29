@@ -6,7 +6,7 @@ unconstrained fn main(
     expected_x: [u8; 32],
     expected_y: [u8; 32],
 ) {
-    let point_x = point_x as Field;
+    let point_x = Field::from(point_x);
     let point_y = Field::from_le_bytes_checked(point_y);
     let expected_x = Field::from_le_bytes_checked(expected_x);
     let expected_y = Field::from_le_bytes_checked(expected_y);

@@ -1,4 +1,5 @@
 use crate::utils::split_bits;
+use std::convert::UnsafeFrom;
 
 use crate::constants::{TWO_POW_120, TWO_POW_126, TWO_POW_246};
 use crate::fns::{
@@ -60,7 +61,7 @@ unconstrained fn compute_quadratic_expression_with_borrow_flags<let N: u32, let 
     assert(remainder == [0; N]);
     for i in 0..N {
         for j in 0..N {
-            mulout_n[i + j] += quotient[i] as Field * params.modulus[j] as Field;
+            mulout_n[i + j] += Field::from(quotient[i]) * Field::from(params.modulus[j]);
         }
     }
 
@@ -68,7 +69,7 @@ unconstrained fn compute_quadratic_expression_with_borrow_flags<let N: u32, let 
     let mut borrow_flags: [Field; 2 * N - 2] = [0; 2 * N - 2];
     let borrow_shift: Field = TWO_POW_246; // 2^{246}
     let borrow_carry: Field = TWO_POW_126; // 2^{246 - 120} = 2^{126}
-    let downshift: Field = 1 / (TWO_POW_120 as Field);
+    let downshift: Field = 1 / Field::from(TWO_POW_120);
 
     // determine whether we need to borrow from more significant limbs.
     // initial limb is "simple" comparison operation
@@ -119,7 +120,7 @@ unconstrained fn __add_linear_expression<let N: u32, let MOD_BITS: u32, let M: u
     for i in 0..M {
         if (flags[i]) {
             for j in 0..N {
-                sum[j] = sum[j] + (modulus2[j] as Field - x[i][j] as Field) as u128;
+                sum[j] = sum[j] + u128::unsafe_from(Field::from(modulus2[j]) - Field::from(x[i][j]));
                 // assert(x[i][j].lt(modulus2[j]));
             }
         } else {
@@ -161,10 +162,10 @@ unconstrained fn compute_quadratic_expression_product<let N: u32, let MOD_BITS: 
     for i in 0..N {
         for j in 0..N {
             for k in 0..NUM_PRODUCTS {
-                mulout[i + j] += (lhs[k][i] as Field * rhs[k][j] as Field);
+                mulout[i + j] += (Field::from(lhs[k][i]) * Field::from(rhs[k][j]));
             }
         }
-        mulout[i] += add[i] as Field;
+        mulout[i] += Field::from(add[i]);
     }
     mulout
 }
@@ -284,18 +285,18 @@ pub(crate) fn evaluate_quadratic_expression<let N: u32, let MOD_BITS: u32, let L
             for j in 0..LHS_N {
                 // note: if is_negative is not known at comptime this is very expensive
                 if (lhs_flags[k][j]) {
-                    t0[k][i] -= lhs_terms[k][j][i] as Field;
-                    t0[k][i] += double_modulus[i] as Field;
+                    t0[k][i] -= Field::from(lhs_terms[k][j][i]);
+                    t0[k][i] += Field::from(double_modulus[i]);
                 } else {
-                    t0[k][i] += lhs_terms[k][j][i] as Field;
+                    t0[k][i] += Field::from(lhs_terms[k][j][i]);
                 }
             }
             for j in 0..RHS_N {
                 if (rhs_flags[k][j]) {
-                    t1[k][i] -= rhs_terms[k][j][i] as Field;
-                    t1[k][i] += double_modulus[i] as Field;
+                    t1[k][i] -= Field::from(rhs_terms[k][j][i]);
+                    t1[k][i] += Field::from(double_modulus[i]);
                 } else {
-                    t1[k][i] += rhs_terms[k][j][i] as Field;
+                    t1[k][i] += Field::from(rhs_terms[k][j][i]);
                 }
             }
         }
@@ -303,10 +304,10 @@ pub(crate) fn evaluate_quadratic_expression<let N: u32, let MOD_BITS: u32, let L
     for i in 0..N {
         for j in 0..ADD_N {
             if (linear_flags[j]) {
-                t4[i] -= linear_terms[j][i] as Field;
-                t4[i] += double_modulus[i] as Field;
+                t4[i] -= Field::from(linear_terms[j][i]);
+                t4[i] += Field::from(double_modulus[i]);
             } else {
-                t4[i] += linear_terms[j][i] as Field;
+                t4[i] += Field::from(linear_terms[j][i]);
             }
         }
     }
@@ -323,7 +324,7 @@ pub(crate) fn evaluate_quadratic_expression<let N: u32, let MOD_BITS: u32, let L
             for k in 0..NUM_PRODUCTS {
                 if k == 0 {
                     let new_term =
-                        t0[k][i] * t1[k][j] - quotient[i] as Field * params.modulus[j] as Field;
+                        t0[k][i] * t1[k][j] - Field::from(quotient[i]) * Field::from(params.modulus[j]);
                     std::as_witness(new_term); // width-4 optimization (n.b. might not be optimal if t2, t3 input arrays are nonzero)
                     product_limbs[i + j] += new_term;
                 } else {
@@ -331,7 +332,7 @@ pub(crate) fn evaluate_quadratic_expression<let N: u32, let MOD_BITS: u32, let L
                 }
             }
             if (NUM_PRODUCTS == 0) {
-                product_limbs[i + j] -= quotient[i] as Field * params.modulus[j] as Field;
+                product_limbs[i + j] -= Field::from(quotient[i]) * Field::from(params.modulus[j]);
             }
         }
         product_limbs[i] += t4[i];

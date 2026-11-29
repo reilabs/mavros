@@ -1,10 +1,10 @@
 use poseidon2::bn254::perm;
 
 fn main(x: u32, y: u32, z: u32, w: u32) {
-  let x = x as Field;
-  let y = y as Field;
-  let z = z as Field;
-  let w = w as Field;
+  let x = Field::from(x);
+  let y = Field::from(y);
+  let z = Field::from(z);
+  let w = Field::from(w);
 
   //let r = perm::x5_2([x,x]);
   //let r = perm::x5_3([x,x,x]);

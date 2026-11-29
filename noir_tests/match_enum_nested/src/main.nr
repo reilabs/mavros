@@ -29,8 +29,8 @@ fn is_unit_line(s: Shape) -> bool {
 }
 
 fn main(w: u8, h: u8) {
-    let w = w as Field;
-    let h = h as Field;
+    let w = Field::from(w);
+    let h = Field::from(h);
 
     assert_eq(inner_area(Wrapper::Inner(Shape::Rect(w, h))), w * h);
     assert_eq(inner_area(Wrapper::Inner(Shape::Line(w))), w);

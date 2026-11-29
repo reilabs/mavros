@@ -4,7 +4,7 @@
 // off-by-one is easy to get wrong in the array arm, whose check is `sum(hit) == 1` over the
 // visited slots rather than an ordering comparison against the length.
 fn main(i: u32, expected2: pub u8) {
-    let expected2 = expected2 as Field;
+    let expected2 = Field::from(expected2);
 
     let mut a: [Field; 3] = [1, 2, 3];
     a[i] = 9;

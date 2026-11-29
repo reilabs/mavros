@@ -8,10 +8,10 @@ fn swap_add(a: &mut Field, b: &mut Field) {
 }
 
 fn main(x: u8, y: u8, ea: pub u8, eb: pub u8) {
-    let x = x as Field;
-    let y = y as Field;
-    let ea = ea as Field;
-    let eb = eb as Field;
+    let x = Field::from(x);
+    let y = Field::from(y);
+    let ea = Field::from(ea);
+    let eb = Field::from(eb);
 
     let mut a = x;
     let mut b = y;
