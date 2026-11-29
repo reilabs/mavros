@@ -5077,10 +5077,9 @@ fn a_narrowing_between_two_widths_held_as_limbs() {
 
 /// And a value whose range already fits the target costs no window.
 ///
-/// Noir's frontend emits `bit_range(v, 0, n)` followed by the cast, the shape of every compiled
-/// program, and the window's range transfer bounds its result by `2^n`. So the rewrite must decline
-/// there, or every narrowing in the corpus would pay for a second window. Stated as a comparison
-/// rather than a count so it survives a change that moves both.
+/// A `bit_range(v, 0, n)` in front of the cast bounds its result by `2^n` through the window's
+/// range transfer. So the rewrite must decline there, or the pair would pay for a second window.
+/// Stated as a comparison rather than a count so it survives a change that moves both.
 #[test]
 fn a_narrowing_cast_costs_no_window_where_the_value_is_already_inside_it() {
     let source = IntBits::from_u128(64, (5u128 << 40) + 7);
@@ -6868,9 +6867,10 @@ fn check_a_read_of_two_elements_one_modulus_apart<F: HarnessField>(bits: usize) 
     }
 }
 
-/// A bit window of a witnessed field element, the shape the Noir frontend gives `x as uN`, is the
-/// window of its canonical integer on both fields: around each byte boundary and the top bit, at
-/// `p - 1`, around `2^n` for every window width, and at the low half of `p`.
+/// A bit window of a witnessed field element, the shape `LowerWitnessNarrowingCast` gives a
+/// witnessed `uN::unsafe_from(x)`, is the window of its canonical integer on both fields: around
+/// each byte boundary and the top bit, at `p - 1`, around `2^n` for every window width, and at the
+/// low half of `p`.
 #[test]
 fn a_witnessed_field_bit_window_reads_the_canonical_integer() {
     check_witnessed_field_windows::<Bn254>();
