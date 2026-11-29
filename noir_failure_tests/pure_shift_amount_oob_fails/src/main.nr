@@ -25,8 +25,6 @@ fn shl_u8(v: u8, n: u8) -> u8 {
 }
 
 fn main(w: u8) {
-    let w = Field::from(w);
-
     // Keeps `main` from folding away entirely; the shift below is what is under test.
     assert(w != 0);
     // `9` is above the eight bits of a `u8`.

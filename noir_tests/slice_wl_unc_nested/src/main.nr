@@ -8,7 +8,6 @@ unconstrained fn outer(xs: [Field]) -> Field {
 }
 
 fn main(w: u8, expected: pub u16) {
-    let w = Field::from(w);
     let expected = Field::from(expected);
 
     let mut s: [Field] = [1];

@@ -19,7 +19,6 @@ fn apply_n_times(f: fn(Field) -> Field, x: Field, n: u32) -> Field {
 fn main(x: u8, y: u8, expected_dot: pub u8) {
     let x = Field::from(x);
     let y = Field::from(y);
-    let expected_dot = Field::from(expected_dot);
 
     test_basic_map();
     test_map_with_capture(x);

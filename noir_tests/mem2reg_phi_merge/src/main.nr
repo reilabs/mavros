@@ -3,7 +3,6 @@
 // should be promoted to a block-parameter phi by mem2reg.
 fn main(x: u8, sel: u8, expected: pub u8) {
     let x = Field::from(x);
-    let sel = Field::from(sel);
     let expected = Field::from(expected);
 
     let mut v = x;

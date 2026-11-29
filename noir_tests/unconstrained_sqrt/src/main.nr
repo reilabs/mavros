@@ -1,5 +1,5 @@
 unconstrained fn sqrt(x: Field) -> Field {
-    let mut i: u64 = 0;
+    let mut i: u32 = 0;
     let mut sq: Field = 0;
     while (sq != x) {
         i = i + 1;

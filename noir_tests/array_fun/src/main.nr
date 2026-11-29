@@ -7,7 +7,6 @@ fn mk_arrs(x: Field) -> [[Field; 3]; 4] {
 
 fn main(x: u8, y: pub u8) {
   let x = Field::from(x);
-  let y = Field::from(y);
 
   let a = mk_arrs(x);
   assert_eq(a[1][1], x);

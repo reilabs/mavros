@@ -3,7 +3,6 @@
 // aggregate block-parameter phi, then array SROA peels it into per-cell scalars.
 fn main(x: u8, sel: u8, e0: pub u8, e1: pub u8) {
     let x = Field::from(x);
-    let sel = Field::from(sel);
     let e0 = Field::from(e0);
     let e1 = Field::from(e1);
 

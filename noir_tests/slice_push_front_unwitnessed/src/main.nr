@@ -8,7 +8,7 @@ fn main(x: u8, expected: pub u8) {
 
     let mut s: [Field] = [10, 20];
     s = s.push_front(x);
-    assert_eq(Field::from(s.len()), 3);
+    assert_eq(s.len(), 3);
     assert_eq(s[0], expected);
     assert_eq(s[1], 10);
     assert_eq(s[2], 20);

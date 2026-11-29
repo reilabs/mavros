@@ -9,10 +9,10 @@ fn main(x: u8, expected: pub u8) {
     s = s.push_back(x);
     let (s2, e) = s.pop_back();
     assert_eq(e, expected);
-    assert_eq(Field::from(s2.len()), 2);
+    assert_eq(s2.len(), 2);
     assert_eq(s2[0], 10);
     assert_eq(s2[1], 20);
     let (s3, e2) = s2.pop_back();
     assert_eq(e2, 20);
-    assert_eq(Field::from(s3.len()), 1);
+    assert_eq(s3.len(), 1);
 }

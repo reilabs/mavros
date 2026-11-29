@@ -4,10 +4,6 @@
 // and its result is zeroed under a false guard. Expected values are public inputs so the same
 // circuit checks the different guard worlds.
 fn main(w1: u8, w2: u8, expected_len: pub u8) {
-    let w1 = Field::from(w1);
-    let w2 = Field::from(w2);
-    let expected_len = Field::from(expected_len);
-
     let mut s: [Field] = [];
     if w1 == 1 {
         s = s.push_back(10);
@@ -17,5 +13,5 @@ fn main(w1: u8, w2: u8, expected_len: pub u8) {
         s = s2;
         assert_eq(e, 10);
     }
-    assert_eq(Field::from(s.len()), expected_len);
+    assert_eq(s.len(), expected_len as u32);
 }
