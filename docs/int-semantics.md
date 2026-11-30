@@ -13,7 +13,7 @@ on every integer size, allowing:
 - comparisons: `==`, `<` (unsigned and signed), and assertions of each;
 - bitwise: `&`, `|`, `^`, `!`;
 - shifts: `<<`, logical `>>`, arithmetic `>>`;
-- casts: narrowing, widening, sign extension, `Field` to integer and integer to `Field`;
+- casts: narrowing, widening, sign extension, and conversions to and from `Field`;
 - bit windows, and decompositions into bits or bytes (`to_bits`, `to_radix`);
 - spread and unspread, the bit-interleaving primitives behind lookup-based bitwise operations.
 

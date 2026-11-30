@@ -53,12 +53,12 @@ The `Field` type in Mavros has the following semantics regardless of which field
   results in a compile-time error. A negative literal `-n` is `p - n`, so has a value that changes
   based on the configured field.
 - **Casts _to_ `Field`:** The frontend refuses `as` from an integer into `Field`, so a program names
-  the conversion it wants. `Field::from` is exact, and the standard library has it for `u8`, `u16`
-  and `u32` on every field, and for `u64` and `u128` only where the field holds them injectively: on
-  `bn254`, but not on `goldilocks`. `Field::unsafe_from`, from `std::convert::UnsafeFrom`, reduces
-  an integer of any type modulo the field's prime, reading a signed integer as its bit pattern.
-  `Field::try_from`, from `std::convert::TryFrom`, is `None` for a negative value and for one at or
-  above the modulus.
+  the conversion it wants. An integer literal is exempt: `2 as Field` compiles. `Field::from` is
+  exact, and the standard library has it for `u8`, `u16` and `u32` on every field, and for `u64` and
+  `u128` only where the field holds them injectively: on `bn254`, but not on `goldilocks`.
+  `Field::unsafe_from`, from `std::convert::UnsafeFrom`, reduces an integer of any type modulo the
+  field's prime, reading a signed integer as its bit pattern. `Field::try_from`, from
+  `std::convert::TryFrom`, is `None` for a negative value and for one at or above the modulus.
 - **Casts _from_ `Field`:** The frontend refuses `as` out of `Field` too. An integer type's
   `unsafe_from` keeps the low bits of the element's canonical value, so the answer may depend on the
   field, and its `try_from` is `None` for an element the type cannot hold.
