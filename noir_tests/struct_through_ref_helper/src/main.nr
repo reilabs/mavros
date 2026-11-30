@@ -15,11 +15,11 @@ fn shift(p: &mut P, d: Field) {
 }
 
 fn main(x: u8, y: u8, d: u8, ex: pub u8, ey: pub u8) {
-    let x = x as Field;
-    let y = y as Field;
-    let d = d as Field;
-    let ex = ex as Field;
-    let ey = ey as Field;
+    let x = Field::from(x);
+    let y = Field::from(y);
+    let d = Field::from(d);
+    let ex = Field::from(ex);
+    let ey = Field::from(ey);
 
     let mut p = P { x, y };
     shift(&mut p, d);

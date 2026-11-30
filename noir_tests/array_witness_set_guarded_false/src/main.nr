@@ -4,8 +4,7 @@
 // (`sum(hit) == 1`) has to inherit that -- with the guard off no slot is hit, so the sum is zero
 // and an unguarded assert would reject a program that must verify.
 fn main(w: u8, i: u32, expected0: pub u8) {
-    let w = w as Field;
-    let expected0 = expected0 as Field;
+    let expected0 = Field::from(expected0);
 
     let mut a: [Field; 3] = [1, 2, 3];
     if w == 1 {

@@ -9,8 +9,8 @@ fn main(
     expected_high_limb_x: pub [u8; 32],
     expected_high_limb_y: pub [u8; 32],
 ) {
-    let scalar = scalar as Field;
-    let expected_x = expected_x as Field;
+    let scalar = Field::from(scalar);
+    let expected_x = Field::from(expected_x);
     let expected_y = Field::from_le_bytes_checked(expected_y);
     let expected_double_x = Field::from_le_bytes_checked(expected_double_x);
     let expected_double_y = Field::from_le_bytes_checked(expected_double_y);

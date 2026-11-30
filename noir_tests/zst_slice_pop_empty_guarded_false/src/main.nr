@@ -1,8 +1,6 @@
 struct P {}
 
 fn main(w: u8, expected: u32) {
-    let w = w as Field;
-
     let s: [P] = @[];
     let mut l = 5;
     if w == 1 {

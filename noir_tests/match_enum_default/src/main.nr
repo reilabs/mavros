@@ -23,8 +23,8 @@ fn length(s: Shape) -> Field {
 }
 
 fn main(w: u8, h: u8) {
-    let w = w as Field;
-    let h = h as Field;
+    let w = Field::from(w);
+    let h = Field::from(h);
 
     assert(is_rect(Shape::Rect(w, h)));
     assert(!is_rect(Shape::Line(w)));

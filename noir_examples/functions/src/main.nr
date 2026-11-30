@@ -8,8 +8,8 @@ fn fn2(x: Field, y: Field) -> Field {
 }
 
 fn main(x: pub u8, y: pub u8) {
-  let x = x as Field;
-  let y = y as Field;
+  let x = Field::from(x);
+  let y = Field::from(y);
 
   assert_eq(fn2(x,y), 2*x);
 }

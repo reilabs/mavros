@@ -1,8 +1,8 @@
 // Witness-index set of a nested element into a pure array: exercises the build_array_loop
 // branch of gen_witness_array_set with an array-typed element.
 fn main(w: u32, e00: pub u8, e10: pub u8) {
-    let e00 = e00 as Field;
-    let e10 = e10 as Field;
+    let e00 = Field::from(e00);
+    let e10 = Field::from(e10);
 
     let mut a: [[Field; 2]; 2] = [[1, 2], [3, 4]];
     a[w] = [5, 6];

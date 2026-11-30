@@ -304,10 +304,10 @@ fn algebraic_constraints_and_shared_linear_combinations() {
     let (verifier_heap, ad_heap) = check(
         r#"
         fn main(x: u8, y: pub u8) -> pub u8 {
-            let (a, b) = (x as Field, y as Field);
+            let (a, b) = (Field::from(x), Field::from(y));
             let z = 3 * a - b + 7;
             let mut result = z * z;
-            for i in 0..4 { result = result * z + i as Field; }
+            for i in 0..4 { result = result * z + Field::from(i); }
             assert(result != 0);
             x
         }

@@ -102,7 +102,7 @@ pub(crate) unconstrained fn __mul_with_quotient<let N: u32, let MOD_BITS: u32>(
     let mut mul: [Field; 2 * N] = [0; 2 * N];
     for i in 0..N {
         for j in 0..N {
-            mul[i + j] += (lhs[i] as Field * rhs[j] as Field);
+            mul[i + j] += (Field::from(lhs[i]) * Field::from(rhs[j]));
         }
     }
     let to_reduce: [u128; (N * 2)] = split_bits::__normalize_limbs(mul, 2 * N);

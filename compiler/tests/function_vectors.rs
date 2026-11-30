@@ -6,16 +6,17 @@ use mavros_compiler::{abi_helpers, api, compiler::codegen::CodeGenOptions};
 fn check(body: &str, expected: &[u64]) {
     for mode in ["", "unconstrained "] {
         let source = format!(
-            "fn inc(x: Field) -> Field {{ x + 1 }}
+            "use std::convert::UnsafeFrom;
+            fn inc(x: Field) -> Field {{ x + 1 }}
             fn dbl(x: Field) -> Field {{ x * 2 }}
             fn square(x: Field) -> Field {{ x * x }}
             type Callback = fn(Field) -> Field;
             fn replace(refs: [&mut Callback; 1]) {{ *refs[0] = dbl; }}
             fn get_ref(refs: [&mut Callback; 1]) -> &mut Callback {{ refs[0] }}
             {mode}fn main(i: u32, x: u8) -> pub u32 {{
-                let x = x as Field;
+                let x = Field::from(x);
                 let result: Field = {{ {body} }};
-                result as u32
+                u32::unsafe_from(result)
             }}"
         );
         let dir = common::noir_project(&source);

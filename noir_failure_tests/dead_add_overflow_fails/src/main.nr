@@ -7,7 +7,7 @@
 // disagreement: the same expression accepted or rejected according to whether anything happened to
 // read it.
 //
-// Noir authorises keeping it. `die.rs:456` makes a `Binary` eliminable only when
+// Noir authorises keeping it. Its `die.rs` makes a `Binary` eliminable only when
 // `!requires_acir_gen_predicate`, and that is `true` for a checked `Add`/`Sub`/`Mul`, so Noir keeps
 // a dead overflowing add too.
 //
@@ -25,8 +25,6 @@ fn add_and_ignore(a: u8, b: u8) -> u8 {
 }
 
 fn main(w: u8) {
-    let w = w as Field;
-
     // Keeps `main` from folding away entirely; the add inside the call is what is under test.
     assert(w != 0);
     // 200 + 100 overflows a `u8`. The equality itself holds -- `add_and_ignore` returns its first

@@ -8,7 +8,7 @@ fn main(outer: bool, flag: bool, index: u32) {
 
     // Keep replay profitable, and make the invalid index pure. The enclosing
     // predicate is false even though the inner branch condition is true.
-    let initial = index as Field;
+    let initial = Field::from(index);
     let mut b: [Field; 128] = [initial; 128];
     for i in 127..129 {
         if outer {

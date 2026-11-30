@@ -7,7 +7,7 @@ struct P {
 }
 
 fn main(x: u8) {
-    let x = x as Field;
+    let x = Field::from(x);
 
     let s: [P] = [P { a: 1, b: 2 }, P { a: x, b: 4 }];
     let (rest, last) = s.pop_back();

@@ -7,13 +7,13 @@ fn main(
     expected_mixed_tail: pub u8,
     expected_mixed_total: pub u8,
 ) {
-    let x = x as Field;
-    let expected_sum = expected_sum as Field;
-    let expected_second = expected_second as Field;
-    let expected_deep_inner = expected_deep_inner as Field;
-    let expected_deep_total = expected_deep_total as Field;
-    let expected_mixed_tail = expected_mixed_tail as Field;
-    let expected_mixed_total = expected_mixed_total as Field;
+    let x = Field::from(x);
+    let expected_sum = Field::from(expected_sum);
+    let expected_second = Field::from(expected_second);
+    let expected_deep_inner = Field::from(expected_deep_inner);
+    let expected_deep_total = Field::from(expected_deep_total);
+    let expected_mixed_tail = Field::from(expected_mixed_tail);
+    let expected_mixed_total = Field::from(expected_mixed_total);
 
     let mut pair = (x, 0);
 

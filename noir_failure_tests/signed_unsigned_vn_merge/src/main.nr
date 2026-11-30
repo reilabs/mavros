@@ -1,3 +1,5 @@
+use std::convert::UnsafeFrom;
+
 // A signed and an unsigned operation over congruent operands must not be value-numbered
 // together, even where the two forms agree on every bit of the result.
 //
@@ -8,10 +10,11 @@
 // the unsigned form into the signed one deletes the unsigned overflow check outright.
 //
 // Each pair below is a signed operation and an unsigned one over operands the analyses see as
-// equal: `x as i8` and `x as u8` are the same expression (both are a `bit_range` and a cast to
-// `int8` over the same input, since an HLSSA integer type carries no sign), and the literal
-// `10` is one interned `Constant::Int(8, 10)` whichever way it is read. Only the unsigned half
-// of each pair fails; the signed half is there purely to be congruent with it.
+// equal: `i8::unsafe_from(x)` and `u8::unsafe_from(x)` are the same expression (both are a
+// `bit_range` and a cast to `int8` over the same input, since an HLSSA integer type carries no
+// sign), and the literal `10` is one interned `Constant::Int(8, 10)` whichever way it is read.
+// Only the unsigned half of each pair fails; the signed half is there purely to be congruent
+// with it.
 //
 // This is an execution_failure test, so the assertion that matters is the one the harness
 // makes: the program must be rejected. What makes it load-bearing is that it was *accepted*
@@ -23,8 +26,8 @@ fn main(x: [u8; 8], y: [u8; 8]) {
     let y = Field::from_le_bytes_checked(y);
 
     // 200 + 200 overflows a `u8`; read as `i8` the same bits are -56, and -56 + -56 = -112 fits.
-    let xs = x as i8;
-    let xu = x as u8;
+    let xs = i8::unsafe_from(x);
+    let xu = u8::unsafe_from(x);
     let add_s = xs + xs;
     let add_u = xu + xu;
 
@@ -33,8 +36,8 @@ fn main(x: [u8; 8], y: [u8; 8]) {
     let mul_u = xu * 2;
 
     // 5 - 10 underflows a `u8`; as `i8` it is -5.
-    let ys = y as i8;
-    let yu = y as u8;
+    let ys = i8::unsafe_from(y);
+    let yu = u8::unsafe_from(y);
     let sub_s = ys - 10;
     let sub_u = yu - 10;
 

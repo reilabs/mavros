@@ -2,10 +2,9 @@
 // aggregate-typed Alloc carrying an array phi. mem2reg promotes the alloc via an
 // aggregate block-parameter phi, then array SROA peels it into per-cell scalars.
 fn main(x: u8, sel: u8, e0: pub u8, e1: pub u8) {
-    let x = x as Field;
-    let sel = sel as Field;
-    let e0 = e0 as Field;
-    let e1 = e1 as Field;
+    let x = Field::from(x);
+    let e0 = Field::from(e0);
+    let e1 = Field::from(e1);
 
     let mut a = [x, x + 1];
     if sel == 1 {

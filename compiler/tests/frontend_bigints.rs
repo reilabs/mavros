@@ -1,6 +1,6 @@
 mod common;
 
-use mavros_artifacts::{Bn254, FieldConfig};
+use mavros_artifacts::{Bn254, FieldConfig, Goldilocks};
 use mavros_compiler::{abi_helpers, api, compiler::codegen::CodeGenOptions, driver::Error};
 
 /// Exercise source parsing, monomorphization, input decoding, witness generation and R1CS.
@@ -132,12 +132,13 @@ fn field_identity_casts_preserve_the_top_field_bit() {
 #[test]
 fn constant_field_expressions_can_be_cast_to_wide_integers() {
     check_both_modes(
-        r#"fn main(x: u64) -> pub [u64; 3] {
+        r#"use std::convert::UnsafeFrom;
+        fn main(x: u64) -> pub [u64; 3] {
             let constant: Field = 1 + 2;
             let literal = (1 as u512) << 300;
-            let computed = (constant as u512) << 300;
+            let computed = u512::unsafe_from(constant) << 300;
             let negative: Field = -1;
-            let top = (negative as u512) >> 253;
+            let top = u512::unsafe_from(negative) >> 253;
             [((literal >> 300) as u64) + x,
              ((computed >> 300) as u64) + x, top as u64]
         }"#,
@@ -159,8 +160,9 @@ fn field_casts_to_wide_integers_preserve_the_canonical_value() {
             let high = &value >> 128;
             check_both_modes(
                 &format!(
-                    "fn main(x: [u8; 32]) -> pub [u128; 2] {{
-                        let wide = Field::from_le_bytes_checked(x) as {target};
+                    "use std::convert::UnsafeFrom;
+                    fn main(x: [u8; 32]) -> pub [u128; 2] {{
+                        let wide = {target}::unsafe_from(Field::from_le_bytes_checked(x));
                         [wide as u128, (wide >> 128) as u128]
                     }}"
                 ),
@@ -181,8 +183,8 @@ enum CastLane {
     Constant,
 }
 
-/// A program asserting `x as {ty}` in `lanes` against what Noir's comptime interpreter answers for
-/// `offset + x`.
+/// A program asserting `{ty}::unsafe_from(x)` in `lanes` against what Noir's comptime interpreter
+/// answers for `offset + x`.
 fn field_cast_differential(
     ty: &str,
     values: &[num_bigint::BigUint],
@@ -200,7 +202,7 @@ fn field_cast_differential(
         .iter()
         .map(|lane| match lane {
             CastLane::Witnessed => {
-                format!("for i in 0..{count} {{ assert(xs[i] as {ty} == wants[i]); }}")
+                format!("for i in 0..{count} {{ assert({ty}::unsafe_from(xs[i]) == wants[i]); }}")
             }
             CastLane::Unconstrained => format!(
                 "for i in 0..{count} {{
@@ -213,7 +215,8 @@ fn field_cast_differential(
                 .enumerate()
                 .map(|(index, value)| {
                     format!(
-                        "{{ let constant: Field = {}; assert(constant as {ty} == wants[{index}]); }}",
+                        "{{ let constant: Field = {}; \
+                         assert({ty}::unsafe_from(constant) == wants[{index}]); }}",
                         literal(value)
                     )
                 })
@@ -223,8 +226,9 @@ fn field_cast_differential(
         .collect::<Vec<_>>()
         .join("\n");
     let source = format!(
-        "comptime fn interpreted(x: Field) -> {ty} {{ ({offset} + x) as {ty} }}
-        unconstrained fn unconstrained_cast(x: Field) -> {ty} {{ x as {ty} }}
+        "use std::convert::UnsafeFrom;
+        comptime fn interpreted(x: Field) -> {ty} {{ {ty}::unsafe_from({offset} + x) }}
+        unconstrained fn unconstrained_cast(x: Field) -> {ty} {{ {ty}::unsafe_from(x) }}
         fn main(xs: [[u8; 32]; {count}]) -> pub u8 {{
             let xs = xs.map(|x| Field::from_le_bytes_checked(x));
             let wants: [{ty}; {count}] = comptime {{ [{interpreted}] }};
@@ -271,8 +275,9 @@ fn assert_cast_refused(lane: CastLane, source: &str, inputs: &str) {
     );
 }
 
-/// `x as T` on a `Field` answers what Noir's comptime interpreter answers, around each width's
-/// boundary and the top of the field, at widths on both sides of the field's and in both signs.
+/// `T::unsafe_from(x)` on a `Field` answers what Noir's comptime interpreter answers, around each
+/// width's boundary and the top of the field, at widths on both sides of the field's and in both
+/// signs.
 #[test]
 fn field_casts_agree_with_noirs_comptime_interpreter() {
     const LANES: [CastLane; 3] = [
@@ -320,9 +325,10 @@ fn field_casts_agree_with_noirs_comptime_interpreter() {
 #[test]
 fn wide_match_literals_and_signed_literals_keep_their_value() {
     check(
-        r#"fn main(x: [u8; 32], n: i64) -> pub [u64; 2] {
+        r#"use std::convert::UnsafeFrom;
+        fn main(x: [u8; 32], n: i64) -> pub [u64; 2] {
             let x = Field::from_le_bytes_checked(x);
-            let tag = match x as u200 {
+            let tag = match u200::unsafe_from(x) {
                 0x1000000000000000000000000000000000000000000000 => 7,
                 _ => 9,
             };
@@ -555,42 +561,169 @@ fn entry_returns_wider_than_an_element_cross_as_limbs() {
     }
 }
 
-/// Mavros reduces any cast into `Field` it is handed, so only the frontend keeps a Noir program from
-/// casting a type with two values one modulus apart. A generic width is checked once it is bound.
+/// The frontend refuses `as` between `Field` and an integer, in both directions and on both fields,
+/// whatever the integer's type.
 #[test]
-fn frontend_refuses_a_cast_into_field_past_the_modulus() {
-    const SIGNED: &str = "Only unsigned integer types may be casted to Field";
-    let exceeds = |typ: &str| {
-        format!("Values of type `{typ}` can exceed the field modulus, so `{typ}` cannot be cast")
-    };
-    for (source, expected) in [
-        (
-            "fn main() { let x: u254 = 5; let _ = x as Field; }",
-            exceeds("u254"),
-        ),
-        (
-            "fn main() { let x: u256 = 5; let _ = x as Field; }",
-            exceeds("u256"),
-        ),
-        (
-            "fn cast<let N: u32>(x: u<N>) -> Field { x as Field } \
-             fn main() { let _ = cast::<254>(5); }",
-            exceeds("u254"),
-        ),
-        (
-            "fn main() { let x: i8 = 5; let _ = x as Field; }",
-            SIGNED.to_string(),
-        ),
+fn frontend_refuses_a_cast_between_field_and_an_integer() {
+    for field in [FieldConfig::bn254(), FieldConfig::goldilocks()] {
+        for (source, expected) in [
+            (
+                "fn main(x: u8) { let _ = x as Field; }",
+                "Cannot cast `u8` as `Field`",
+            ),
+            (
+                "fn main(x: i8) { let _ = x as Field; }",
+                "Cannot cast `i8` as `Field`",
+            ),
+            (
+                "fn main() { let x: u256 = 5; let _ = x as Field; }",
+                "Cannot cast `u256` as `Field`",
+            ),
+            (
+                "fn cast<let N: u32>(x: u<N>) -> Field { x as Field } \
+                 fn main() { let _ = cast::<8>(5); }",
+                "Cannot cast `u<N>` as `Field`",
+            ),
+            (
+                "fn main(x: u8) { let _ = Field::from(x) as u8; }",
+                "Cannot cast `Field` as `u8`",
+            ),
+            (
+                "fn main(x: u8) { let _ = Field::from(x) as i256; }",
+                "Cannot cast `Field` as `i256`",
+            ),
+        ] {
+            common::assert_frontend_refused(field, source, expected);
+        }
+    }
+}
+
+/// `Field::from` takes the integer types the standard library gives it on the configured field:
+/// `u8`, `u16` and `u32` on both, `u64` and `u128` on bn254 alone. Any other integer type is a
+/// missing impl: a signed one, and `u200`, though bn254 holds each of its values.
+#[test]
+fn field_from_takes_only_the_types_with_an_impl_on_the_field() {
+    let source = |typ: &str| format!("fn main(x: {typ}) {{ let _ = Field::from(x); }}");
+    let missing = |typ: &str| format!("No matching impl found for `Field: From<{typ}>`");
+    for (field, types) in [
+        (FieldConfig::bn254(), &["u200", "i8"][..]),
+        (FieldConfig::goldilocks(), &["u64", "u128", "u200", "i8"]),
     ] {
-        common::assert_frontend_refused(FieldConfig::bn254(), source, &expected);
+        for typ in types {
+            common::assert_frontend_refused(field, &source(typ), &missing(typ));
+        }
     }
 
-    let dir = common::noir_project("fn main() { let x: u253 = 5; let _ = x as Field; }");
-    let mut driver = mavros_compiler::driver::Driver::new(
-        mavros_compiler::Project::new(dir.path().to_path_buf()).unwrap(),
-        false,
+    // Each type's largest value, which a conversion that drops or sign-extends a bit changes.
+    common::check_both_fields(
+        "fn main(a: u8, b: u16, c: u32) -> pub [bool; 3] {
+            [Field::from(a) == 255, Field::from(b) == 65535, Field::from(c) == 4294967295]
+        }",
+        "a = 255\nb = 65535\nc = 4294967295\nreturn = [true, true, true]",
     );
-    driver.run_noir_compiler(FieldConfig::bn254()).unwrap();
+    common::check::<Bn254>(
+        "fn main(a: u64, b: u128) -> pub [bool; 2] {
+            [Field::from(a) == 18446744073709551615,
+             Field::from(b) == 340282366920938463463374607431768211455]
+        }",
+        "a = '18446744073709551615'\nb = '340282366920938463463374607431768211455'\n\
+         return = [true, true]",
+    );
+}
+
+/// Twice bn254's modulus plus five, which is five in the field.
+const FIVE_PAST_BN254: &str =
+    "43776485743678550444492811490514550177096728800832068687396408373151616991239";
+/// Twice Goldilocks' modulus plus five, which is five in the field.
+const FIVE_PAST_GOLDILOCKS: &str = "36893488138829168647";
+
+/// `Field::unsafe_from` reduces an integer past the modulus, witnessed or constant, and reads a
+/// signed one as its bit pattern. Out of the field, `unsafe_from` keeps the element's low bits.
+#[test]
+fn unsafe_from_wraps_across_the_field_boundary() {
+    let source = |past: &str| {
+        format!(
+            "use std::convert::UnsafeFrom;
+            fn main(x: u300, n: i8) -> pub (u8, i8) {{
+                let reduced = Field::unsafe_from(x);
+                assert(reduced == 5);
+                let constant: u300 = {past};
+                assert(Field::unsafe_from(constant) == 5);
+                assert(Field::unsafe_from(n) == 255);
+                (u8::unsafe_from(reduced + 255), i8::unsafe_from(reduced + 123))
+            }}"
+        )
+    };
+    let inputs = |past: &str| format!("x = '{past}'\nn = -1\nreturn = [4, -128]");
+    common::check::<Bn254>(&source(FIVE_PAST_BN254), &inputs(FIVE_PAST_BN254));
+    common::check::<Goldilocks>(&source(FIVE_PAST_GOLDILOCKS), &inputs(FIVE_PAST_GOLDILOCKS));
+
+    // Each assertion is reached: a value next to the one it holds for is refused.
+    let six_past = (FIVE_PAST_BN254.parse::<num_bigint::BigUint>().unwrap() + 1u8).to_string();
+    assert_cast_refused(CastLane::Constant, &source(&six_past), "");
+    let program = source(FIVE_PAST_BN254);
+    for (x, n) in [(six_past.as_str(), -1), (FIVE_PAST_BN254, -2)] {
+        assert_cast_refused(
+            CastLane::Witnessed,
+            &program,
+            &format!("x = '{x}'\nn = {n}"),
+        );
+    }
+}
+
+/// `try_from` is `None` for a value its target cannot hold and `Some` for one it can, into the
+/// field and out of it.
+#[test]
+fn try_from_is_none_only_where_the_value_does_not_fit() {
+    const SOURCE: &str = "use std::convert::TryFrom;
+        fn main(x: u300, y: u300) -> pub [bool; 4] {
+            let element = Field::try_from(y);
+            [
+                Field::try_from(x).is_none(),
+                element.is_some(),
+                u8::try_from(element.unwrap()).is_none(),
+                u16::try_from(element.unwrap()) == Option::some(300),
+            ]
+        }";
+    // `x` is past the modulus of either field.
+    let inputs = format!("x = '{FIVE_PAST_BN254}'\ny = 300\nreturn = [true, true, true, true]");
+    common::check_both_fields(SOURCE, &inputs);
+}
+
+/// A signed `try_from` is `None` for a negative integer into the field, and out of it for an
+/// element past the type's largest value: 128 for an `i8`, where 127 is `Some`.
+#[test]
+fn signed_try_from_is_none_below_zero_and_past_the_types_largest_value() {
+    common::check_both_fields(
+        "use std::convert::TryFrom;
+        fn main(n: i8, m: i8, y: u8) -> pub [bool; 4] {
+            let element = Field::from(y);
+            [
+                Field::try_from(n).is_none(),
+                Field::try_from(m) == Option::some(127),
+                i8::try_from(element).is_none(),
+                i8::try_from(element - 1) == Option::some(127),
+            ]
+        }",
+        "n = -1\nm = 127\ny = 128\nreturn = [true, true, true, true]",
+    );
+}
+
+/// A `u64` is the narrowest type Goldilocks does not hold: `p + 5` reduces to five and does not
+/// fit, and `p - 1` fits.
+#[test]
+fn a_u64_past_the_goldilocks_modulus_reduces_and_does_not_fit() {
+    common::check::<Goldilocks>(
+        "use std::convert::{TryFrom, UnsafeFrom};
+        fn main(x: u64, y: u64) -> pub [bool; 3] {
+            [
+                Field::unsafe_from(x) == 5,
+                Field::try_from(x).is_none(),
+                Field::try_from(y) == Option::some(-1),
+            ]
+        }",
+        "x = '18446744069414584326'\ny = '18446744069414584320'\nreturn = [true, true, true]",
+    );
 }
 
 /// Returned errors keep all source diagnostics even after the project and its files are gone.
