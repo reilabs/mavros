@@ -57,6 +57,7 @@ impl LowerSideEffectFreeGuards {
             | OpCode::BitRange { .. }
             | OpCode::Not { .. }
             | OpCode::IntFromLimbs { .. }
+            | OpCode::BlobRead { .. }
             | OpCode::MkSeq { .. }
             | OpCode::MkSeqOfBlob { .. }
             | OpCode::MkRepeated { .. }

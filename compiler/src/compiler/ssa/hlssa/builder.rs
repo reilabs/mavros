@@ -298,6 +298,17 @@ pub trait HLEmitter {
         r
     }
 
+    fn blob_read(&mut self, blob: ValueId, offset: ValueId, result_type: Type) -> ValueId {
+        let r = self.fresh_value();
+        self.emit(OpCode::BlobRead {
+            result: r,
+            blob,
+            offset,
+            result_type,
+        });
+        r
+    }
+
     fn array_set(&mut self, array: ValueId, index: ValueId, value: ValueId) -> ValueId {
         let r = self.fresh_value();
         self.emit(OpCode::ArraySet {

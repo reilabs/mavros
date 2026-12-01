@@ -482,6 +482,7 @@ impl WitnessLowering {
                         | OpCode::AssertR1C { .. }
                         | OpCode::Call { .. }
                         | OpCode::ArrayGet { .. }
+                        | OpCode::BlobRead { .. }
                         | OpCode::SliceLen { .. }
                         | OpCode::ToBits { .. }
                         | OpCode::ToRadix { .. }

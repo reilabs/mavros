@@ -1022,6 +1022,7 @@ fn compute_reaching_fn_ptrs(ssa: &HLSSA, types: Option<&TypeInfo>) -> ReachingFn
                         OpCode::Cmp { .. }
                         | OpCode::BinaryArithOp { .. }
                         | OpCode::IntFromLimbs { .. }
+                        | OpCode::BlobRead { .. }
                         | OpCode::Cast {
                             target:
                                 CastTarget::Field

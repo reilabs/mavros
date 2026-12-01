@@ -454,6 +454,38 @@ impl Types {
                 function_info.values.insert(*result, result_type);
                 Ok(())
             }
+            OpCode::BlobRead {
+                result,
+                blob,
+                offset,
+                result_type,
+            } => {
+                let blob_type = function_info
+                    .values
+                    .get(blob)
+                    .ok_or_else(|| format!("Blob value {blob:?} not found in type assignments"))?;
+                if !matches!(&blob_type.expr, TypeExpr::Blob(cell, _) if cell.expr == TypeExpr::Int(64))
+                {
+                    return Err(format!(
+                        "a blob read takes a blob of 64-bit cells but got a {blob_type}"
+                    ));
+                }
+                let offset_type = function_info.values.get(offset).ok_or_else(|| {
+                    format!("Offset value {offset:?} not found in type assignments")
+                })?;
+                if offset_type.expr != TypeExpr::Int(INDEX_BITS) {
+                    return Err(format!(
+                        "a blob offset must be a pure int{INDEX_BITS}, but read a {offset_type}"
+                    ));
+                }
+                if !matches!(result_type.expr, TypeExpr::Field | TypeExpr::Int(_)) {
+                    return Err(format!(
+                        "a blob should hold field and integer leaves, but read a {result_type}"
+                    ));
+                }
+                function_info.values.insert(*result, result_type.clone());
+                Ok(())
+            }
             OpCode::ArraySet {
                 result,
                 array,

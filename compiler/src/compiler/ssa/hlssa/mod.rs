@@ -155,6 +155,12 @@ pub enum OpCode {
         index: ValueId,
         value: ValueId,
     },
+    BlobRead {
+        result: ValueId,
+        blob: ValueId,
+        offset: ValueId,
+        result_type: Type,
+    },
     SlicePush {
         dir: SliceOpDir,
         result: ValueId,
@@ -384,6 +390,7 @@ impl OpCode {
             | OpCode::Call { .. }
             | OpCode::ArrayGet { .. }
             | OpCode::ArraySet { .. }
+            | OpCode::BlobRead { .. }
             | OpCode::SlicePush { .. }
             | OpCode::SlicePop { .. }
             | OpCode::SliceInsert { .. }
@@ -570,6 +577,21 @@ impl Instruction for OpCode {
                     annotate_value(*result),
                     array.0,
                     index.0
+                )
+            }
+            OpCode::BlobRead {
+                result,
+                blob,
+                offset,
+                result_type,
+            } => {
+                format!(
+                    "v{}{} = blob_read<{}> v{} @ v{}",
+                    result.0,
+                    annotate_value(*result),
+                    result_type,
+                    blob.0,
+                    offset.0
                 )
             }
             OpCode::ArraySet {
@@ -1041,6 +1063,12 @@ impl Instruction for OpCode {
                 result: _,
                 array: b,
                 index: c,
+            }
+            | Self::BlobRead {
+                result: _,
+                blob: b,
+                offset: c,
+                result_type: _,
             } => vec![b, c].into_iter(),
             Self::Spread {
                 result: _,
@@ -1261,6 +1289,7 @@ impl Instruction for OpCode {
             | Self::Cmp { result: r, .. }
             | Self::BinaryArithOp { result: r, .. }
             | Self::ArrayGet { result: r, .. }
+            | Self::BlobRead { result: r, .. }
             | Self::ArraySet { result: r, .. }
             | Self::SlicePush { result: r, .. }
             | Self::SliceLen { result: r, .. }
@@ -1330,6 +1359,7 @@ impl Instruction for OpCode {
             | Self::Cmp { result: r, .. }
             | Self::BinaryArithOp { result: r, .. }
             | Self::ArrayGet { result: r, .. }
+            | Self::BlobRead { result: r, .. }
             | Self::ArraySet { result: r, .. }
             | Self::SlicePush { result: r, .. }
             | Self::SliceLen { result: r, .. }
@@ -1419,6 +1449,12 @@ impl Instruction for OpCode {
                 result: _,
                 array: b,
                 index: c,
+            }
+            | Self::BlobRead {
+                result: _,
+                blob: b,
+                offset: c,
+                result_type: _,
             }
             | Self::MulConst {
                 result: _,
@@ -1661,6 +1697,12 @@ impl Instruction for OpCode {
                 result: a,
                 array: b,
                 index: c,
+            }
+            | Self::BlobRead {
+                result: a,
+                blob: b,
+                offset: c,
+                result_type: _,
             }
             | Self::MulConst {
                 result: a,

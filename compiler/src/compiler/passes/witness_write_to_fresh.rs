@@ -77,6 +77,7 @@ impl WitnessWriteToFresh {
                         | OpCode::AssertR1C { .. }
                         | OpCode::Call { .. }
                         | OpCode::ArrayGet { .. }
+                        | OpCode::BlobRead { .. }
                         | OpCode::ArraySet { .. }
                         | OpCode::SlicePush { .. }
                         | OpCode::SlicePop { .. }

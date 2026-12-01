@@ -1,6 +1,7 @@
 use std::fmt::{Debug, Display, Formatter};
 
 use mavros_artifacts::FieldConfig;
+use mavros_int_semantics::IntBits;
 
 use crate::compiler::ssa::SSAType;
 
@@ -312,6 +313,15 @@ impl Type {
             TypeExpr::Field => field.field_bit_size() as usize,
             TypeExpr::WitnessOf(inner) => inner.get_bit_size(field),
             _ => ice!("Type is not numeric: {}", self),
+        }
+    }
+
+    /// Rhe number of cells in the blob a Type occupies.
+    pub fn blob_cells(&self, field: FieldConfig) -> usize {
+        match &self.expr {
+            TypeExpr::Field => field.storage_cells(),
+            TypeExpr::Int(bits) => IntBits::limbs_for_bits(*bits),
+            _ => ice!("a blob holds field and integer leaves only, not {}", self),
         }
     }
 

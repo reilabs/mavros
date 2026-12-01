@@ -286,6 +286,7 @@ impl RCInsertion {
                         result: _,
                         value: _,
                     }
+                    | OpCode::BlobRead { .. }
                     | OpCode::Spread { .. }
                     | OpCode::Unspread { .. }
                     | OpCode::Todo { .. } => {

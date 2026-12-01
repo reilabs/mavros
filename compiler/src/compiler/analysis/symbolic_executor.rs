@@ -19,8 +19,8 @@ use crate::{
             },
         },
         util::{
-            ice_int_from_limbs_after_wide_witness_ints, ice_non_elided_tuple,
-            ice_unvalidated_assert_constant,
+            ice_blob_read_after_wide_witness_ints, ice_int_from_limbs_after_wide_witness_ints,
+            ice_non_elided_tuple, ice_unvalidated_assert_constant,
         },
     },
 };
@@ -701,6 +701,7 @@ impl SymbolicExecutor {
                     | OpCode::TupleRefProj { .. }
                     | OpCode::MkTuple { .. } => ice_non_elided_tuple(),
                     OpCode::IntFromLimbs { .. } => ice_int_from_limbs_after_wide_witness_ints(),
+                    OpCode::BlobRead { .. } => ice_blob_read_after_wide_witness_ints(),
                     OpCode::Todo {
                         payload,
                         results,

@@ -27,7 +27,7 @@ pub const PROGRAM_MAGIC: u64 = u64::from_be_bytes(*b"MAVROSVM");
 /// bump this.
 /// Appending opcodes without changing existing production encodings does not require a bump.
 /// The third word names the program's field ([`FieldId::code`]).
-pub const PROGRAM_FORMAT_VERSION: u64 = 5;
+pub const PROGRAM_FORMAT_VERSION: u64 = 6;
 
 /// Buffer layouts bound to the compiled constraint traversal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -112,7 +112,7 @@ impl StripWitnessOf {
                 ice_non_elided_tuple()
             }
             OpCode::IntFromLimbs { .. } => ice_int_from_limbs_after_wide_witness_ints(),
-            OpCode::ReadGlobal { result_type, .. } => {
+            OpCode::ReadGlobal { result_type, .. } | OpCode::BlobRead { result_type, .. } => {
                 *result_type = result_type.strip_all_witness();
             }
             OpCode::Todo { result_types, .. } => {

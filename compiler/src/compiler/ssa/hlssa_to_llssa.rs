@@ -1091,6 +1091,23 @@ fn lower_instruction(
             lower_array_get(e, val_map, fn_type_info, *result, *array, *index);
         }
 
+        OpCode::BlobRead {
+            result,
+            blob,
+            offset,
+            result_type,
+        } => {
+            lower_blob_read(
+                e,
+                val_map,
+                fn_type_info,
+                *result,
+                *blob,
+                *offset,
+                result_type,
+            );
+        }
+
         OpCode::ArraySet {
             result,
             array,
@@ -2066,6 +2083,42 @@ fn lower_array_get(
     let data = sequence_data_ptr(e, ll_arr, arr_type);
     let elem_ptr = e.array_elem_ptr(data, es, idx64);
     let val = e.ll_load(elem_ptr, ll_elem_type);
+
+    val_map.insert(result, val);
+}
+
+/// Bounds-check a BlobRead before computing an element pointer and loading it.
+fn lower_blob_read(
+    e: &mut LLBlockEmitter<'_>,
+    val_map: &mut HashMap<ValueId, ValueId>,
+    fn_type_info: &FunctionTypeInfo,
+    result: ValueId,
+    blob: ValueId,
+    offset: ValueId,
+    result_type: &HLType,
+) {
+    let blob_type = fn_type_info.get_value_type(blob);
+    let cells = match &blob_type.expr {
+        HLTypeExpr::Blob(_, len) => *len,
+        _ => ice!(
+            "Attempting to lower BlobRead from a non-blob: {}",
+            blob_type
+        ),
+    };
+    let width = result_type.blob_cells(e.field());
+    if width > cells {
+        ice!("a {width}-cell {result_type} read from a {cells}-cell blob");
+    }
+
+    let offset64 = e.zext(val_map[&offset], 64);
+    let starts = e.emit_int_const(64, (cells - width + 1) as u64);
+    let in_bounds = e.int_ult(offset64, starts);
+    assert(e, in_bounds);
+
+    let cell = elem_struct(&HLType::int(64), e.field());
+    let data = sequence_data_ptr(e, val_map[&blob], blob_type);
+    let leaf_ptr = e.array_elem_ptr(data, cell, offset64);
+    let val = e.ll_load(leaf_ptr, lower_type(result_type, e.field()));
 
     val_map.insert(result, val);
 }
@@ -5210,6 +5263,70 @@ mod tests {
             .chain(want_bits.iter().enumerate().map(|(i, bit)| bit << (56 + i)))
             .fold(0, |digest, digit| digest | digit);
         assert_eq!(run_main_in_wasm(&hlssa, &[0]).unwrap() as u64, want);
+    }
+
+    /// A blob of `u8`, `Field` and `u128` leaves laid out as cells, `[u8 | Field: 4 | u128: 2]`
+    /// on bn254, read back by type: `main` packs each leaf's low bits into its return.
+    fn mixed_blob_reader(u128_offset: u32) -> HLSSA {
+        use crate::compiler::ssa::hlssa::{
+            CastTarget,
+            builder::{HLEmitter, HLSSABuilder},
+        };
+
+        let mut hlssa = HLSSA::with_main(FieldConfig::bn254(), "blob_read".to_string());
+        let main = hlssa.get_unique_entrypoint_id();
+        hlssa
+            .get_function_mut(main)
+            .add_return_type(HLType::int(64));
+        HLSSABuilder::new(&mut hlssa).modify_function(main, |fb| {
+            let entry = fb.function.get_entry_id();
+            let mut e = fb.test_block(entry);
+            let blob = e.add_parameter(HLType::blob(HLType::int(64), 7));
+            let mut read = |offset: u32, typ: HLType| {
+                let offset = e.int_const(IntBits::from(offset));
+                e.blob_read(blob, offset, typ)
+            };
+            let byte = read(0, HLType::int(8));
+            let field = read(1, HLType::field());
+            let wide = read(u128_offset, HLType::int(128));
+
+            let byte = e.cast_to(CastTarget::Int(64), byte);
+            let field = e.cast_to(CastTarget::Int(64), field);
+            let low = e.cast_to(CastTarget::Int(64), wide);
+            let shift = e.int_const(IntBits::from_u128(128, 64));
+            let high = e.ushr(wide, shift);
+            let high = e.cast_to(CastTarget::Int(64), high);
+            let mut digest = byte;
+            for (value, position) in [(field, 8u64), (high, 24), (low, 40)] {
+                let shift = e.int_const(IntBits::from(position));
+                let placed = e.ushl(value, shift);
+                digest = e.or(digest, placed);
+            }
+            e.terminate_return(vec![digest]);
+        });
+        hlssa
+    }
+
+    /// The cells `mixed_blob_reader` reads: `0xab`, the field `0x1234` in its frame encoding, and
+    /// `0x55·2^64 + 0x77` as little-endian words.
+    fn mixed_blob_cells() -> Vec<u64> {
+        use mavros_artifacts::{Bn254, MavrosField};
+
+        let mut field = [0u64; 4];
+        Bn254::from(0x1234u64).to_frame_cells(&mut field);
+        [&[0xab][..], &field, &[0x77, 0x55]].concat()
+    }
+
+    #[test]
+    fn a_blob_reads_each_leaf_at_its_own_width_through_wasm() {
+        let digest = run_main_in_wasm(&mixed_blob_reader(5), &mixed_blob_cells()).unwrap();
+        assert_eq!(digest as u64, 0xab | 0x1234 << 8 | 0x55 << 24 | 0x77 << 40);
+    }
+
+    /// Two cells from the blob's last one run one past its end.
+    #[test]
+    fn a_blob_read_past_the_end_traps_through_wasm() {
+        assert!(run_main_in_wasm(&mixed_blob_reader(6), &mixed_blob_cells()).is_err());
     }
 
     /// The limit `2^130` is bit 2 of limb 2: `3·2^128` fits in 130 bits and `2^130` does not.

@@ -125,6 +125,12 @@ pub fn ice_int_from_limbs_after_wide_witness_ints() -> ! {
     ice!("IntFromLimbs encountered after WideWitnessInts")
 }
 
+/// R1CS DCE prunes every `BlobRead` after `WitnessWriteToFresh`; reaching one is a compiler bug.
+#[track_caller]
+pub fn ice_blob_read_after_wide_witness_ints() -> ! {
+    ice!("BlobRead encountered after WideWitnessInts")
+}
+
 /// Panic if an `AssertConstant` marker survives its dedicated validation phase.
 #[track_caller]
 pub fn ice_unvalidated_assert_constant() -> ! {

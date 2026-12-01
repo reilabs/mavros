@@ -2583,6 +2583,35 @@ mod def {
         (unsafe { pc.offset(6) }, frame)
     }
 
+    /// Read a `width`-cell leaf out of a blob of `len` cells, stored inline in the frame starting
+    /// at `source`, from cell `offset`: a blob whose leaves differ in width.
+    /// Raw so a failed bounds check can halt dispatch before accessing the frame.
+    #[raw_opcode]
+    fn blob_read(
+        pc: *const u64,
+        frame: Frame,
+        vm: &mut VM,
+        #[out] res: *mut u64,
+        source: FramePosition,
+        #[frame] offset: u64,
+        width: usize,
+        len: usize,
+    ) -> (*const u64, Frame) {
+        assert!(width > 0, "blob leaf width must be nonzero");
+        if width > len || offset as usize > len - width {
+            return trap_with_message(
+                pc,
+                frame,
+                vm,
+                format!("blob_read: {width} cells at {offset} out of bounds for blob of {len}"),
+            );
+        }
+        unsafe {
+            frame.write_to(res, (source.0 + offset as usize) as isize, width);
+        }
+        (unsafe { pc.offset(6) }, frame)
+    }
+
     /// Raw so an invalid index can halt dispatch before copying or mutating the array.
     #[raw_opcode]
     #[inline(never)]
@@ -3964,7 +3993,7 @@ mod tests {
 
     /// The number of the first Goldilocks copy, `goldilocks_r1c`, which `opcode_numbers_are_pinned`
     /// checks.
-    const FIRST_GOLDILOCKS_OPCODE: usize = 131;
+    const FIRST_GOLDILOCKS_OPCODE: usize = 132;
 
     /// A witgen VM over `F` without tapes.
     fn empty_witgen_vm<F: mavros_artifacts::MavrosField>() -> VM {
@@ -4749,6 +4778,63 @@ mod tests {
     }
 
     #[test]
+    fn a_blob_read_copies_its_width_or_traps_past_the_end() {
+        for (offset, width, expected) in [
+            (0, 1, Some(&[10][..])),
+            (4, 4, Some(&[14, 15, 16, 17][..])),
+            (5, 3, Some(&[15, 16, 17][..])),
+            (6, 3, None),
+            (1 << 62, 1, None),
+            (0, 9, None),
+        ] {
+            let opcode = OpCode::BlobRead {
+                res: FramePosition(2),
+                source: FramePosition(16),
+                offset: FramePosition(7),
+                width,
+                len: 8,
+            };
+            let mut vm = empty_witgen_vm::<Bn254>();
+            let frame = Frame::base_frame(24, &mut vm);
+            unsafe {
+                ptr::write_bytes(frame.data, 0, 24);
+                *frame.data.add(7) = offset;
+                ptr::copy_nonoverlapping(
+                    [10, 11, 12, 13, 14, 15, 16, 17].as_ptr(),
+                    frame.data.add(16),
+                    8,
+                );
+            }
+            let mut binary = Vec::new();
+            opcode.to_binary(&mut binary, &mut Vec::new());
+            let (next_pc, _) = DISPATCH[binary[0] as usize](binary.as_ptr(), frame, &mut vm);
+            let output = unsafe { std::slice::from_raw_parts(frame.data.add(2), width) };
+            match expected {
+                Some(cells) => {
+                    assert!(!vm.trapped, "{opcode}");
+                    assert_eq!(next_pc, unsafe { binary.as_ptr().add(binary.len()) });
+                    assert_eq!(output, cells, "{opcode}");
+                }
+                None => {
+                    assert!(vm.trapped, "{opcode}, offset={offset}");
+                    assert!(next_pc.is_null());
+                    assert_eq!(
+                        vm.trap_message.as_deref(),
+                        Some(
+                            format!(
+                                "blob_read: {width} cells at {offset} out of bounds for blob of 8"
+                            )
+                            .as_str()
+                        )
+                    );
+                    assert!(output.iter().all(|cell| *cell == 0), "{opcode}");
+                }
+            }
+            frame.pop(&mut vm);
+        }
+    }
+
+    #[test]
     fn zero_stride_is_invalid_bytecode_not_a_program_trap() {
         let array = BoxedValue(ptr::null_mut());
         let frame = Frame {
@@ -4854,6 +4940,13 @@ mod tests {
                 index: P(2),
                 stride: 4,
                 len: 2,
+            },
+            OpCode::BlobRead {
+                res: P(10),
+                source: P(6),
+                offset: P(2),
+                width: 4,
+                len: 8,
             },
             OpCode::AssertEqInt { a: P(2), b: P(2) },
             OpCode::AssertEqInt128 { a: P(2), b: P(2) },
@@ -4993,7 +5086,7 @@ mod tests {
     #[test]
     fn opcode_numbers_are_pinned() {
         assert_eq!(
-            PROGRAM_FORMAT_VERSION, 5,
+            PROGRAM_FORMAT_VERSION, 6,
             "the format version these numbers belong to"
         );
         let pinned: &[(usize, &str)] = &[
@@ -5082,97 +5175,98 @@ mod tests {
             (82, "ref_load"),
             (83, "array_get"),
             (84, "blob_get"),
-            (85, "array_set"),
-            (86, "slice_len"),
-            (87, "slice_push"),
-            (88, "inc_rc"),
-            (89, "dec_rc"),
-            (90, "bn254_bump_da"),
-            (91, "bn254_bump_db"),
-            (92, "bn254_bump_dc"),
-            (93, "bn254_next_d_coeff"),
-            (94, "fresh_witness"),
-            (95, "bn254_pure_to_witness_ref"),
-            (96, "bn254_mul_const"),
-            (97, "bn254_add_boxed"),
-            (98, "assert_eq_int"),
-            (99, "assert_eq_int128"),
-            (100, "assert_eq_intn"),
-            (101, "bn254_assert_eq_field"),
-            (102, "bn254_rangecheck"),
-            (103, "bn254_to_bytes_be"),
-            (104, "bn254_to_bytes_le"),
-            (105, "bn254_to_bits_le"),
-            (106, "bn254_to_bits_be"),
-            (107, "spread_u32_to_u64"),
-            (108, "unspread_u64_to_u32"),
-            (109, "spread_intn"),
-            (110, "unspread_intn"),
-            (111, "bn254_spread_lookup_field"),
-            (112, "bn254_dspread_lookup_field"),
-            (113, "bn254_pow2_lookup_field"),
-            (114, "bn254_dpow2_lookup_field"),
-            (115, "bn254_rngchk_field"),
-            (116, "bn254_array_lookup_field"),
-            (117, "bn254_drngchk_field"),
-            (118, "bn254_darray_lookup_field"),
-            (119, "init_global"),
-            (120, "read_global"),
-            (121, "drop_global"),
-            (122, "mov_const_pool"),
-            (123, "bn254_verifier_read_witness"),
-            (124, "bn254_verifier_constant"),
-            (125, "bn254_verifier_next_coeff"),
-            (126, "bn254_verifier_accumulate"),
-            (127, "bn254_verifier_rngchk_field"),
-            (128, "bn254_verifier_spread_lookup_field"),
-            (129, "bn254_verifier_pow2_lookup_field"),
-            (130, "bn254_verifier_array_lookup_field"),
+            (85, "blob_read"),
+            (86, "array_set"),
+            (87, "slice_len"),
+            (88, "slice_push"),
+            (89, "inc_rc"),
+            (90, "dec_rc"),
+            (91, "bn254_bump_da"),
+            (92, "bn254_bump_db"),
+            (93, "bn254_bump_dc"),
+            (94, "bn254_next_d_coeff"),
+            (95, "fresh_witness"),
+            (96, "bn254_pure_to_witness_ref"),
+            (97, "bn254_mul_const"),
+            (98, "bn254_add_boxed"),
+            (99, "assert_eq_int"),
+            (100, "assert_eq_int128"),
+            (101, "assert_eq_intn"),
+            (102, "bn254_assert_eq_field"),
+            (103, "bn254_rangecheck"),
+            (104, "bn254_to_bytes_be"),
+            (105, "bn254_to_bytes_le"),
+            (106, "bn254_to_bits_le"),
+            (107, "bn254_to_bits_be"),
+            (108, "spread_u32_to_u64"),
+            (109, "unspread_u64_to_u32"),
+            (110, "spread_intn"),
+            (111, "unspread_intn"),
+            (112, "bn254_spread_lookup_field"),
+            (113, "bn254_dspread_lookup_field"),
+            (114, "bn254_pow2_lookup_field"),
+            (115, "bn254_dpow2_lookup_field"),
+            (116, "bn254_rngchk_field"),
+            (117, "bn254_array_lookup_field"),
+            (118, "bn254_drngchk_field"),
+            (119, "bn254_darray_lookup_field"),
+            (120, "init_global"),
+            (121, "read_global"),
+            (122, "drop_global"),
+            (123, "mov_const_pool"),
+            (124, "bn254_verifier_read_witness"),
+            (125, "bn254_verifier_constant"),
+            (126, "bn254_verifier_next_coeff"),
+            (127, "bn254_verifier_accumulate"),
+            (128, "bn254_verifier_rngchk_field"),
+            (129, "bn254_verifier_spread_lookup_field"),
+            (130, "bn254_verifier_pow2_lookup_field"),
+            (131, "bn254_verifier_array_lookup_field"),
             // Goldilocks' copies: appended after every declared opcode, so they move whenever
             // an opcode is declared.
-            (131, "goldilocks_r1c"),
-            (132, "goldilocks_write_witness"),
-            (133, "goldilocks_eq_field"),
-            (134, "goldilocks_lt_field"),
-            (135, "goldilocks_add_field"),
-            (136, "goldilocks_sub_field"),
-            (137, "goldilocks_div_field"),
-            (138, "goldilocks_mul_field"),
-            (139, "goldilocks_cast_field_to_int"),
-            (140, "goldilocks_cast_field_to_int128"),
-            (141, "goldilocks_cast_int_to_field"),
-            (142, "goldilocks_cast_int128_to_field"),
-            (143, "goldilocks_cast_field_to_intn"),
-            (144, "goldilocks_cast_intn_to_field"),
-            (145, "goldilocks_bump_da"),
-            (146, "goldilocks_bump_db"),
-            (147, "goldilocks_bump_dc"),
-            (148, "goldilocks_next_d_coeff"),
-            (149, "goldilocks_pure_to_witness_ref"),
-            (150, "goldilocks_mul_const"),
-            (151, "goldilocks_add_boxed"),
-            (152, "goldilocks_assert_eq_field"),
-            (153, "goldilocks_rangecheck"),
-            (154, "goldilocks_to_bytes_be"),
-            (155, "goldilocks_to_bytes_le"),
-            (156, "goldilocks_to_bits_le"),
-            (157, "goldilocks_to_bits_be"),
-            (158, "goldilocks_spread_lookup_field"),
-            (159, "goldilocks_dspread_lookup_field"),
-            (160, "goldilocks_pow2_lookup_field"),
-            (161, "goldilocks_dpow2_lookup_field"),
-            (162, "goldilocks_rngchk_field"),
-            (163, "goldilocks_array_lookup_field"),
-            (164, "goldilocks_drngchk_field"),
-            (165, "goldilocks_darray_lookup_field"),
-            (166, "goldilocks_verifier_read_witness"),
-            (167, "goldilocks_verifier_constant"),
-            (168, "goldilocks_verifier_next_coeff"),
-            (169, "goldilocks_verifier_accumulate"),
-            (170, "goldilocks_verifier_rngchk_field"),
-            (171, "goldilocks_verifier_spread_lookup_field"),
-            (172, "goldilocks_verifier_pow2_lookup_field"),
-            (173, "goldilocks_verifier_array_lookup_field"),
+            (132, "goldilocks_r1c"),
+            (133, "goldilocks_write_witness"),
+            (134, "goldilocks_eq_field"),
+            (135, "goldilocks_lt_field"),
+            (136, "goldilocks_add_field"),
+            (137, "goldilocks_sub_field"),
+            (138, "goldilocks_div_field"),
+            (139, "goldilocks_mul_field"),
+            (140, "goldilocks_cast_field_to_int"),
+            (141, "goldilocks_cast_field_to_int128"),
+            (142, "goldilocks_cast_int_to_field"),
+            (143, "goldilocks_cast_int128_to_field"),
+            (144, "goldilocks_cast_field_to_intn"),
+            (145, "goldilocks_cast_intn_to_field"),
+            (146, "goldilocks_bump_da"),
+            (147, "goldilocks_bump_db"),
+            (148, "goldilocks_bump_dc"),
+            (149, "goldilocks_next_d_coeff"),
+            (150, "goldilocks_pure_to_witness_ref"),
+            (151, "goldilocks_mul_const"),
+            (152, "goldilocks_add_boxed"),
+            (153, "goldilocks_assert_eq_field"),
+            (154, "goldilocks_rangecheck"),
+            (155, "goldilocks_to_bytes_be"),
+            (156, "goldilocks_to_bytes_le"),
+            (157, "goldilocks_to_bits_le"),
+            (158, "goldilocks_to_bits_be"),
+            (159, "goldilocks_spread_lookup_field"),
+            (160, "goldilocks_dspread_lookup_field"),
+            (161, "goldilocks_pow2_lookup_field"),
+            (162, "goldilocks_dpow2_lookup_field"),
+            (163, "goldilocks_rngchk_field"),
+            (164, "goldilocks_array_lookup_field"),
+            (165, "goldilocks_drngchk_field"),
+            (166, "goldilocks_darray_lookup_field"),
+            (167, "goldilocks_verifier_read_witness"),
+            (168, "goldilocks_verifier_constant"),
+            (169, "goldilocks_verifier_next_coeff"),
+            (170, "goldilocks_verifier_accumulate"),
+            (171, "goldilocks_verifier_rngchk_field"),
+            (172, "goldilocks_verifier_spread_lookup_field"),
+            (173, "goldilocks_verifier_pow2_lookup_field"),
+            (174, "goldilocks_verifier_array_lookup_field"),
         ];
         let actual: Vec<(usize, &str)> = OPCODE_NAMES.iter().copied().enumerate().collect();
         let mismatches: Vec<_> = actual.iter().zip(pinned).filter(|(a, p)| a != p).collect();
@@ -5181,7 +5275,7 @@ mod tests {
             "renumbered opcodes (actual, pinned): {mismatches:?}"
         );
         assert_eq!(actual.len(), pinned.len(), "opcode count changed");
-        assert_eq!(pinned[FIRST_GOLDILOCKS_OPCODE], (131, "goldilocks_r1c"));
+        assert_eq!(pinned[FIRST_GOLDILOCKS_OPCODE], (132, "goldilocks_r1c"));
         assert!(
             !pinned[FIRST_GOLDILOCKS_OPCODE - 1]
                 .1
@@ -6042,7 +6136,7 @@ mod tests {
     #[test]
     fn boxed_layout_encodings_are_pinned() {
         assert_eq!(
-            PROGRAM_FORMAT_VERSION, 5,
+            PROGRAM_FORMAT_VERSION, 6,
             "the format version these encodings belong to"
         );
         let codes = [
@@ -6142,7 +6236,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "unsupported VM program format version Some(1); expected 5")]
+    #[should_panic(expected = "unsupported VM program format version Some(1); expected 6")]
     fn a_binary_of_another_format_version_is_refused() {
         // A version-1 binary, which has no field word.
         parse_program_header(&[PROGRAM_MAGIC, 1, 0, 0, 0, 0, u64::MAX, 0]);
@@ -6188,7 +6282,7 @@ mod tests {
     #[test]
     fn the_program_header_names_its_field() {
         assert_eq!(
-            PROGRAM_FORMAT_VERSION, 5,
+            PROGRAM_FORMAT_VERSION, 6,
             "the format version these codes belong to"
         );
         assert_eq!([FieldId::Bn254.code(), FieldId::Goldilocks.code()], [1, 2]);

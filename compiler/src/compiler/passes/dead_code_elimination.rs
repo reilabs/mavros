@@ -447,6 +447,7 @@ impl DCE {
             | OpCode::Select { .. }
             | OpCode::ArrayGet { .. }
             | OpCode::ArraySet { .. }
+            | OpCode::BlobRead { .. }
             | OpCode::SlicePush { .. }
             | OpCode::SlicePop { .. }
             | OpCode::SliceInsert { .. }

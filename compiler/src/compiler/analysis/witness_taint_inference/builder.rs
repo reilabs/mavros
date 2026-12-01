@@ -271,6 +271,22 @@ fn build_instr(builder: &mut GraphBuilder, instr: &OpCode, branch_conditions: &[
                 builder.value_position(*rhs),
             );
         }
+        OpCode::BlobRead {
+            result,
+            blob,
+            offset,
+            ..
+        } => {
+            // scalar result ≥ the blob's and the offset's tops
+            builder.graph.add_ge(
+                builder.value_position(*result),
+                builder.value_position(*blob),
+            );
+            builder.graph.add_ge(
+                builder.value_position(*result),
+                builder.value_position(*offset),
+            );
+        }
         OpCode::IntFromLimbs { result, limbs, .. } => {
             // scalar result ≥ each limb's top
             for limb in limbs {
@@ -736,6 +752,7 @@ fn writes_under_witness_cf(op: &OpCode) -> bool {
         OpCode::Cmp { .. }
         | OpCode::BinaryArithOp { .. }
         | OpCode::IntFromLimbs { .. }
+        | OpCode::BlobRead { .. }
         | OpCode::Not { .. }
         | OpCode::Cast { .. }
         | OpCode::SExt { .. }
