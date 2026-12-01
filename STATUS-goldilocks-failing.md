@@ -14,14 +14,14 @@
 | noir_tests/field_lt | ✅ | ✅ | 16 | 17 | 4360 | 2695 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_tests/multi_scalar_mul | embedded Grumpkin curve is BN254-only | N/A | - | - | - | - | - | - | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_tests/multi_scalar_mul_unconstrained | embedded Grumpkin curve is BN254-only | N/A | - | - | - | - | - | - | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
-| noir_tests/passport_03_check_dg1_hash_within_sod | ❌ | ➖ | - | - | - | - | - | - | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
-| noir_tests/passport_04_check_sod_integrity | ❌ | ➖ | - | - | - | - | - | - | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
+| noir_tests/passport_03_check_dg1_hash_within_sod | ✅ | ✅ | 584654 | 749845 | 355200 | 203524 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
+| noir_tests/passport_04_check_sod_integrity | ✅ | ✅ | 894702 | 1144309 | 349896 | 202880 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_tests/passport_05_check_dsc_signature | ❌ | ➖ | - | - | - | - | - | - | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_tests/passport_07_check_csc_signature | ❌ | ➖ | - | - | - | - | - | - | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_tests/passport_08_complete_age_check | ❌ | ➖ | - | - | - | - | - | - | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_tests/power | ✅ | ✅ | 1000250 | 1000332 | 7536 | 7169 | - | - | ✅ | ❌ | ➖ | ➖ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_tests/replace_poseidon | ❌ | ➖ | - | - | - | - | - | - | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
-| noir_tests/sha256_var | ❌ | ➖ | - | - | - | - | - | - | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
+| noir_tests/sha256_var | ✅ | ✅ | 4759023 | 6000795 | 202432 | 131352 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_tests/to_bits_roundtrip | ✅ | ✅ | 1595 | 846 | 105360 | 34194 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_tests/unconstrained_sqrt | ✅ | ✅ | 9 | 10 | 5784 | 5002 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_failure_tests/derive_pedersen_generators_dynamic | embedded Grumpkin curve is BN254-only | N/A | - | - | - | - | - | - | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
@@ -92,4 +92,4 @@
 
 Success rates count passed or not-applicable stages; ignored tests are excluded.
 
-- **goldilocks success rate: 81.2%** (1156/1424 stages)
+- **goldilocks success rate: 83.1%** (1183/1424 stages)
