@@ -322,17 +322,21 @@ fn a_determinism_check_fails_when_any_field_fails() {
 #[test]
 fn an_expected_error_reaches_the_child() {
     let path = Path::new("suite/fixture");
+    let options = ChildOptions {
+        analyze: true,
+        skip_wasm: false,
+    };
     let parsed = |field, expectation| {
         let args: Vec<String> = std::iter::once("runner".to_string())
             .chain(
-                child_args(path, field, expectation, true)
+                child_args(path, field, expectation, options)
                     .iter()
                     .map(|arg| arg.to_string_lossy().into_owned()),
             )
             .collect();
         let child = ChildArgs::parse(&args).unwrap();
         assert_eq!((child.path.as_path(), child.field), (path, field));
-        assert!(child.analyze);
+        assert_eq!(child.options, options);
         (
             child.expect_failure,
             child.expected_error.map(str::to_string),
@@ -1415,6 +1419,7 @@ fn a_full_run_takes_its_flags() {
         "--only",
         "a",
         "--analyze-r1cs",
+        "--skip-wasm",
     ]));
     validate_parent_args(&lines(&["runner"]));
 }
@@ -1847,4 +1852,75 @@ fn the_process_listing_holds_this_process() {
     if let Some(dir) = env::var_os("TMPDIR").filter(|dir| !dir.is_empty()) {
         assert!(live.uses(Path::new(&dir)));
     }
+}
+
+// ── Skipping the WASM stages ──────────────────────────────────────────
+
+#[test]
+fn the_skip_wasm_option_reaches_the_child() {
+    for options in [
+        ChildOptions::default(),
+        ChildOptions {
+            analyze: false,
+            skip_wasm: true,
+        },
+        ChildOptions {
+            analyze: true,
+            skip_wasm: true,
+        },
+    ] {
+        let args: Vec<String> = std::iter::once("runner".to_string())
+            .chain(
+                child_args(
+                    Path::new("suite/fixture"),
+                    FieldId::Goldilocks,
+                    TestExpectation::ExecutionSuccess,
+                    options,
+                )
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned()),
+            )
+            .collect();
+        assert_eq!(ChildArgs::parse(&args).unwrap().options, options);
+    }
+}
+
+/// A child that leaves the WASM stages out starts none of them, which would count against the
+/// test. Marked as skipped they read N/A, and a test that passes its native stages scores in full.
+#[test]
+fn skipped_wasm_stages_read_not_applicable() {
+    let native: Vec<String> = STEP_KEYS
+        .iter()
+        .filter(|key| !WASM_STEP_KEYS.contains(key))
+        .flat_map(|key| [format!("START:{key}"), format!("END:{key}:ok")])
+        .collect();
+    let run = || {
+        parse_child_output(
+            "case",
+            FieldId::Goldilocks,
+            TestExpectation::ExecutionSuccess,
+            &native,
+        )
+    };
+    assert_eq!(success_counts(&[run()], FieldId::Goldilocks), (9, 16));
+
+    let mut skipped = run();
+    mark_wasm_skipped(&mut skipped);
+    for key in STEP_KEYS {
+        let expected = if WASM_STEP_KEYS.contains(key) {
+            Status::NotApplicable
+        } else {
+            Status::Pass
+        };
+        assert_eq!(skipped.steps[*key], expected, "{key}");
+    }
+    let report = render_markdown(&[skipped]);
+    let table = parse_status_content(&report);
+    assert_eq!(table.cell(&table.rows[0], "WASM Compile"), Some("N/A"));
+    assert_eq!(table.cell(&table.rows[0], "AD No Leak"), Some("✅"));
+    assert!(failing_tests(&table, &FieldId::ALL).is_empty());
+    assert!(
+        report.contains("goldilocks success rate: 100.0%"),
+        "{report}"
+    );
 }

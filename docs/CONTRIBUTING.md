@@ -83,6 +83,11 @@ fail on a field, one per line as `<test> [<field>]: <reason>`. The runner does n
 on that field: its row counts as a success, stating the reason in the `Compiled` cell and N/A in the
 other stages. The reason is never checked.
 
+Pass `--skip-wasm` to leave the WASM stages out of every test. They take most of the memory and
+about half the time of a large program, so the option lets several large tests run side by side.
+The WASM cells then read N/A, which says nothing of WASM, so the report needs `--output` too.
+`--run-single` takes the option as well.
+
 Each `nix develop` leaves a `nix-shell.*` and a `nix-develop-*` directory in `/tmp`, along with
 whatever ran in the shell and did not clean up. A full run removes the `/tmp/nix-*` directories that
 no live process uses, before the tests and again after them: a directory stays while a process has

@@ -13,13 +13,13 @@ pub(crate) fn run_single(
     root: PathBuf,
     expect_failure: bool,
     expected_error: Option<&str>,
-    analyze: bool,
+    options: ChildOptions,
     field: FieldId,
 ) {
     match field {
-        FieldId::Bn254 => run_single_in::<Bn254>(root, expect_failure, expected_error, analyze),
+        FieldId::Bn254 => run_single_in::<Bn254>(root, expect_failure, expected_error, options),
         FieldId::Goldilocks => {
-            run_single_in::<Goldilocks>(root, expect_failure, expected_error, analyze)
+            run_single_in::<Goldilocks>(root, expect_failure, expected_error, options)
         }
     }
 }
@@ -28,9 +28,12 @@ pub(crate) fn run_single_in<F: MavrosField>(
     root: PathBuf,
     expect_failure: bool,
     expected_error: Option<&str>,
-    analyze: bool,
+    options: ChildOptions,
 ) {
-    if let Some(run) = run_single_vm::<F>(root, expect_failure, expected_error, analyze) {
+    let run = run_single_vm::<F>(root, expect_failure, expected_error, options.analyze);
+    if let Some(run) = run
+        && !options.skip_wasm
+    {
         run_single_wasm(run);
     }
 }

@@ -50,13 +50,13 @@ fn main() {
     let args: Vec<String> = env::args().collect();
 
     // Child mode: --run-single <path> --field F [--expect-failure] [--expected-error TEXT]
-    // [--analyze-r1cs], as `child_args` spells it.
+    // [--analyze-r1cs] [--skip-wasm], as `child_args` spells it.
     if let Some(child) = ChildArgs::parse(&args) {
         run_single(
             child.path,
             child.expect_failure,
             child.expected_error,
-            child.analyze,
+            child.options,
             child.field,
         );
         return;
@@ -134,6 +134,14 @@ fn main() {
     // its per-test stats to stdout. Off by default so CI (and the STATUS.md it produces) never pays
     // for it.
     let analyze = args.iter().any(|a| a == "--analyze-r1cs");
+    // `--skip-wasm`: leave the WASM stages out of every test, which is most of the memory and
+    // about half the time of a large program. Their cells then read N/A, so the report says
+    // nothing of WASM and may not land in the default STATUS.md.
+    let skip_wasm = args.iter().any(|a| a == "--skip-wasm");
+    assert!(
+        !skip_wasm || args.iter().any(|arg| arg == "--output"),
+        "--skip-wasm leaves the WASM stages out of the report, so it needs --output"
+    );
     let fields = parse_fields_arg(&args);
     // `--only <test>`, repeatable: run only the tests each names, as `DEFAULT_IGNORED_TESTS` names
     // them. The report then covers those tests alone, so it may not land in the default STATUS.md.
@@ -154,10 +162,19 @@ fn main() {
         jobs,
         DEFAULT_IGNORED_TESTS,
         &only,
-        analyze,
+        ChildOptions { analyze, skip_wasm },
         &fields,
         only_failing.as_deref(),
     );
+}
+
+/// What a run asks of every child besides its test.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ChildOptions {
+    /// Run the report-only R1CS compaction analysis.
+    analyze: bool,
+    /// Leave out the WASM stages.
+    skip_wasm: bool,
 }
 
 /// What a child is asked to run, as `child_args` spells it.
@@ -165,7 +182,7 @@ struct ChildArgs<'a> {
     path: PathBuf,
     expect_failure: bool,
     expected_error: Option<&'a str>,
-    analyze: bool,
+    options: ChildOptions,
     field: FieldId,
 }
 
@@ -180,7 +197,10 @@ impl<'a> ChildArgs<'a> {
             path: PathBuf::from(&args[2]),
             expect_failure: flags.iter().any(|a| a == "--expect-failure"),
             expected_error: parse_expected_error_arg(flags),
-            analyze: flags.iter().any(|a| a == "--analyze-r1cs"),
+            options: ChildOptions {
+                analyze: flags.iter().any(|a| a == "--analyze-r1cs"),
+                skip_wasm: flags.iter().any(|a| a == "--skip-wasm"),
+            },
             field: parse_field_arg(args).unwrap_or_else(|| {
                 panic!(
                     "--run-single requires --field, one of {}",
@@ -209,7 +229,7 @@ fn parse_expected_error_arg(args: &[String]) -> Option<&str> {
 const PARENT_VALUE_FLAGS: &[&str] = &["--output", "--jobs", "--field", "--only", "--only-failing"];
 
 /// The flags a full run takes alone.
-const PARENT_SWITCHES: &[&str] = &["--analyze-r1cs"];
+const PARENT_SWITCHES: &[&str] = &["--analyze-r1cs", "--skip-wasm"];
 
 /// Refuses any argument a full run does not take. A full run writes `STATUS.md` unless told
 /// otherwise, so a mistyped flag, or a mode given too few arguments, must not start one.
@@ -400,7 +420,7 @@ fn run_parent(
     jobs: usize,
     ignored_tests: &[&str],
     only: &[String],
-    analyze: bool,
+    options: ChildOptions,
     fields: &[FieldId],
     only_failing: Option<&Path>,
 ) {
@@ -484,9 +504,11 @@ fn run_parent(
     // If children built it themselves, their `cargo metadata`/`cargo build` invocations would
     // walk the noir git checkout while other children create and delete `mavros_debug` dirs for
     // tests living inside it, crashing whichever child loses the race.
-    let wasm_runtime_lib =
-        wasm_runtime::locate_or_build().unwrap_or_else(|error| panic!("{error}"));
-    eprintln!("Built wasm runtime at: {}", wasm_runtime_lib.display());
+    let wasm_runtime_lib = (!options.skip_wasm)
+        .then(|| wasm_runtime::locate_or_build().unwrap_or_else(|error| panic!("{error}")));
+    if let Some(path) = &wasm_runtime_lib {
+        eprintln!("Built wasm runtime at: {}", path.display());
+    }
 
     // Children keep their temporary files in a directory of this run's own, which goes with the
     // run even where a child crashes before removing what it made.
@@ -538,8 +560,10 @@ fn run_parent(
                             ignored_test_result(&entry.display_name, field)
                         } else {
                             let mut cmd = Command::new(&exe);
-                            cmd.args(child_args(&entry.path, field, expectation, analyze));
-                            cmd.env(wasm_runtime::WASM_RUNTIME_LIB_ENV, &wasm_runtime_lib);
+                            cmd.args(child_args(&entry.path, field, expectation, options));
+                            if let Some(path) = &wasm_runtime_lib {
+                                cmd.env(wasm_runtime::WASM_RUNTIME_LIB_ENV, path);
+                            }
                             cmd.env("TMPDIR", run_temp_dir.path());
                             let mut child = cmd
                                 .stdout(Stdio::piped())
@@ -552,7 +576,12 @@ fn run_parent(
                                 .map_while(Result::ok)
                                 .collect();
                             let _ = child.wait();
-                            parse_child_output(&entry.display_name, field, expectation, &lines)
+                            let mut result =
+                                parse_child_output(&entry.display_name, field, expectation, &lines);
+                            if options.skip_wasm {
+                                mark_wasm_skipped(&mut result);
+                            }
+                            result
                         };
                         let n = completed.fetch_add(1, Ordering::SeqCst) + 1;
                         let suffix = if expected_failure.is_some() {
@@ -583,7 +612,7 @@ fn run_parent(
 
     // Developer-only: echo the per-test R1CS compaction breakdown to stdout, in test order. Only
     // present under `--analyze-r1cs`; never written to STATUS.md.
-    if analyze {
+    if options.analyze {
         for r in &results {
             if let Some(stats) = &r.analysis_stats {
                 println!("{} [{}]: {stats}", r.name, r.field.name());
@@ -605,7 +634,7 @@ fn child_args(
     path: &Path,
     field: FieldId,
     expectation: TestExpectation,
-    analyze: bool,
+    options: ChildOptions,
 ) -> Vec<std::ffi::OsString> {
     let mut args: Vec<std::ffi::OsString> = vec!["--run-single".into(), path.into()];
     args.extend(["--field", field.name()].map(Into::into));
@@ -615,8 +644,11 @@ fn child_args(
     if let TestExpectation::CompileRejection(text) = expectation {
         args.extend(["--expected-error", text].map(Into::into));
     }
-    if analyze {
+    if options.analyze {
         args.push("--analyze-r1cs".into());
+    }
+    if options.skip_wasm {
+        args.push("--skip-wasm".into());
     }
     args
 }
