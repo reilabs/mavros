@@ -279,6 +279,25 @@ pub(crate) fn expected_step_status(
     }
 }
 
+/// The stages `--skip-wasm` leaves out.
+pub(crate) const WASM_STEP_KEYS: &[&str] = &[
+    "WASM_COMPILE",
+    "WITGEN_WASM_RUN",
+    "WITGEN_WASM_CORRECT",
+    "WITGEN_WASM_NOLEAK",
+    "AD_WASM_RUN",
+    "AD_WASM_CORRECT",
+    "AD_WASM_NOLEAK",
+];
+
+/// Marks the WASM stages of a test run under `--skip-wasm` as not applicable: nothing ran them, so
+/// they are neither passed nor failed.
+pub(crate) fn mark_wasm_skipped(result: &mut TestResult) {
+    for &key in WASM_STEP_KEYS {
+        result.steps.insert(key.to_string(), Status::NotApplicable);
+    }
+}
+
 /// The result of a test the run skips: every stage ➖.
 pub(crate) fn ignored_test_result(name: &str, field: FieldId) -> TestResult {
     let steps = STEP_KEYS
