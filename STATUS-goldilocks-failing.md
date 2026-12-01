@@ -23,7 +23,7 @@
 | noir_tests/replace_poseidon | ❌ | ➖ | - | - | - | - | - | - | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_tests/sha256_var | ❌ | ➖ | - | - | - | - | - | - | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_tests/to_bits_roundtrip | ✅ | ✅ | 1595 | 846 | 105360 | 34194 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
-| noir_tests/unconstrained_sqrt | ❌ | ➖ | - | - | - | - | - | - | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
+| noir_tests/unconstrained_sqrt | ✅ | ✅ | 9 | 10 | 5784 | 5002 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_failure_tests/derive_pedersen_generators_dynamic | embedded Grumpkin curve is BN254-only | N/A | - | - | - | - | - | - | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir/test_programs/execution_success/bench_2_to_17 | ❌ | ➖ | - | - | - | - | - | - | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir/test_programs/execution_success/brillig_cow_regression | Pedersen uses the embedded Grumpkin curve, BN254-only | N/A | - | - | - | - | - | - | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
@@ -92,4 +92,4 @@
 
 Success rates count passed or not-applicable stages; ignored tests are excluded.
 
-- **goldilocks success rate: 80.5%** (1147/1424 stages)
+- **goldilocks success rate: 81.2%** (1156/1424 stages)
