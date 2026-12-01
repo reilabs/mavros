@@ -17,7 +17,7 @@
 | noir_tests/passport_03_check_dg1_hash_within_sod | ✅ | ✅ | 584654 | 749845 | 355200 | 203524 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_tests/passport_04_check_sod_integrity | ✅ | ✅ | 894702 | 1144309 | 349896 | 202880 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_tests/passport_05_check_dsc_signature | ✅ | ✅ | 1090652 | 1361208 | 854400 | 312577 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
-| noir_tests/passport_07_check_csc_signature | ❌ | ➖ | - | - | - | - | - | - | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
+| noir_tests/passport_07_check_csc_signature | ✅ | ✅ | 3533115 | 4406774 | 1177480 | 313059 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_tests/passport_08_complete_age_check | ❌ | ➖ | - | - | - | - | - | - | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_tests/power | ✅ | ✅ | 1000250 | 1000332 | 7536 | 7169 | - | - | ✅ | ❌ | ➖ | ➖ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir_tests/replace_poseidon | ❌ | ➖ | - | - | - | - | - | - | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
@@ -33,11 +33,11 @@
 | noir/test_programs/execution_success/databus_two_calldata | ✅ | N/A | - | - | - | - | - | - | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir/test_programs/execution_success/databus_two_calldata_simple | ✅ | N/A | - | - | - | - | - | - | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir/test_programs/execution_success/ecdsa_secp256k1 | ✅ | ✅ | 2238690 | 2434599 | 8231160 | 507283 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
-| noir/test_programs/execution_success/ecdsa_secp256k1_invalid_inputs | ✅ | 💥 | - | - | - | - | - | - | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
+| noir/test_programs/execution_success/ecdsa_secp256k1_invalid_inputs | ✅ | ✅ | 23552777 | 24788650 | 8239216 | 509030 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir/test_programs/execution_success/ecdsa_secp256k1_invalid_pub_key_in_inactive_branch | ✅ | ✅ | 2733081 | 2932328 | 8729240 | 571089 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir/test_programs/execution_success/ecdsa_secp256k1_msg_equals_order | ✅ | ✅ | 2238690 | 2434599 | 8231384 | 506937 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir/test_programs/execution_success/ecdsa_secp256r1 | ✅ | ✅ | 2234798 | 2429527 | 8134984 | 508407 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
-| noir/test_programs/execution_success/ecdsa_secp256r1_3x | ✅ | ✅ | 8011319 | 8463628 | 8144952 | 518909 | - | - | ✅ | ✅ | ✅ | ✅ | 💥 | ➖ | ➖ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
+| noir/test_programs/execution_success/ecdsa_secp256r1_3x | ✅ | ✅ | 8011319 | 8463628 | 8144952 | 518909 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir/test_programs/execution_success/ecdsa_secp256r1_high_s | ✅ | ✅ | 2238350 | 2433207 | 8258440 | 527786 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir/test_programs/execution_success/ecdsa_secp256r1_invalid_inputs | ✅ | ✅ | 10593948 | 11175081 | 8143040 | 510982 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
 | noir/test_programs/execution_success/ecdsa_secp256r1_invalid_pub_key_in_inactive_branch | ✅ | ✅ | 2729204 | 2927272 | 8635200 | 570453 | - | - | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | N/A | N/A | goldilocks |
@@ -92,4 +92,4 @@
 
 Success rates count passed or not-applicable stages; ignored tests are excluded.
 
-- **goldilocks success rate: 83.5%** (1189/1424 stages)
+- **goldilocks success rate: 84.9%** (1209/1424 stages)
