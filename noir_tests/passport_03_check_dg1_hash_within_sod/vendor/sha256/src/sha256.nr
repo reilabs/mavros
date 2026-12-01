@@ -473,12 +473,11 @@ fn verify_msg_len(
         INT_SIZE_PTR + 2 == INT_BLOCK_SIZE,
         "INT_SIZE_PTR + 2 must equal INT_BLOCK_SIZE",
     );
-    let reconstructed_len_hi = Field::from(msg_block[INT_SIZE_PTR]);
-    let reconstructed_len_lo = Field::from(msg_block[INT_SIZE_PTR + 1]);
+    let reconstructed_len_hi = msg_block[INT_SIZE_PTR] as u64;
+    let reconstructed_len_lo = msg_block[INT_SIZE_PTR + 1] as u64;
 
-    let reconstructed_len: Field =
-        reconstructed_len_hi * Field::from(TWO_POW_32) + reconstructed_len_lo;
-    let len = 8 * Field::from(message_size);
+    let reconstructed_len: u64 = reconstructed_len_hi * TWO_POW_32 + reconstructed_len_lo;
+    let len = 8 * (message_size as u64);
     assert_eq(reconstructed_len, len);
 }
 
