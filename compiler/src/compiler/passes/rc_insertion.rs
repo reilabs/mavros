@@ -825,7 +825,9 @@ impl RCInsertion {
                         ice!("Guard should be lowered before RC insertion");
                     }
                     OpCode::MkTuple { .. } => ice_non_elided_tuple(),
-                    OpCode::IntFromLimbs { .. } => ice_int_from_limbs_after_wide_witness_ints(),
+                    OpCode::IntFromLimbs { .. } | OpCode::IntToLimbs { .. } => {
+                        ice_int_from_limbs_after_wide_witness_ints()
+                    }
                 }
             }
             for param in block.get_parameter_values() {

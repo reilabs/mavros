@@ -1,12 +1,16 @@
 use mavros_artifacts::{FieldConfig, IntoFieldElement};
 use mavros_int_semantics::IntBits;
 
-use crate::compiler::ssa::{
-    ValueId,
-    builder::{BlockEmitter, FunctionBuilder, InstrBuilder, SSABuilder},
-    hlssa::{
-        BinaryArithOpKind, CallTarget, CastTarget, CmpKind, Constant, Endianness, LocatedOpCode,
-        LookupTarget, OpCode, Radix, RefCountOp, SequenceTargetType, SliceOpDir, Type, TypeExpr,
+use crate::compiler::{
+    passes::shared::limbs::int_limb_widths,
+    ssa::{
+        ValueId,
+        builder::{BlockEmitter, FunctionBuilder, InstrBuilder, SSABuilder},
+        hlssa::{
+            BinaryArithOpKind, CallTarget, CastTarget, CmpKind, Constant, Endianness,
+            LocatedOpCode, LookupTarget, OpCode, Radix, RefCountOp, SequenceTargetType, SliceOpDir,
+            Type, TypeExpr,
+        },
     },
 };
 
@@ -347,6 +351,20 @@ pub trait HLEmitter {
             bits,
         });
         r
+    }
+
+    /// `value`, an `int(bits)`, as its limbs at the field's default limb.
+    fn int_to_limbs(&mut self, value: ValueId, bits: usize) -> Vec<ValueId> {
+        let results: Vec<ValueId> = int_limb_widths(bits, self.field())
+            .iter()
+            .map(|_| self.fresh_value())
+            .collect();
+        self.emit(OpCode::IntToLimbs {
+            results: results.clone(),
+            value,
+            bits,
+        });
+        results
     }
 
     fn mk_seq(

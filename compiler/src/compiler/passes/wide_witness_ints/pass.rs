@@ -65,7 +65,7 @@ impl Pass for WideWitnessInts {
                         .get_block(*bid)
                         .get_instructions()
                         .any(|op| {
-                            matches!(op, OpCode::IntFromLimbs { .. })
+                            matches!(op, OpCode::IntFromLimbs { .. } | OpCode::IntToLimbs { .. })
                                 || lowers_a_gadget(op, fti, field)
                         })
                 })

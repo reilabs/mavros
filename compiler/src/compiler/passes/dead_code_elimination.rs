@@ -456,6 +456,7 @@ impl DCE {
             | OpCode::MkSeqOfBlob { .. }
             | OpCode::MkRepeated { .. }
             | OpCode::IntFromLimbs { .. }
+            | OpCode::IntToLimbs { .. }
             | OpCode::Cast { .. }
             | OpCode::SExt { .. }
             | OpCode::BitRange { .. }

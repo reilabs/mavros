@@ -278,6 +278,12 @@ pub enum OpCode {
         limbs: Vec<ValueId>,
         bits: usize,
     },
+    /// TODO: add comment
+    IntToLimbs {
+        results: Vec<ValueId>,
+        value: ValueId,
+        bits: usize,
+    },
     Todo {
         payload: String,
         results: Vec<ValueId>,
@@ -405,6 +411,7 @@ impl OpCode {
             | OpCode::TupleRefProj { .. }
             | OpCode::MkTuple { .. }
             | OpCode::IntFromLimbs { .. }
+            | OpCode::IntToLimbs { .. }
             | OpCode::Todo { .. }
             | OpCode::InitGlobal { .. }
             | OpCode::DropGlobal { .. }
@@ -959,6 +966,17 @@ impl Instruction for OpCode {
                     limbs_str
                 )
             }
+            OpCode::IntToLimbs {
+                results,
+                value,
+                bits,
+            } => {
+                let results_str = results
+                    .iter()
+                    .map(|v| format!("v{}{}", v.0, annotate_value(*v)))
+                    .join(", ");
+                format!("{} = int{} v{} to limbs", results_str, bits, value.0)
+            }
             OpCode::Todo {
                 payload,
                 results,
@@ -1240,6 +1258,7 @@ impl Instruction for OpCode {
                 limbs: e,
                 bits: _,
             } => e.iter().collect::<Vec<_>>().into_iter(),
+            Self::IntToLimbs { value, .. } => vec![value].into_iter(),
             Self::Todo { .. } => vec![].into_iter(),
             Self::InitGlobal {
                 global: _,
@@ -1282,7 +1301,9 @@ impl Instruction for OpCode {
                 let ret_vec = r.iter().collect::<Vec<_>>();
                 ret_vec.into_iter()
             }
-            Self::Call { results: r, .. } => r.iter().collect::<Vec<_>>().into_iter(),
+            Self::Call { results: r, .. } | Self::IntToLimbs { results: r, .. } => {
+                r.iter().collect::<Vec<_>>().into_iter()
+            }
             Self::Constrain { .. }
             | Self::BumpD { .. }
             | Self::MemOp { .. }
@@ -1351,7 +1372,9 @@ impl Instruction for OpCode {
                 let ret_vec = r.iter_mut().collect::<Vec<_>>();
                 ret_vec.into_iter()
             }
-            Self::Call { results: r, .. } => r.iter_mut().collect::<Vec<_>>().into_iter(),
+            Self::Call { results: r, .. } | Self::IntToLimbs { results: r, .. } => {
+                r.iter_mut().collect::<Vec<_>>().into_iter()
+            }
             Self::Constrain { .. }
             | Self::BumpD { .. }
             | Self::MemOp { .. }
@@ -1548,6 +1571,7 @@ impl Instruction for OpCode {
                 limbs: inputs,
                 bits: _,
             } => inputs.iter_mut().collect::<Vec<_>>().into_iter(),
+            Self::IntToLimbs { value, .. } => vec![value].into_iter(),
             Self::Select {
                 result: _,
                 cond: b,
@@ -1871,6 +1895,15 @@ impl Instruction for OpCode {
             } => {
                 let mut ret_vec = vec![r];
                 ret_vec.extend(e);
+                ret_vec.into_iter()
+            }
+            OpCode::IntToLimbs {
+                results,
+                value,
+                bits: _,
+            } => {
+                let mut ret_vec: Vec<&mut ValueId> = results.iter_mut().collect();
+                ret_vec.push(value);
                 ret_vec.into_iter()
             }
             Self::Todo { results, .. } => {

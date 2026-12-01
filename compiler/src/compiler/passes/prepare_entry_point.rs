@@ -3,8 +3,8 @@
 //! (range-checking integers), initializes globals, calls `main`, binds its return, then deinitializes
 //! globals. This pass also prepares unconstrained call arguments and witnesses their results.
 //!
-//! An integer too wide for one element crosses, and is returned, as its `WideWitnessInts` limbs;
-//! see [`PrepareEntryPoint::flattened_field_count`].
+//! An integer too wide for one element crosses, and is returned, as its limbs at the field's
+//! default limb width; see [`PrepareEntryPoint::flattened_field_count`].
 //!
 //! # Reference Arguments
 //!
@@ -353,8 +353,15 @@ impl PrepareEntryPoint {
                 e.call(original_main_id, arg_values, return_types.len())
             };
             if has_return {
+                let typed_results: Vec<(ValueId, Type)> = results
+                    .iter()
+                    .zip(return_types.iter())
+                    .map(|(result, return_type)| {
+                        Self::decompose_wide_ints(&mut e, *result, return_type)
+                    })
+                    .collect();
                 e.emit_with_location(SourceLocation::synthetic(ENTRY_RETURN_ORIGIN), |e| {
-                    for (result, return_type) in results.iter().zip(return_types.iter()) {
+                    for (result, return_type) in &typed_results {
                         Self::bind_return_deep(e, *result, return_type);
                     }
                 });
@@ -395,19 +402,79 @@ impl PrepareEntryPoint {
                     Self::bind_return_deep(b, result_elem, elem_type);
                 }
             }
-            // `WideWitnessInts` writes each limb to a column and lowers the equality limb by limb.
-            // One column holding the entire integer would publish its residue, `v` and `v + p`
-            // alike. The written limbs take no range check, so this equality is what bounds them.
-            TypeExpr::Int(size) if *size > multi_cell_int_bits(b.field()) => {
-                let written = b.pinned_write_witness(result);
-                b.assert_eq(result, written);
-            }
             _ => {
                 let result_field = b.ensure_field(result, typ);
                 // UntaintControlFlow strips witness taint from the hint; R1CS gets a fresh column.
                 let written = b.pinned_write_witness(result_field);
                 b.assert_eq(result_field, written);
             }
+        }
+    }
+
+    /// The ValueId and Type obtained after replacing all wide integers within the type with their limb
+    /// representation using the field's limb width.
+    fn decompose_wide_ints(
+        e: &mut HLBlockEmitter<'_>,
+        value: ValueId,
+        typ: &Type,
+    ) -> (ValueId, Type) {
+        if !typ.contains_wide_int(e.field()) {
+            return (value, typ.with_wide_ints_as_limbs(e.field()));
+        }
+        match &typ.expr {
+            TypeExpr::Int(size) => {
+                let limbs = e.int_to_limbs(value, *size);
+                let decomposed_type = typ.with_wide_ints_as_limbs(e.field());
+                let tuple = e.mk_tuple(limbs, decomposed_type.get_tuple_elements());
+                (tuple, decomposed_type)
+            }
+            TypeExpr::Array(inner, size) => {
+                let decomposed_inner_type = inner.with_wide_ints_as_limbs(e.field());
+                let decomposed_type = decomposed_inner_type.clone().array_of(*size);
+                let array = if *size >= MIN_LOOPED_RUN {
+                    let initial =
+                        Self::emit_default_witness_array(e, &decomposed_inner_type, *size);
+                    e.build_counted_loop(
+                        *size,
+                        vec![(initial, decomposed_type.clone())],
+                        |e, index, accumulators| {
+                            let element = e.array_get(value, index);
+                            let (element, _) = Self::decompose_wide_ints(e, element, inner);
+                            vec![e.array_set(accumulators[0], index, element)]
+                        },
+                    )[0]
+                } else {
+                    let elements = (0..*size)
+                        .map(|i| {
+                            let index = e.int_const(IntBits::from_u128(32, i as u128));
+                            let element = e.array_get(value, index);
+                            Self::decompose_wide_ints(e, element, inner).0
+                        })
+                        .collect();
+                    e.mk_seq(
+                        elements,
+                        SequenceTargetType::Array(*size),
+                        decomposed_inner_type,
+                    )
+                };
+                (array, decomposed_type)
+            }
+            TypeExpr::Tuple(element_types) => {
+                let (elements, types): (Vec<_>, Vec<_>) = element_types
+                    .iter()
+                    .enumerate()
+                    .map(|(i, element_type)| {
+                        let element = e.tuple_proj(value, i);
+                        Self::decompose_wide_ints(e, element, element_type)
+                    })
+                    .unzip();
+                let tuple = e.mk_tuple(elements, types.clone());
+                (tuple, Type::tuple_of(types))
+            }
+            TypeExpr::WitnessOf(inner) => Self::decompose_wide_ints(e, value, inner),
+            _ => unreachable!(
+                "Only for ints, arrays, tuples and `WitnessOf` should have been reachable in the decomposition function"
+            ),
         }
     }
 
@@ -621,9 +688,9 @@ impl PrepareEntryPoint {
     /// `typ` occupies on `field`.
     ///
     /// An integer up to [`multi_cell_int_bits`] takes one: a parameter is written to a single
-    /// witness column and bounded to its width there. A wider one takes one per `WideWitnessInts`
-    /// limb, little-endian: a parameter's limbs are each bounded to the limb's width, and a
-    /// return's are bound limb by limb to the returned value.
+    /// witness column and bounded to its width there. A wider one takes one per limb at the
+    /// field's default, little-endian: a parameter's limbs are each bounded to the limb's width,
+    /// and a return's are bound limb by limb to the returned value.
     pub fn flattened_field_count(typ: &Type, field: FieldConfig) -> usize {
         match &typ.expr {
             TypeExpr::Field => 1,

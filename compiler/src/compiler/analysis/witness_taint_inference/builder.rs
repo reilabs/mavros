@@ -311,6 +311,12 @@ fn build_instr(builder: &mut GraphBuilder, instr: &OpCode, branch_conditions: &[
             let ty = builder.value_type(*result_even);
             builder.copy_taint(*result_even, *value, ty);
         }
+        OpCode::IntToLimbs { results, value, .. } => {
+            for result in results {
+                let ty = builder.value_type(*result);
+                builder.copy_taint(*result, *value, ty);
+            }
+        }
         OpCode::Select {
             result,
             cond,
@@ -736,6 +742,7 @@ fn writes_under_witness_cf(op: &OpCode) -> bool {
         OpCode::Cmp { .. }
         | OpCode::BinaryArithOp { .. }
         | OpCode::IntFromLimbs { .. }
+        | OpCode::IntToLimbs { .. }
         | OpCode::Not { .. }
         | OpCode::Cast { .. }
         | OpCode::SExt { .. }

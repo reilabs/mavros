@@ -52,6 +52,75 @@ impl Rewriter<'_> {
         (limbs, sum.expect("an integer has at least one limb"))
     }
 
+    /// Recut the bounded `limbs` of a `num_bits`-wide value from `source_limb_bits` to `target_limb_bits` instead.
+    pub(super) fn recut(
+        &mut self,
+        limbs: &[ValueId],
+        num_bits: usize,
+        source_limb_bits: usize,
+        target_limb_bits: usize,
+    ) -> Vec<ValueId> {
+        if source_limb_bits == target_limb_bits {
+            return limbs.to_vec();
+        }
+        // A piece is a section of the wide integer, a tuple of the value, the starting bit index and the width.
+        let mut pieces = Vec::new();
+        for (index, (&limb, width)) in limbs
+            .iter()
+            .zip(limb_widths(num_bits, source_limb_bits))
+            .enumerate()
+        {
+            let start_index = index * source_limb_bits;
+            let mut boundaries = vec![0];
+            boundaries.extend(
+                (start_index / target_limb_bits + 1..)
+                    .map(|boundary| boundary * target_limb_bits - start_index)
+                    .take_while(|cut| *cut < width),
+            );
+            if boundaries.len() == 1 {
+                // only one piece in this limb
+                pieces.push((limb, start_index, width));
+                continue;
+            }
+            boundaries.push(width);
+            let pure = self.cast(limb, CastTarget::ValueOf);
+            let mut sum = None;
+            for cut in boundaries.windows(2) {
+                let (low_index, piece_width) = (cut[0], cut[1] - cut[0]);
+                let (piece, piece_field) =
+                    self.witness_piece(pure, width, low_index, piece_width, piece_width);
+                sum = Some(self.add_at_bit(sum, piece_field, low_index));
+                pieces.push((piece, start_index + low_index, piece_width));
+            }
+            let limb_field = self.cast(limb, CastTarget::Field);
+            self.constrain_equal(limb_field, sum.expect("a split limb has pieces"), None);
+        }
+
+        limb_widths(num_bits, target_limb_bits)
+            .into_iter()
+            .enumerate()
+            .map(|(index, width)| {
+                let start_idx = index * target_limb_bits;
+                let pieces_in_target_limb: Vec<(ValueId, usize, usize)> = pieces
+                    .iter()
+                    .copied()
+                    .filter(|(_, low, _)| (start_idx..start_idx + width).contains(low))
+                    .collect();
+                if let [(piece, _, piece_width)] = pieces_in_target_limb[..]
+                    && piece_width == width
+                {
+                    return piece;
+                }
+                let mut sum = None;
+                for (piece, piece_low_idx, _) in pieces_in_target_limb {
+                    let piece_field = self.cast(piece, CastTarget::Field);
+                    sum = Some(self.add_at_bit(sum, piece_field, piece_low_idx - start_idx));
+                }
+                self.relabel(sum.expect("a limb holds a piece"), width)
+            })
+            .collect()
+    }
+
     /// A **pure** wide value injected into the representation as witnessed, range-checked limbs,
     /// written into `results`.
     ///
@@ -137,14 +206,23 @@ impl Rewriter<'_> {
     /// compiled backends have at every width, and costs interpreter work rather than constraints.
     /// It lets a sequence hold elements the field cannot carry.
     pub(super) fn recombine_pure(&mut self, limbs: &[ValueId], bits: usize) -> ValueId {
+        self.recombine_pure_at(limbs, bits, self.limb_bits())
+    }
+
+    /// [`Self::recombine_pure`] for limbs cut at `limb_bits` rather than at this pass's limb.
+    pub(super) fn recombine_pure_at(
+        &mut self,
+        limbs: &[ValueId],
+        bits: usize,
+        limb_bits: usize,
+    ) -> ValueId {
         let mut sum = None;
         for (index, limb) in limbs.iter().enumerate() {
             let widened = self.cast(*limb, CastTarget::Int(bits));
             let placed = if index == 0 {
                 widened
             } else {
-                let amount =
-                    self.int_const(IntBits::from_u128(bits, (index * self.limb_bits()) as u128));
+                let amount = self.int_const(IntBits::from_u128(bits, (index * limb_bits) as u128));
                 self.bin(BinaryArithOpKind::UShl, widened, amount)
             };
             sum = Some(match sum {

@@ -951,6 +951,42 @@ impl Types {
                 function_info.values.insert(*result, result_type);
                 Ok(())
             }
+            OpCode::IntToLimbs {
+                results,
+                value,
+                bits,
+            } => {
+                if *bits <= multi_cell_int_bits(field) {
+                    return Err(format!("an int{bits} should not be held as limbs"));
+                }
+                let limb_widths = int_limb_widths(*bits, field);
+                if limb_widths.len() != results.len() {
+                    return Err(format!(
+                        "Attempted to store a int{bits} as {} limbs, but it has {} limbs",
+                        results.len(),
+                        limb_widths.len()
+                    ));
+                }
+                let value_type = function_info
+                    .values
+                    .get(value)
+                    .ok_or_else(|| format!("Value {value:?} not found in type assignments"))?;
+                if value_type.strip_witness().expr != TypeExpr::Int(*bits) {
+                    return Err(format!(
+                        "An IntToLimbs opcode is storing value of type {value_type}, not an Int{bits}"
+                    ));
+                }
+                let is_witnessed = value_type.is_witness_of();
+                for (result, limb_width) in results.iter().zip(limb_widths) {
+                    let limb_type = if is_witnessed {
+                        Type::witness_of(Type::int(limb_width))
+                    } else {
+                        Type::int(limb_width)
+                    };
+                    function_info.values.insert(*result, limb_type);
+                }
+                Ok(())
+            }
             OpCode::Todo {
                 results,
                 result_types,

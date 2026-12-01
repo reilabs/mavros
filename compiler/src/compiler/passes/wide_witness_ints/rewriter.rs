@@ -11,8 +11,6 @@ use crate::compiler::{
         types::{FunctionTypeInfo, TypeInfo},
         value_range_analysis::field_modulus,
     },
-    located::synthetic_file,
-    passes::prepare_entry_point::ENTRY_RETURN_ORIGIN,
     ssa::{
         BlockId, FunctionId, Located, Terminator, ValueId,
         hlssa::{
@@ -84,11 +82,6 @@ struct Rewriter<'a> {
     /// Where each global's slots moved to.
     globals: &'a Globals,
 
-    /// Whether the instruction being rewritten binds the entry point's return, the one place a
-    /// pinned wide write is sound: `bind_return_deep` follows it with the equality that bounds
-    /// its limbs.
-    at_entry_return: bool,
-
     out: Vec<OpCode>,
 }
 
@@ -135,7 +128,6 @@ pub(super) fn rewrite_function(
         let mut read_limbs = HashMap::default();
         for instr in &old_instructions {
             let location = instr.location().clone();
-            let at_entry_return = *location.file == *synthetic_file(ENTRY_RETURN_ORIGIN);
             let mut rewriter = Rewriter {
                 ssa,
                 value_map,
@@ -147,7 +139,6 @@ pub(super) fn rewrite_function(
                 read_limbs: &mut read_limbs,
                 known: &mut known,
                 globals,
-                at_entry_return,
                 out: Vec::new(),
             };
             rewriter.lower(instr.as_ref());
@@ -366,11 +357,6 @@ impl<'a> Rewriter<'a> {
         )
     }
 
-    /// `2^(index * h)` as a field element, the place value of limb `index`.
-    fn place_value(&self, index: usize) -> ValueId {
-        self.field_const(self.field().two_pow(index * self.limb_bits()))
-    }
-
     /// A witnessed field element read as an integer of `to_bits` held as limbs, into `results`.
     ///
     /// An element below the modulus fits any width the representation holds, so this is its
@@ -424,18 +410,15 @@ impl<'a> Rewriter<'a> {
         }
     }
 
-    /// Limb `index` of a pure `bits`-wide `value`, at `width`, as a pure field element.
-    fn limb_hint(&mut self, value: ValueId, bits: usize, index: usize, width: usize) -> ValueId {
-        let hint = self.shifted_down(value, bits, index * self.limb_bits());
-        let narrowed = self.cast(hint, CastTarget::Int(width));
-        self.cast(narrowed, CastTarget::Field)
+    /// The `width` bits of a pure `bits`-wide `value` from bit `offset`, as a pure integer of that
+    /// width.
+    fn pure_piece(&mut self, value: ValueId, bits: usize, offset: usize, width: usize) -> ValueId {
+        let shifted = self.shifted_down(value, bits, offset);
+        self.cast(shifted, CastTarget::Int(width))
     }
 
     /// Limb `index` of a pure `bits`-wide `value`, at `width`, written to a witness column and
     /// range-checked at `checked` bits. Returns the limb and its field element.
-    ///
-    /// Written from the hint, not injected: an injection keeps the pure shadow live into R1CS,
-    /// where a witness strip is an ICE.
     fn witness_limb(
         &mut self,
         value: ValueId,
@@ -444,23 +427,42 @@ impl<'a> Rewriter<'a> {
         width: usize,
         checked: usize,
     ) -> (ValueId, ValueId) {
-        let hint = self.limb_hint(value, bits, index, width);
+        self.witness_piece(value, bits, index * self.limb_bits(), width, checked)
+    }
+
+    /// The `width` bits of a pure `bits`-wide `value` from bit `offset`, in both integer and field formx.
+    /// The piece is written to a witness column and range-checked at `checked` bits.
+    fn witness_piece(
+        &mut self,
+        value: ValueId,
+        bits: usize,
+        offset: usize,
+        width: usize,
+        checked: usize,
+    ) -> (ValueId, ValueId) {
+        let hint = self.pure_piece(value, bits, offset, width);
+        let hint = self.cast(hint, CastTarget::Field);
         let written = self.write_witness(hint);
-        let limb = self.relabel(written, width);
-        let limb_field = self.cast(limb, CastTarget::Field);
+        let piece = self.relabel(written, width);
+        let piece_field = self.cast(piece, CastTarget::Field);
         self.push(OpCode::Rangecheck {
-            value: limb_field,
+            value: piece_field,
             max_bits: checked,
         });
-        (limb, limb_field)
+        (piece, piece_field)
     }
 
     /// `sum + element · 2^(h·index)` in one field element.
     fn add_at_place(&mut self, sum: Option<ValueId>, element: ValueId, index: usize) -> ValueId {
-        let scaled = if index == 0 {
+        self.add_at_bit(sum, element, index * self.limb_bits())
+    }
+
+    /// `sum + element · 2^offset` in one field element.
+    fn add_at_bit(&mut self, sum: Option<ValueId>, element: ValueId, offset: usize) -> ValueId {
+        let scaled = if offset == 0 {
             element
         } else {
-            let place = self.place_value(index);
+            let place = self.field_const(self.field().two_pow(offset));
             self.bin(BinaryArithOpKind::UMul, element, place)
         };
         match sum {

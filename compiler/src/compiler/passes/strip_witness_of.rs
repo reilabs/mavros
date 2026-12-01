@@ -111,7 +111,9 @@ impl StripWitnessOf {
             OpCode::MkTuple { .. } | OpCode::TupleProj { .. } | OpCode::TupleRefProj { .. } => {
                 ice_non_elided_tuple()
             }
-            OpCode::IntFromLimbs { .. } => ice_int_from_limbs_after_wide_witness_ints(),
+            OpCode::IntFromLimbs { .. } | OpCode::IntToLimbs { .. } => {
+                ice_int_from_limbs_after_wide_witness_ints()
+            }
             OpCode::ReadGlobal { result_type, .. } => {
                 *result_type = result_type.strip_all_witness();
             }

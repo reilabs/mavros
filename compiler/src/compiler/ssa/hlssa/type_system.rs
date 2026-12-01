@@ -2,7 +2,10 @@ use std::fmt::{Debug, Display, Formatter};
 
 use mavros_artifacts::FieldConfig;
 
-use crate::compiler::ssa::SSAType;
+use crate::compiler::{
+    passes::shared::limbs::{int_limb_widths, multi_cell_int_bits},
+    ssa::SSAType,
+};
 
 // This bounds the widest int a program may name, independently of the field: an integer too wide
 // for one element is carried as limbs, not refused.
@@ -562,6 +565,40 @@ impl Type {
             TypeExpr::Function(_) => false,
             TypeExpr::Blob(inner, _) => inner.contains_ptrs(),
             TypeExpr::Tuple(elements) => elements.iter().any(|e| e.contains_ptrs()),
+        }
+    }
+
+    /// Whether the type holds a wide integer.
+    pub fn contains_wide_int(&self, field: FieldConfig) -> bool {
+        match &self.expr {
+            TypeExpr::Int(size) => *size > multi_cell_int_bits(field),
+            TypeExpr::Array(inner, _) | TypeExpr::WitnessOf(inner) => {
+                inner.contains_wide_int(field)
+            }
+            TypeExpr::Tuple(elements) => elements.iter().any(|e| e.contains_wide_int(field)),
+            _ => false,
+        }
+    }
+
+    /// The type obtained by replacing all wide integers by their limb representation with the
+    /// `field`'s defaut limb width.
+    pub fn with_wide_ints_as_limbs(&self, field: FieldConfig) -> Type {
+        match &self.expr {
+            TypeExpr::Int(size) if *size > multi_cell_int_bits(field) => Type::tuple_of(
+                int_limb_widths(*size, field)
+                    .into_iter()
+                    .map(Type::int)
+                    .collect(),
+            ),
+            TypeExpr::Array(inner, size) => inner.with_wide_ints_as_limbs(field).array_of(*size),
+            TypeExpr::Tuple(elements) => Type::tuple_of(
+                elements
+                    .iter()
+                    .map(|e| e.with_wide_ints_as_limbs(field))
+                    .collect(),
+            ),
+            TypeExpr::WitnessOf(inner) => inner.with_wide_ints_as_limbs(field),
+            _ => self.clone(),
         }
     }
 

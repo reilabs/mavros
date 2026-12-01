@@ -504,7 +504,7 @@ impl WitnessLowering {
                         OpCode::MkTuple { .. }
                         | OpCode::TupleProj { .. }
                         | OpCode::TupleRefProj { .. } => ice_non_elided_tuple(),
-                        OpCode::IntFromLimbs { .. } => {
+                        OpCode::IntFromLimbs { .. } | OpCode::IntToLimbs { .. } => {
                             ice_int_from_limbs_after_wide_witness_ints()
                         }
                         };

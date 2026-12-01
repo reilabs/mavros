@@ -4,7 +4,9 @@ use super::{
 };
 
 use crate::compiler::{
-    passes::shared::limbs::{single_cell_product_fits, single_cell_signed_product_fits},
+    passes::shared::limbs::{
+        single_cell_product_fits, single_cell_signed_product_fits, witness_limb_bits,
+    },
     ssa::{
         Instruction, ValueId,
         hlssa::{
@@ -18,12 +20,13 @@ use mavros_int_semantics::IntBits;
 use num_bigint::BigUint;
 
 impl Rewriter<'_> {
-    /// An integer spelled by its limbs. Witnessed, it **is** those limbs, as a value that is limbs
-    /// from the start: their emitter bounds each one, so nothing is constrained here. Pure, they are
-    /// recombined, as the pure lane holds a value whole.
+    /// An integer spelled by its limbs at the field's default limb.
+    /// Pure, they are recombined to a full integer.
+    /// Witnessed, each is bounded by its emitter, and they are [`Self::recut`] at this pass's limb width.
     fn lower_int_from_limbs(&mut self, result: ValueId, limbs: &[ValueId], bits: usize) {
+        let entry_limb_bits = witness_limb_bits(self.field());
         if self.wide_width(result).is_none() {
-            let sum = self.recombine_pure(limbs, bits);
+            let sum = self.recombine_pure_at(limbs, bits, entry_limb_bits);
             self.push(OpCode::Cast {
                 result,
                 value: sum,
@@ -31,16 +34,48 @@ impl Rewriter<'_> {
             });
             return;
         }
-        for (result, limb) in paired(self.limbs(result), limbs.to_vec()) {
-            let target = if self.is_witness(limb) {
-                CastTarget::Nop
-            } else {
-                CastTarget::WitnessOf
-            };
+        let limbs: Vec<ValueId> = limbs
+            .iter()
+            .map(|&limb| {
+                if self.is_witness(limb) {
+                    limb
+                } else {
+                    self.cast(limb, CastTarget::WitnessOf)
+                }
+            })
+            .collect();
+        let limbs = self.recut(&limbs, bits, entry_limb_bits, self.limb_bits());
+        for (result, limb) in paired(self.limbs(result), limbs) {
             self.push(OpCode::Cast {
                 result,
                 value: limb,
-                target,
+                target: CastTarget::Nop,
+            });
+        }
+    }
+
+    /// An integer as its limbs at the field's default limb width.
+    /// Witnessed, its limbs are [`Self::recut`] at the default.
+    /// Pure, it is split by integer arithmetic.
+    fn lower_int_to_limbs(&mut self, results: &[ValueId], value: ValueId, bits: usize) {
+        let entry_limb_bits = witness_limb_bits(self.field());
+        let limbs = if self.wide_width(value).is_some() {
+            let limbs = self.limbs(value);
+            self.recut(&limbs, bits, self.limb_bits(), entry_limb_bits)
+        } else {
+            limb_widths(bits, entry_limb_bits)
+                .into_iter()
+                .enumerate()
+                .map(|(index, width)| {
+                    self.pure_piece(value, bits, index * entry_limb_bits, width)
+                })
+                .collect()
+        };
+        for (result, limb) in paired(results.to_vec(), limbs) {
+            self.push(OpCode::Cast {
+                result,
+                value: limb,
+                target: CastTarget::Nop,
             });
         }
     }
@@ -64,6 +99,15 @@ impl Rewriter<'_> {
         } = op
         {
             self.lower_int_from_limbs(*result, limbs, *bits);
+            return;
+        }
+        if let OpCode::IntToLimbs {
+            results,
+            value,
+            bits,
+        } = op
+        {
+            self.lower_int_to_limbs(results, *value, *bits);
             return;
         }
 
@@ -431,41 +475,21 @@ impl Rewriter<'_> {
             // unconstrained call's answer: each limb is a new column, written from the value and
             // bounded at its width, as nothing else ties the limbs to it.
             //
-            // A pinned write is an entry point's return, whose limbs take no range check: the
-            // module doc's fourth shape, sound only beside `bind_return_deep`'s equality, so one
-            // anywhere else is refused.
+            // A pinned write is the entry point's, and only ever narrow: wide integers cross it as
+            // limbs.
             OpCode::WriteWitness {
                 result: Some(result),
                 value,
-                pinned,
+                pinned: false,
             } if self.limbs(*value).len() == 1 && self.limbs(*result).len() > 1 => {
-                if *pinned && !self.at_entry_return {
-                    ice!("a pinned write of a wide value outside the entry point's return");
-                }
                 let bits = self
                     .wide_width(*result)
                     .expect("ICE: a write into the representation without a wide result");
                 let widths = limb_widths(bits, self.limb_bits());
-                // A value stripped from a witness in this block, as a witnessed return is, hands
-                // back its limbs, so it is not split again.
-                let read = self
-                    .read_limbs
-                    .get(value)
-                    .filter(|limbs| limbs.len() == widths.len())
-                    .cloned();
                 for (index, (result, width)) in
                     self.limbs(*result).into_iter().zip(widths).enumerate()
                 {
-                    let limb = if *pinned {
-                        let hint = match &read {
-                            Some(limbs) => self.cast(limbs[index], CastTarget::Field),
-                            None => self.limb_hint(*value, bits, index, width),
-                        };
-                        let written = self.pinned_write_witness(hint);
-                        self.relabel(written, width)
-                    } else {
-                        self.witness_limb(*value, bits, index, width, width).0
-                    };
+                    let limb = self.witness_limb(*value, bits, index, width, width).0;
                     self.push(OpCode::Cast {
                         result,
                         value: limb,
@@ -477,7 +501,7 @@ impl Rewriter<'_> {
             OpCode::WriteWitness {
                 result,
                 value,
-                pinned,
+                pinned: false,
             } => {
                 let values = self.limbs(*value);
                 let results: Vec<Option<ValueId>> = match result {
@@ -495,7 +519,7 @@ impl Rewriter<'_> {
                     self.push(OpCode::WriteWitness {
                         result,
                         value,
-                        pinned: *pinned,
+                        pinned: false,
                     });
                 }
             }
