@@ -70,10 +70,12 @@ pub fn entry_param_origin(index: usize) -> String {
 
 pub const ENTRY_RETURN_ORIGIN: &str = "entry point: return";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlobSlot {
+    pub typ: Type,
     pub offset: usize,
-    pub width: usize,
+    /// The number of blob elements the BlobSlot occupies.
+    pub len: usize,
     /// The ABI's `pub`, or every parameter of a hand-built SSA.
     pub public: bool,
 }
@@ -81,9 +83,28 @@ pub struct BlobSlot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntryBlobLayout {
     pub params: Vec<BlobSlot>,
-    /// Present exactly when the ABI declares a return, so `Some(0)` is a zero-width return.
-    pub return_width: Option<usize>,
+    /// `main`'s return types
+    /// `Some` only  when the ABI declares a return. `Some` of empty types is a zero-width return.
+    pub returns: Option<Vec<Type>>,
     pub total: usize,
+    pub field: FieldConfig,
+}
+
+impl EntryBlobLayout {
+    /// The number of witness columns the parameter at `index` occupies.
+    pub fn param_column_count(&self, index: usize) -> usize {
+        PrepareEntryPoint::column_count(&self.params[index].typ, self.field)
+    }
+
+    /// The witness columns the return is bound to, present exactly when there is a return.
+    pub fn return_columns(&self) -> Option<usize> {
+        self.returns.as_ref().map(|types| {
+            types
+                .iter()
+                .map(|typ| PrepareEntryPoint::column_count(typ, self.field))
+                .sum()
+        })
+    }
 }
 
 pub struct PrepareEntryPoint {
@@ -264,8 +285,8 @@ impl PrepareEntryPoint {
             e.pinned_write_witness(one);
 
             // The per-parameter array keeps private writes live or dead together under DCE.
-            let emit_param_writes = |e: &mut HLBlockEmitter<'_>, slot: BlobSlot, pinned: bool| {
-                let BlobSlot { offset, width, .. } = slot;
+            let emit_param_writes = |e: &mut HLBlockEmitter<'_>, slot: &BlobSlot, pinned: bool| {
+                let (offset, width) = (slot.offset, slot.len);
                 let initial_array = Self::emit_default_witness_array(e, &Type::field(), width);
                 if width == 0 {
                     return initial_array;
@@ -314,7 +335,7 @@ impl PrepareEntryPoint {
                     }
                     let origin = SourceLocation::synthetic(entry_param_origin(index));
                     witness_arrays[index] =
-                        Some(e.emit_with_location(origin, |e| emit_param_writes(e, *slot, pinned)));
+                        Some(e.emit_with_location(origin, |e| emit_param_writes(e, slot, pinned)));
                 }
             }
 
@@ -322,10 +343,10 @@ impl PrepareEntryPoint {
             for ((typ, slot), witness_array) in
                 param_types.iter().zip(&layout.params).zip(&witness_arrays)
             {
-                debug_assert_eq!(slot.width, Self::flattened_field_count(typ, field));
+                debug_assert_eq!(slot.typ, *typ);
                 let witness_array =
                     witness_array.expect("every parameter has its witness array emitted");
-                let value = if slot.width == 0 {
+                let value = if slot.len == 0 {
                     Self::emit_default_witness_value(&mut e, typ)
                 } else {
                     match &typ.expr {
@@ -590,31 +611,32 @@ impl PrepareEntryPoint {
         field: FieldConfig,
     ) -> EntryBlobLayout {
         let mut offset = 0usize;
-        let mut slot = |width: usize, public: bool| {
-            let start = offset;
-            offset += width;
-            BlobSlot {
-                offset: start,
-                width,
-                public,
-            }
-        };
         let params = param_types
             .iter()
             .zip(param_is_public)
-            .map(|(typ, public)| slot(Self::flattened_field_count(typ, field), *public))
+            .map(|(typ, public)| {
+                let len = Self::flattened_field_count(typ, field);
+                let slot = BlobSlot {
+                    typ: typ.clone(),
+                    offset,
+                    len,
+                    public: *public,
+                };
+                offset += len;
+                slot
+            })
             .collect();
-        let return_width = has_return.then(|| {
-            return_types
-                .iter()
-                .map(|typ| Self::flattened_field_count(typ, field))
-                .sum()
-        });
         EntryBlobLayout {
             params,
-            return_width,
+            returns: has_return.then(|| return_types.to_vec()),
             total: offset,
+            field,
         }
+    }
+
+    /// The number of witness columns a parameter type takes when represented by `field` elements.
+    pub fn column_count(typ: &Type, field: FieldConfig) -> usize {
+        Self::flattened_field_count(typ, field)
     }
 
     /// How many elements of the entry point's input blob, or columns of its return, a value of

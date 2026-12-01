@@ -1004,18 +1004,19 @@ impl Driver {
             .iter()
             .enumerate()
             .map(|(index, slot)| {
+                let width = blob.param_column_count(index);
                 let column = run_of(
                     entry_param_origin(index),
-                    slot.width,
+                    width,
                     &format!("entry parameter {index}"),
                 );
-                if column.is_none() && slot.width != 0 && slot.public {
+                if column.is_none() && width != 0 && slot.public {
                     ice!("public entry parameter {index} has no witness columns");
                 }
                 column
             })
             .collect();
-        let returns = blob.return_width.and_then(|width| {
+        let returns = blob.return_columns().and_then(|width| {
             let column = run_of(ENTRY_RETURN_ORIGIN.to_string(), width, "the return");
             if column.is_none() && width != 0 {
                 ice!("the computed return has no witness columns");
@@ -1136,15 +1137,15 @@ impl Driver {
         }
         for (param, slot) in abi.parameters.iter().zip(&blob.params) {
             let elements = crate::abi_helpers::abi_type_elements(&param.typ, self.field());
-            if slot.width != elements {
+            if slot.len != elements {
                 return Err(Error::WitnessManifest(format!(
                     "parameter `{}` flattens to {elements} elements but the entry point gives \
                      it {}",
-                    param.name, slot.width
+                    param.name, slot.len
                 )));
             }
         }
-        let returns = match (blob.return_width, abi.return_type.as_ref()) {
+        let returns = match (blob.return_columns(), abi.return_type.as_ref()) {
             (Some(len), Some(ret)) => {
                 let elements = crate::abi_helpers::abi_type_elements(&ret.abi_type, self.field());
                 if len != elements {
@@ -1175,7 +1176,7 @@ impl Driver {
                 .map(|((param, slot), column_start)| ManifestParam {
                     name: param.name.clone(),
                     visibility: abi_visibility(param.visibility),
-                    width: slot.width,
+                    width: slot.len,
                     column_start: *column_start,
                 })
                 .collect(),
@@ -1224,14 +1225,14 @@ impl Driver {
             .as_ref()
             .expect("generate_r1cs records the entry columns");
         let mut columns = vec![0];
-        for (start, param) in entry.params.iter().zip(&blob.params) {
+        for (index, start) in entry.params.iter().enumerate() {
             if let Some(start) = start {
-                columns.extend(*start..*start + param.width);
+                columns.extend(*start..*start + blob.param_column_count(index));
             }
         }
         if let Some(start) = entry.returns {
             let width = blob
-                .return_width
+                .return_columns()
                 .expect("return columns have a return width");
             columns.extend(start..start + width);
         }
