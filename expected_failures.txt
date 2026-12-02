@@ -35,3 +35,17 @@ noir/test_programs/execution_success/pedersen_check [goldilocks]: Pedersen uses 
 noir/test_programs/execution_success/pedersen_commitment [goldilocks]: Pedersen uses the embedded Grumpkin curve, BN254-only
 noir/test_programs/execution_success/pedersen_hash [goldilocks]: Pedersen uses the embedded Grumpkin curve, BN254-only
 noir/test_programs/execution_success/strings [goldilocks]: Pedersen uses the embedded Grumpkin curve, BN254-only
+
+# Poseidon and Poseidon2 are parameterised per field, and only BN254's parameters exist here:
+# `std::hash::poseidon2_permutation` is gated to BN254, and the `poseidon` libraries hold BN254
+# constants and a 4-element state. Goldilocks support is left to a follow-up.
+noir_tests/replace_poseidon [goldilocks]: Poseidon2 is BN254-only
+noir_tests/passport_08_complete_age_check [goldilocks]: Poseidon2 is BN254-only
+noir/test_programs/execution_success/bench_2_to_17 [goldilocks]: Poseidon2 is BN254-only
+noir/test_programs/execution_success/no_predicates_numeric_generic_poseidon [goldilocks]: Poseidon2 is BN254-only
+noir/test_programs/execution_success/regression_11659 [goldilocks]: Poseidon2 is BN254-only
+noir/test_programs/execution_success/regression_5615 [goldilocks]: Poseidon2 is BN254-only
+noir/test_programs/execution_success/uhashmap [goldilocks]: Poseidon2 is BN254-only
+noir/test_programs/execution_success/poseidon_bn254_hash_width_3 [goldilocks]: Poseidon library is BN254-only
+noir/test_programs/execution_success/poseidonsponge_x5_254 [goldilocks]: Poseidon library is BN254-only
+noir/test_programs/execution_success/regression_5252 [goldilocks]: Poseidon library is BN254-only
