@@ -823,6 +823,11 @@ impl<F: MavrosField> symbolic_executor::Value<R1CGen<F>> for Value<F> {
             .ok_or_else(|| past_the_end(index, data.len()))
     }
 
+    /// R1CS generation runs on a parameterless entry.
+    fn blob_read(&self, _offset: &Self, _out_type: &Type, _ctx: &mut R1CGen<F>) -> Self {
+        ice!("a blob read reached R1CS generation")
+    }
+
     /// As [`Self::array_get`], for a write.
     fn array_set(
         &self,

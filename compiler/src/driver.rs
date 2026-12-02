@@ -1078,9 +1078,9 @@ impl Driver {
         // [`Self::from_ssa`] states the entry's shape only in its HLSSA.
         if mode == WitnessMode::Ad && self.abi.is_some() {
             assert_eq!(
-                program.entry_blob_field_count,
-                self.entry_blob_field_count(),
-                "ICE: entry blob field count in program header disagrees with the Noir ABI"
+                program.entry_blob_cell_count,
+                self.entry_blob_cells(),
+                "ICE: entry blob cell count in program header disagrees with the Noir ABI"
             );
         }
         self.write_debug_text(
@@ -1136,30 +1136,20 @@ impl Driver {
             )));
         }
         for (param, slot) in abi.parameters.iter().zip(&blob.params) {
-            let elements = crate::abi_helpers::abi_type_elements(&param.typ, self.field());
-            if slot.len != elements {
+            let cells = crate::abi_helpers::abi_type_cells(&param.typ);
+            if slot.len != cells {
                 return Err(Error::WitnessManifest(format!(
-                    "parameter `{}` flattens to {elements} elements but the entry point gives \
-                     it {}",
+                    "parameter `{}` flattens to {cells} cells but the entry point gives it {}",
                     param.name, slot.len
                 )));
             }
         }
         let returns = match (blob.return_columns(), abi.return_type.as_ref()) {
-            (Some(len), Some(ret)) => {
-                let elements = crate::abi_helpers::abi_type_elements(&ret.abi_type, self.field());
-                if len != elements {
-                    return Err(Error::WitnessManifest(format!(
-                        "the return flattens to {elements} elements but the entry point gives it \
-                         {len}"
-                    )));
-                }
-                Some(ReturnSlot {
-                    column_start: columns.returns,
-                    len,
-                    visibility: abi_visibility(ret.visibility),
-                })
-            }
+            (Some(len), Some(ret)) => Some(ReturnSlot {
+                column_start: columns.returns,
+                len,
+                visibility: abi_visibility(ret.visibility),
+            }),
             (None, None) => None,
             _ => {
                 return Err(Error::WitnessManifest(
@@ -1171,12 +1161,12 @@ impl Driver {
             parameters: abi
                 .parameters
                 .iter()
-                .zip(&blob.params)
                 .zip(&columns.params)
-                .map(|((param, slot), column_start)| ManifestParam {
+                .enumerate()
+                .map(|(index, (param, column_start))| ManifestParam {
                     name: param.name.clone(),
                     visibility: abi_visibility(param.visibility),
-                    width: slot.len,
+                    columns: blob.param_column_count(index),
                     column_start: *column_start,
                 })
                 .collect(),
@@ -1201,9 +1191,9 @@ impl Driver {
             .map_err(Error::Artifact)
     }
 
-    /// The parameters only; the return is computed, not an input.
-    pub fn entry_blob_field_count(&self) -> usize {
-        crate::abi_helpers::abi_param_elements(self.abi(), self.field())
+    /// The entry blob's `u64` cells: the parameters only, as the return is computed, not an input.
+    pub fn entry_blob_cells(&self) -> usize {
+        crate::abi_helpers::abi_param_cells(self.abi())
     }
 
     /// The field every stage's SSA takes from the initial one.
@@ -1437,29 +1427,30 @@ impl Driver {
             return Ok(());
         };
 
-        // Build parameter info
-        let mut parameters = Vec::new();
-        for param in &abi.parameters {
-            let element_count = crate::abi_helpers::abi_type_elements(&param.typ, self.field());
-            parameters.push(serde_json::json!({
-                "name": param.name,
-                "elementCount": element_count
-            }));
-        }
+        let manifest = self.witness_manifest(r1cs)?;
+        let parameters: Vec<_> = abi
+            .parameters
+            .iter()
+            .zip(&manifest.parameters)
+            .map(|(abi_param, param)| {
+                serde_json::json!({
+                    "name": param.name,
+                    "blobCells": crate::abi_helpers::abi_type_cells(&abi_param.typ),
+                    "columns": param.columns,
+                })
+            })
+            .collect();
+        let return_columns = manifest.returns.map_or(0, |ret| ret.len);
 
-        let return_element_count = abi.return_type.as_ref().map_or(0, |ret| {
-            crate::abi_helpers::abi_type_elements(&ret.abi_type, self.field())
-        });
-
-        let manifest = serde_json::to_value(self.witness_manifest(r1cs)?).unwrap();
+        let manifest = serde_json::to_value(manifest).unwrap();
         let metadata = serde_json::json!({
             "field": mavros_artifacts::field_tag(F::ID),
             "witnessCount": r1cs.witness_layout.size(),
             "constraintCount": r1cs.constraints.len(),
             "parameters": parameters,
             "hasReturn": abi.return_type.is_some(),
-            "returnElementCount": return_element_count,
-            "entryBlobFieldCount": self.entry_blob_field_count(),
+            "returnColumns": return_columns,
+            "entryBlobCells": self.entry_blob_cells(),
             "witnessManifest": manifest
         });
 
@@ -1507,11 +1498,11 @@ mod tests {
     use noirc_abi::{AbiType, Sign};
 
     use super::{Diagnostic, Error, FieldConfig, SourceLocation};
-    use crate::compiler::{passes::prepare_entry_point::PrepareEntryPoint, ssa::hlssa::Type};
+    use crate::compiler::ssa::hlssa::Type;
 
     /// ABI and HLSSA flattening must agree on the VM entry blob's width, on every field.
     #[test]
-    fn abi_and_hlssa_field_counts_agree() {
+    fn abi_and_hlssa_blob_cells_agree() {
         let u16 = AbiType::Integer {
             sign: Sign::Unsigned,
             width: 16,
@@ -1572,9 +1563,9 @@ mod tests {
         for field in [FieldConfig::bn254(), FieldConfig::goldilocks()] {
             for (abi, hlssa) in &cases {
                 assert_eq!(
-                    crate::abi_helpers::abi_type_elements(abi, field),
-                    PrepareEntryPoint::flattened_field_count(hlssa, field),
-                    "flattening mismatch for ABI type {abi:?} vs HLSSA type {hlssa:?} on {field:?}",
+                    crate::abi_helpers::abi_type_cells(abi),
+                    hlssa.blob_cells(field),
+                    "blob cell mismatch for ABI type {abi:?} vs HLSSA type {hlssa:?} on {field:?}",
                 );
             }
         }

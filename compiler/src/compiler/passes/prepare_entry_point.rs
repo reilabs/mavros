@@ -1,10 +1,9 @@
-//! Wraps `main` with a single `Blob<Field; N>` input to keep its parameter count independent of
-//! input size. The wrapper writes parameters to the witness, reconstructs their typed values
-//! (range-checking integers), initializes globals, calls `main`, binds its return, then deinitializes
-//! globals. This pass also prepares unconstrained call arguments and witnesses their results.
+//! Wraps `main` with a single `Blob<Int(64); N>` input of `u64` cells to keep its parameter count
+//! independent of input size. The wrapper reads each parameter's leaves, writes them to the
+//! witness, reconstructs their typed values (range-checking integers), initializes globals, calls
+//! `main`, binds its return, then deinitializes globals. This pass also prepares unconstrained call
+//! arguments and witnesses their results.
 //!
-//! An integer too wide for one element crosses, and is returned, as its `WideWitnessInts` limbs;
-//! see [`PrepareEntryPoint::flattened_field_count`].
 //!
 //! # Reference Arguments
 //!
@@ -74,7 +73,7 @@ pub const ENTRY_RETURN_ORIGIN: &str = "entry point: return";
 pub struct BlobSlot {
     pub typ: Type,
     pub offset: usize,
-    /// The number of blob elements the BlobSlot occupies.
+    /// The number of blob cells the BlobSlot occupies.
     pub len: usize,
     /// The ABI's `pub`, or every parameter of a hand-built SSA.
     pub public: bool,
@@ -268,7 +267,7 @@ impl PrepareEntryPoint {
             &param_is_public,
             field,
         );
-        let total_fields = layout.total;
+        let total_cells = layout.total;
 
         let wrapper_id = ssa.add_function("wrapper_main".to_string());
         let mut sb = HLSSABuilder::new(ssa);
@@ -278,7 +277,7 @@ impl PrepareEntryPoint {
                 .block(entry_block)
                 .with_source_location(SourceLocation::synthetic("wrapper_main"));
 
-            let blob_param = e.add_parameter(Type::blob(Type::field(), total_fields));
+            let blob_param = e.add_parameter(Type::blob(Type::int(64), total_cells));
 
             // witness[0] must be constant one, emitted by the program.
             let one = e.field_const(e.field().constant(1u64));
@@ -286,11 +285,13 @@ impl PrepareEntryPoint {
 
             // The per-parameter array keeps private writes live or dead together under DCE.
             let emit_param_writes = |e: &mut HLBlockEmitter<'_>, slot: &BlobSlot, pinned: bool| {
-                let (offset, width) = (slot.offset, slot.len);
+                let width = Self::flattened_field_count(&slot.typ, e.field());
                 let initial_array = Self::emit_default_witness_array(e, &Type::field(), width);
                 if width == 0 {
                     return initial_array;
                 }
+                let flattened_param =
+                    Self::emit_flatten_from_blob(e, blob_param, &slot.typ, slot.offset, width);
                 let write = |e: &mut HLBlockEmitter<'_>, elem: ValueId| {
                     if pinned {
                         e.pinned_write_witness(elem)
@@ -300,23 +301,16 @@ impl PrepareEntryPoint {
                 };
                 if width == 1 {
                     // A one-element array cannot be split, so no loop is needed to keep it whole.
-                    let index = e.int_const(IntBits::from_u128(32, offset as u128));
-                    let elem = e.array_get(blob_param, index);
-                    let witness = write(e, elem);
                     let zero = e.int_const(IntBits::zero(32));
+                    let elem = e.array_get(flattened_param, zero);
+                    let witness = write(e, elem);
                     return e.array_set(initial_array, zero, witness);
                 }
                 let copied = e.build_counted_loop(
                     width,
                     vec![(initial_array, Type::field().array_of(width))],
                     |e, i, accumulators| {
-                        let source = if offset == 0 {
-                            i
-                        } else {
-                            let base = e.int_const(IntBits::from_u128(32, offset as u128));
-                            e.uadd(base, i)
-                        };
-                        let elem = e.array_get(blob_param, source);
+                        let elem = e.array_get(flattened_param, i);
                         let witness = write(e, elem);
                         let updated = e.array_set(accumulators[0], i, witness);
                         vec![updated]
@@ -615,7 +609,7 @@ impl PrepareEntryPoint {
             .iter()
             .zip(param_is_public)
             .map(|(typ, public)| {
-                let len = Self::flattened_field_count(typ, field);
+                let len = typ.blob_cells(field);
                 let slot = BlobSlot {
                     typ: typ.clone(),
                     offset,
@@ -639,8 +633,130 @@ impl PrepareEntryPoint {
         Self::flattened_field_count(typ, field)
     }
 
-    /// How many elements of the entry point's input blob, or columns of its return, a value of
-    /// `typ` occupies on `field`.
+    /// Flattens the `width` field columns of a `typ` value stored in `blob` from cell `offset`.
+    fn emit_flatten_from_blob(
+        e: &mut HLBlockEmitter<'_>,
+        blob: ValueId,
+        typ: &Type,
+        offset: usize,
+        width: usize,
+    ) -> ValueId {
+        let zero = e.field_const(e.field().constant(0));
+        let empty = e.mk_repeated(zero, SequenceTargetType::Array(width), width, Type::field());
+        let cell = e.int_const(IntBits::from_u128(32, offset as u128));
+        let column = e.int_const(IntBits::zero(32));
+        Self::emit_flatten_from_blob_at(e, blob, typ, cell, column, empty, width)
+    }
+
+    fn emit_flatten_from_blob_at(
+        e: &mut HLBlockEmitter<'_>,
+        blob: ValueId,
+        typ: &Type,
+        cell: ValueId,
+        column: ValueId,
+        columns: ValueId,
+        width: usize,
+    ) -> ValueId {
+        let field = e.field();
+        match &typ.expr {
+            TypeExpr::Field => {
+                let element = e.blob_read(blob, cell, Type::field());
+                e.array_set(columns, column, element)
+            }
+            TypeExpr::Int(bits) if *bits > multi_cell_int_bits(field) => {
+                let value = e.blob_read(blob, cell, Type::int(*bits));
+                let mut columns = columns;
+                let mut low = 0;
+                for (index, limb_width) in int_limb_widths(*bits, field).into_iter().enumerate() {
+                    let shifted = if low == 0 {
+                        value
+                    } else {
+                        let amount = e.int_const(IntBits::from_u128(*bits, low as u128));
+                        e.ushr(value, amount)
+                    };
+                    let limb = e.cast_to(CastTarget::Int(limb_width), shifted);
+                    let limb = e.cast_to_field(limb);
+                    let at = Self::emit_offset_index(e, column, index);
+                    columns = e.array_set(columns, at, limb);
+                    low += limb_width;
+                }
+                columns
+            }
+            TypeExpr::Int(bits) => {
+                let value = e.blob_read(blob, cell, Type::int(*bits));
+                let element = e.cast_to_field(value);
+                e.array_set(columns, column, element)
+            }
+            TypeExpr::Array(inner, size) => {
+                let inner_cells = inner.blob_cells(field);
+                let inner_columns = Self::flattened_field_count(inner, field);
+                let gather_at = |e: &mut HLBlockEmitter<'_>, index: ValueId, columns| {
+                    let cell = Self::emit_strided_index(e, cell, index, inner_cells);
+                    let column = Self::emit_strided_index(e, column, index, inner_columns);
+                    Self::emit_flatten_from_blob_at(e, blob, inner, cell, column, columns, width)
+                };
+                if *size >= MIN_LOOPED_RUN {
+                    e.build_counted_loop(
+                        *size,
+                        vec![(columns, Type::field().array_of(width))],
+                        |e, index, accumulators| vec![gather_at(e, index, accumulators[0])],
+                    )[0]
+                } else {
+                    (0..*size).fold(columns, |columns, index| {
+                        let index = e.int_const(IntBits::from_u128(32, index as u128));
+                        gather_at(e, index, columns)
+                    })
+                }
+            }
+            TypeExpr::Tuple(element_types) => {
+                let (mut cells, mut fields, mut columns) = (0, 0, columns);
+                for element_type in element_types {
+                    let element_cell = Self::emit_offset_index(e, cell, cells);
+                    let element_column = Self::emit_offset_index(e, column, fields);
+                    columns = Self::emit_flatten_from_blob_at(
+                        e,
+                        blob,
+                        element_type,
+                        element_cell,
+                        element_column,
+                        columns,
+                        width,
+                    );
+                    cells += element_type.blob_cells(field);
+                    fields += Self::flattened_field_count(element_type, field);
+                }
+                columns
+            }
+            TypeExpr::WitnessOf(inner) => {
+                Self::emit_flatten_from_blob_at(e, blob, inner, cell, column, columns, width)
+            }
+            _ => todo!("Not implemented yet"),
+        }
+    }
+
+    /// `base + offset`.
+    fn emit_offset_index(e: &mut HLBlockEmitter<'_>, base: ValueId, offset: usize) -> ValueId {
+        if offset == 0 {
+            return base;
+        }
+        let offset = e.int_const(IntBits::from_u128(32, offset as u128));
+        e.uadd(base, offset)
+    }
+
+    /// `base + index * stride`.
+    fn emit_strided_index(
+        e: &mut HLBlockEmitter<'_>,
+        base: ValueId,
+        index: ValueId,
+        stride: usize,
+    ) -> ValueId {
+        let stride = e.int_const(IntBits::from_u128(32, stride as u128));
+        let scaled = e.umul(index, stride);
+        e.uadd(base, scaled)
+    }
+
+    /// How many columns of its return, or of the field array its parameter is gathered into, a
+    /// value of `typ` occupies on `field`.
     ///
     /// An integer up to [`multi_cell_int_bits`] takes one: a parameter is written to a single
     /// witness column and bounded to its width there. A wider one takes one per `WideWitnessInts`
@@ -1022,7 +1138,14 @@ impl PrepareEntryPoint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compiler::ssa::{DefaultSSAAnnotator, Terminator};
+    use crate::{
+        compiler::{
+            Field,
+            ssa::{DefaultSSAAnnotator, Terminator, hlssa::Constant},
+        },
+        forgery,
+    };
+    use mavros_artifacts::{Bn254, InputValueOrdered};
 
     fn add_sink(ssa: &mut HLSSA, params: &[Type]) -> FunctionId {
         HLSSABuilder::new(ssa)
@@ -1371,7 +1494,7 @@ mod tests {
         PrepareEntryPoint::wrap_main(&mut ssa, false, Some(false), None);
         assert_eq!(
             ssa.get_unique_entrypoint().get_param_types(),
-            vec![Type::blob(Type::field(), 0)]
+            vec![Type::blob(Type::int(64), 0)]
         );
         assert_eq!(
             ssa.iter_functions().count(),
@@ -1475,6 +1598,59 @@ mod tests {
                 .or_else(|| failure.downcast_ref::<&str>().copied())
                 .unwrap();
             assert!(message.contains("ABI without a return cannot discard nonempty SSA results"));
+        }
+    }
+
+    #[test]
+    fn a_parameter_column_above_its_width_is_refused() {
+        let field = FieldConfig::bn254();
+        for width in [129usize, 200] {
+            let mut ssa = HLSSA::with_main(field, "main".to_string());
+            let main = ssa.get_unique_entrypoint_id();
+            HLSSABuilder::new(&mut ssa).modify_function(main, |b| {
+                b.function.add_return_type(Type::field());
+                let entry = b.function.get_entry_id();
+                let mut e = b.test_block(entry);
+                let x = e.add_parameter(Type::int(width));
+                let x = e.cast_to_field(x);
+                e.terminate_return(vec![x]);
+            });
+
+            let accepts = |column: Field| {
+                let input = InputValueOrdered::Int(IntBits::zero(width));
+                forgery::accepts_the_forgery::<Bn254>(ssa.clone(), &[input], |ssa| {
+                    let column = ssa.add_const(Constant::Field(column));
+                    let value_from_blob = forgery::all_ops(ssa)
+                        .find_map(|op| match op {
+                            OpCode::BlobRead { result, .. } => Some(result),
+                            _ => None,
+                        })
+                        .unwrap();
+                    let num_forged_ops = forgery::replace_hints(ssa, |op| match *op {
+                        OpCode::Cast {
+                            result,
+                            value,
+                            target: CastTarget::Field,
+                        } if value == value_from_blob => Some(OpCode::Cast {
+                            result,
+                            value: column,
+                            target: CastTarget::Nop,
+                        }),
+                        _ => None,
+                    });
+                    assert_eq!(num_forged_ops, 1, "int{width}: the read is cast only once");
+                })
+            };
+            let smallest_rejected_value = field.two_pow(width);
+            let largest_accepted_value = smallest_rejected_value - field.constant(1u64);
+            assert!(
+                accepts(largest_accepted_value),
+                "int{width}: its largest value is refused"
+            );
+            assert!(
+                !accepts(smallest_rejected_value),
+                "int{width}: 2^{width} is accepted"
+            );
         }
     }
 }

@@ -316,12 +316,17 @@ impl Type {
         }
     }
 
-    /// Rhe number of cells in the blob a Type occupies.
+    /// How many blob cells a value of this type occupies in `field`.
     pub fn blob_cells(&self, field: FieldConfig) -> usize {
         match &self.expr {
             TypeExpr::Field => field.storage_cells(),
             TypeExpr::Int(bits) => IntBits::limbs_for_bits(*bits),
-            _ => ice!("a blob holds field and integer leaves only, not {}", self),
+            TypeExpr::Array(inner, size) => inner.blob_cells(field) * size,
+            TypeExpr::Tuple(element_types) => {
+                element_types.iter().map(|typ| typ.blob_cells(field)).sum()
+            }
+            TypeExpr::WitnessOf(inner) => inner.blob_cells(field),
+            _ => ice!("a blob holds no {}", self),
         }
     }
 

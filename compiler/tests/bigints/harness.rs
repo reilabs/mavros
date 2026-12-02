@@ -43,17 +43,23 @@ use mavros_compiler::{
             hlssa_to_r1cs::{R1CS, SealedR1CS},
             llssa_to_llvm::WasmCompileOpts,
         },
-        passes::prepare_entry_point::PrepareEntryPoint,
+        passes::{
+            prepare_entry_point::PrepareEntryPoint,
+            wide_witness_ints::{int_limb_widths, multi_cell_int_bits},
+        },
         ssa::{
             SourceLocation, ValueId,
             hlssa::{
-                BinaryArithOpKind, HLSSA, Type,
+                BinaryArithOpKind, HLSSA, Type, TypeExpr,
                 builder::{HLBlockEmitter, HLEmitter as _, HLSSABuilder},
             },
         },
     },
     driver::{Driver, EntryColumns, Error as DriverError},
-    vm::bytecode::{DebugInfo, parse_program_header},
+    vm::{
+        bytecode::{DebugInfo, parse_program_header},
+        interpreter,
+    },
     wasm_host::{self, LoadedModule},
     wasm_runtime,
 };
@@ -248,10 +254,13 @@ pub struct Compiled<F: HarnessField> {
     /// [`None`] when they were directed at a caller-named directory instead.
     scratch: Option<TempDir>,
 
+    /// Each parameter's type, in signature order.
+    param_types: Vec<Type>,
+
     /// Flattened width of each parameter, in signature order.
     param_widths: Vec<usize>,
 
-    /// Flattened width of the parameters: the entry blob, and the prefix of a test's input block.
+    /// Flattened width of the parameters: the prefix of a test's input block.
     param_width: usize,
 
     /// Flattened width of the return, which follows the parameters in a test's input block.
@@ -319,13 +328,28 @@ impl<F: HarnessField> Compiled<F> {
     /// If the module was built but no engine will load it, or the host refuses it as over another
     /// field: a broken lane, which scored as a trap would pass a test that expects a rejection.
     pub fn run_wasm(&self, inputs: &[InputValueOrdered<F>]) -> Option<Verdict<F>> {
-        let wasm = self.wasm.as_ref()?;
         let (params, declared) = self.split_inputs(inputs);
+        self.run_wasm_cells(&InputValueOrdered::as_cells(&params), declared)
+    }
+
+    /// Generates a witness by running the compiled WASM, and judges it as [`Self::run_cells`] does,
+    /// against the same R1CS. Returns [`None`] when the module could not be built.
+    ///
+    /// # Panics
+    ///
+    /// If the module was built but no engine will load it, or the host refuses it as over another
+    /// field: a broken lane, which scored as a trap would pass a test that expects a rejection.
+    pub fn run_wasm_cells(
+        &self,
+        cells: &[u64],
+        declared: &[InputValueOrdered<F>],
+    ) -> Option<Verdict<F>> {
+        let wasm = self.wasm.as_ref()?;
         let loaded = wasm
             .loaded()
             .unwrap_or_else(|error| panic!("the WASM module did not load: {error}"));
-        let entry_blob_field_count = parse_program_header(&self.binary).entry_blob_field_count;
-        let run = wasm_host::run_witgen_loaded(loaded, &self.r1cs, params, entry_blob_field_count);
+        let entry_blob_cells = parse_program_header(&self.binary).entry_blob_cell_count;
+        let run = wasm_host::run_witgen_loaded_cells(loaded, &self.r1cs, cells, entry_blob_cells);
         let result = match run {
             Ok(result) => result,
             Err(error) if error.is::<wasm_host::ModuleFieldMismatch>() => {
@@ -390,8 +414,8 @@ impl<F: HarnessField> Compiled<F> {
         // The entry blob is the parameters; the return is computed and written after them. A
         // test's input block states both, so it is split at the parameter width.
         let entry = ssa.get_unique_entrypoint();
-        let param_widths: Vec<usize> = entry
-            .get_param_types()
+        let param_types = entry.get_param_types();
+        let param_widths: Vec<usize> = param_types
             .iter()
             .map(|typ| PrepareEntryPoint::flattened_field_count(typ, ssa.field()))
             .collect();
@@ -430,6 +454,7 @@ impl<F: HarnessField> Compiled<F> {
             debug_output_dir,
             scratch,
             wasm,
+            param_types,
             param_widths,
             param_width,
             return_width,
@@ -545,17 +570,79 @@ impl<F: HarnessField> Compiled<F> {
             .collect()
     }
 
-    /// A test's input block split into the entry blob and the declared return.
+    /// A test's input block split into the entry blob's leaves and the declared return.
     fn split_inputs<'a>(
         &self,
         inputs: &'a [InputValueOrdered<F>],
-    ) -> (&'a [InputValueOrdered<F>], &'a [InputValueOrdered<F>]) {
+    ) -> (Vec<InputValueOrdered<F>>, &'a [InputValueOrdered<F>]) {
         assert_eq!(
             inputs.len(),
             self.param_width + self.return_width,
             "an input block states every parameter and every declared return field"
         );
-        inputs.split_at(self.param_width)
+        let (params, declared) = inputs.split_at(self.param_width);
+        (self.blob_params(params), declared)
+    }
+
+    /// The parameters' blob leaves from a test's per-column values: a field element as itself, an
+    /// integer as its pattern, and a wide integer recombined from its limbs' columns.
+    ///
+    /// # Panics
+    ///
+    /// If an integer's value does not fit its width: the blob holds every integer whole, at its
+    /// width, so an out-of-range input has no encoding.
+    fn blob_params(&self, columns: &[InputValueOrdered<F>]) -> Vec<InputValueOrdered<F>> {
+        let mut columns = columns.iter().map(|value| match value {
+            InputValueOrdered::Field(element) => IntBits::from_field_limbs(
+                element.to_canonical_limbs().as_ref(),
+                F::CONFIG.field_bit_size() as usize,
+            )
+            .into(),
+            other => panic!("a test's input block states field elements: {other:?}"),
+        });
+        self.param_types
+            .iter()
+            .map(|typ| Self::blob_leaf(typ, &mut columns))
+            .collect()
+    }
+
+    fn blob_leaf(typ: &Type, columns: &mut impl Iterator<Item = BigUint>) -> InputValueOrdered<F> {
+        let mut next = || columns.next().expect("the input block states every column");
+        match &typ.expr {
+            TypeExpr::Field => InputValueOrdered::Field(F::of_biguint(&next())),
+            TypeExpr::Int(bits) => {
+                let widths = if *bits > multi_cell_int_bits(F::CONFIG) {
+                    int_limb_widths(*bits, F::CONFIG)
+                } else {
+                    vec![*bits]
+                };
+                let (mut pattern, mut low) = (BigUint::ZERO, 0);
+                for width in widths {
+                    let limb = next();
+                    assert!(
+                        limb.bits() <= width as u64,
+                        "the input {limb} does not fit its {width}-bit column of an int{bits}"
+                    );
+                    pattern |= limb << low;
+                    low += width;
+                }
+                InputValueOrdered::Int(IntBits::from_biguint(*bits, &pattern))
+            }
+            TypeExpr::Array(inner, size) => InputValueOrdered::Vec(
+                (0..*size)
+                    .map(|_| Self::blob_leaf(inner, columns))
+                    .collect(),
+            ),
+            TypeExpr::Tuple(elements) => InputValueOrdered::Struct(
+                elements
+                    .iter()
+                    .enumerate()
+                    .map(|(index, element)| (index.to_string(), Self::blob_leaf(element, columns)))
+                    .collect(),
+            ),
+            TypeExpr::WitnessOf(inner) => Self::blob_leaf(inner, columns),
+            _ => panic!("no entry parameter is a {typ}"),
+        }
     }
 
     /// Accepts `witness` unless the return columns disagree with `declared`.
@@ -583,11 +670,24 @@ impl<F: HarnessField> Compiled<F> {
     /// The counterpart of [`Self::run_wasm`], against the same R1CS.
     pub fn run(&self, inputs: &[InputValueOrdered<F>]) -> Verdict<F> {
         let (params, declared) = self.split_inputs(inputs);
+        self.run_cells(&InputValueOrdered::as_cells(&params), declared)
+    }
+
+    // Generates a witness for `inputs` by running the VM on the blob's raw cells, and judges it.
+    ///
+    /// The counterpart of [`Self::run_wasm_cells`], against the same R1CS.
+    pub fn run_cells(&self, cells: &[u64], declared: &[InputValueOrdered<F>]) -> Verdict<F> {
+        assert_eq!(
+            declared.len(),
+            self.return_width,
+            "a declared return states every return field"
+        );
         let mut binary = self.binary.clone();
-        let result = match api::run_witgen_from_binary(
+        let result = match interpreter::run::<F>(
             &mut binary,
-            &self.r1cs,
-            params,
+            self.r1cs.witness_layout,
+            self.r1cs.constraints_layout,
+            cells,
             self.debug_info.clone(),
         ) {
             Ok(result) => result,

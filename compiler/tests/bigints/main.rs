@@ -6455,13 +6455,10 @@ fn check_a_wide_main_parameter<F: HarnessField>() {
     }
 }
 
-/// The entry point's range check bites: a value above the declared width is refused when proving.
-///
-/// An honest witness satisfies a decomposition that drops its top chunks as well as one that does
-/// not, so only a **dishonest** input shows the chunks are all there, which
-/// `the_widest_injective_width_is_an_entry_point_parameter` cannot.
+/// Check that entry blob holding a wide integer's words with a bit set above its width is refused,
+/// by both the VM and WASM refuse it as they read it the blob.
 #[test]
-fn a_wide_entry_point_parameter_is_held_to_its_width() {
+fn a_wide_integer_with_bits_above_its_width_is_refused_at_the_blob() {
     for width in [129usize, 200] {
         let ssa = main_program(
             FieldConfig::bn254(),
@@ -6470,18 +6467,25 @@ fn a_wide_entry_point_parameter_is_held_to_its_width() {
             |e, params| vec![e.cast_to_field(params[0])],
         );
         let compiled = Compiled::<Bn254>::compile(ssa).expect("a wide parameter compiles");
+        let mut cells = vec![0u64; IntBits::limbs_for_bits(width)];
+        cells[width / 64] |= 1 << (width % 64);
+        let declared = [InputValueOrdered::Field(Bn254::from(
+            BigUint::from(1u8) << width,
+        ))];
 
-        // One bit above the declared width: only the entry point's range check stands between it
-        // and the rest of the program.
-        let past = Bn254::from(BigUint::from(1u8) << width);
-        let verdict = compiled.run(&[
-            InputValueOrdered::Field(past),
-            InputValueOrdered::Field(past),
-        ]);
-        assert!(
-            verdict.is_refusal(),
-            "int{width} accepted a value above its width: {verdict:?}"
-        );
+        match compiled.run_cells(&cells, &declared) {
+            Verdict::Trapped { message } => assert!(
+                message.contains(&format!("hold no int{width}")),
+                "int{width} in the VM trapped elsewhere: {message}"
+            ),
+            other => panic!("int{width} in the VM read cells holding no integer: {other:?}"),
+        }
+        if let Some(verdict) = compiled.run_wasm_cells(&cells, &declared) {
+            assert!(
+                matches!(verdict, Verdict::Trapped { .. }),
+                "int{width} in WASM read cells holding no integer: {verdict:?}"
+            );
+        }
     }
 }
 

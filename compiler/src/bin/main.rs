@@ -596,8 +596,7 @@ fn run_package_over<F: MavrosField>(
             checks_passed = false;
         }
         Ok(manifest) => {
-            if let Err(reason) = mavros_compiler::abi_helpers::check_witness_manifest(
-                &manifest,
+            if let Err(reason) = manifest.check_witness(
                 &params,
                 declared_return.as_ref(),
                 &witgen_result.out_wit_pre_comm,
@@ -1163,8 +1162,8 @@ mod tests {
         let bytes = fs::read(&output).unwrap();
         let artifact: Artifact<Bn254> = Artifact::from_bytes(&bytes).unwrap();
         let manifest = artifact.manifest();
-        assert_eq!(manifest.entry_blob_field_count(), 7);
         let abi: noirc_abi::Abi = serde_json::from_slice(artifact.abi()).unwrap();
+        assert_eq!(mavros_compiler::abi_helpers::abi_param_cells(&abi), 7);
         let names: Vec<_> = abi.parameters.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["unused_u8", "x", "y"]);
         assert_eq!(
@@ -1178,7 +1177,7 @@ mod tests {
         let columns: Vec<_> = manifest
             .parameters
             .iter()
-            .map(|p| (p.name.as_str(), p.visibility, p.column_start, p.width))
+            .map(|p| (p.name.as_str(), p.visibility, p.column_start, p.columns))
             .collect();
         // The range checks read every parameter, the unused one included, so each keeps columns.
         assert_eq!(
@@ -1222,13 +1221,9 @@ mod tests {
         let mut bytecode = artifact.bytecode().to_vec();
         let witgen = api::run_witgen_from_binary(&mut bytecode, r1cs, &params, None).unwrap();
         assert!(api::check_witgen(r1cs, &witgen));
-        mavros_compiler::abi_helpers::check_witness_manifest(
-            manifest,
-            &params,
-            declared_return.as_ref(),
-            &witgen.out_wit_pre_comm,
-        )
-        .unwrap();
+        manifest
+            .check_witness(&params, declared_return.as_ref(), &witgen.out_wit_pre_comm)
+            .unwrap();
         use ark_ff::UniformRand as _;
         use rand::SeedableRng as _;
         let mut rng = rand::rngs::StdRng::seed_from_u64(42);

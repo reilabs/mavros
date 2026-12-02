@@ -19,8 +19,8 @@ use crate::{
             },
         },
         util::{
-            ice_blob_read_after_wide_witness_ints, ice_int_from_limbs_after_wide_witness_ints,
-            ice_non_elided_tuple, ice_unvalidated_assert_constant,
+            ice_int_from_limbs_after_wide_witness_ints, ice_non_elided_tuple,
+            ice_unvalidated_assert_constant,
         },
     },
 };
@@ -137,6 +137,7 @@ where
         out_type: &Type,
         ctx: &mut Context,
     ) -> Result<Self, AssertionFailure>;
+    fn blob_read(&self, offset: &Self, out_type: &Type, ctx: &mut Context) -> Self;
     fn sext(&self, from: usize, to: usize, out_type: &Type, ctx: &mut Context) -> Self;
     fn bit_range(&self, offset: usize, width: usize, out_type: &Type, ctx: &mut Context) -> Self;
     fn cast(&self, cast_target: &CastTarget, out_type: &Type, ctx: &mut Context) -> Self;
@@ -494,6 +495,15 @@ impl SymbolicExecutor {
                             .map_err(|error| error.at(location))?;
                         scope.insert(*r, element);
                     }
+                    OpCode::BlobRead {
+                        result,
+                        blob,
+                        offset,
+                        result_type,
+                    } => {
+                        let leaf = scope[blob].blob_read(&scope[offset], result_type, ctx);
+                        scope.insert(*result, leaf);
+                    }
                     OpCode::ArraySet {
                         result: r,
                         array: arr,
@@ -701,7 +711,6 @@ impl SymbolicExecutor {
                     | OpCode::TupleRefProj { .. }
                     | OpCode::MkTuple { .. } => ice_non_elided_tuple(),
                     OpCode::IntFromLimbs { .. } => ice_int_from_limbs_after_wide_witness_ints(),
-                    OpCode::BlobRead { .. } => ice_blob_read_after_wide_witness_ints(),
                     OpCode::Todo {
                         payload,
                         results,

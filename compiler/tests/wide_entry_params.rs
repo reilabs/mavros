@@ -69,7 +69,7 @@ fn the_manifest_gives_a_wide_integer_one_column_per_limb() {
         let params = manifest
             .parameters
             .iter()
-            .map(|param| param.width)
+            .map(|param| param.columns)
             .collect();
         (params, manifest.returns.unwrap().len)
     }

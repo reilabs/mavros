@@ -185,6 +185,12 @@ pub unsafe trait MavrosField:
     /// [`MavrosField::to_frame_cells`] did not write need not denote an element.
     fn from_frame_cells(cells: &[u64]) -> Self;
 
+    /// Reconstructs an element from untrusted storage cells,
+    /// returns `None` if they don't denote an element.
+    ///
+    /// `cells` must hold at least [`MavrosField::STORAGE_CELLS`] cells.
+    fn from_frame_cells_checked(cells: &[u64]) -> Option<Self>;
+
     /// Writes an element's [`MavrosField::STORAGE_CELLS`] storage cells to the front of `out`.
     fn to_frame_cells(self, out: &mut [u64]);
 
@@ -285,6 +291,12 @@ unsafe impl MavrosField for ark_bn254::Fr {
         ark_bn254::Fr::new_unchecked(BigInt::new([cells[0], cells[1], cells[2], cells[3]]))
     }
 
+    fn from_frame_cells_checked(cells: &[u64]) -> Option<Self> {
+        let limbs = BigInt::new([cells[0], cells[1], cells[2], cells[3]]);
+        (limbs < <ark_bn254::Fr as PrimeField>::MODULUS)
+            .then(|| ark_bn254::Fr::new_unchecked(limbs))
+    }
+
     fn to_frame_cells(self, out: &mut [u64]) {
         out[..Self::STORAGE_CELLS].copy_from_slice(&self.0.0);
     }
@@ -374,6 +386,26 @@ mod tests {
                 <Fr as MavrosField>::from_frame_cells(&cells).storage_cell0(),
                 cells[0]
             );
+        }
+    }
+
+    /// Every element's cells decode back to it; cells at or past the modulus decode to none.
+    #[test]
+    fn bn254_checked_storage_cells_are_below_the_modulus() {
+        for value in samples() {
+            let mut cells = [0u64; 4];
+            value.to_frame_cells(&mut cells);
+            assert_eq!(
+                <Fr as MavrosField>::from_frame_cells_checked(&cells),
+                Some(value)
+            );
+        }
+        let modulus = <Fr as PrimeField>::MODULUS.0;
+        let mut below = modulus;
+        below[0] -= 1;
+        assert!(<Fr as MavrosField>::from_frame_cells_checked(&below).is_some());
+        for cells in [modulus, [u64::MAX; 4]] {
+            assert_eq!(<Fr as MavrosField>::from_frame_cells_checked(&cells), None);
         }
     }
 

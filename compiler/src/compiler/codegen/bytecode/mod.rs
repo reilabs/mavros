@@ -279,7 +279,7 @@ impl CodeGen {
             cur_fun_off += function.code.len();
         }
 
-        let entry_blob_field_count = if self.mode == WitnessMode::Verifier {
+        let entry_blob_cell_count = if self.mode == WitnessMode::Verifier {
             0
         } else {
             let witgen_entry = *ssa
@@ -289,9 +289,9 @@ impl CodeGen {
             match ssa.get_function(witgen_entry).get_param_types().as_slice() {
                 [
                     Type {
-                        expr: TypeExpr::Blob(_, len),
+                        expr: TypeExpr::Blob(elem, len),
                     },
-                ] => *len,
+                ] => len * elem.blob_cells(ssa.field()),
                 // A program with no inputs and no declared return gets a zero-length blob.
                 // Since nothing reads it, the blob gets DCE-d away.
                 [] => 0,
@@ -313,7 +313,7 @@ impl CodeGen {
             } else {
                 (0..entry_ids.len()).collect()
             },
-            entry_blob_field_count,
+            entry_blob_cell_count,
             global_frame_size: global_layouter.total_size,
             constant_pool: const_pool.into_pool(),
         }
@@ -1441,6 +1441,35 @@ impl CodeGen {
                                 stride: layouter.type_size(&arr_type.get_array_element()),
                             });
                         }
+                    }
+                }
+                hlssa::OpCode::BlobRead {
+                    result,
+                    blob,
+                    offset,
+                    result_type,
+                } => {
+                    let res = layouter.alloc_value(*result, result_type);
+                    let source = layouter.get_value(*blob);
+                    let offset = layouter.get_value(*offset);
+                    let len = layouter.type_size(&type_info.get_value_type(*blob));
+                    match result_type.expr {
+                        TypeExpr::Int(bits) => emitter.push_op(bytecode::OpCode::BlobReadInt {
+                            res,
+                            source,
+                            offset,
+                            bits,
+                            len,
+                        }),
+                        TypeExpr::Field => {
+                            emitter.push_field_op(bytecode::FieldOpCode::BlobReadField {
+                                res,
+                                source,
+                                offset,
+                                len,
+                            })
+                        }
+                        _ => ice!("a blob holds field and integer leaves, not {result_type}"),
                     }
                 }
                 hlssa::OpCode::TupleProj { .. } | hlssa::OpCode::TupleRefProj { .. } => {

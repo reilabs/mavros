@@ -1715,6 +1715,13 @@ mod def {
         trap(pc, frame, vm)
     }
 
+    /// Returns the first cell of a blob element of `width` at cell `offset`,
+    /// or `None` the element would not fit in `len`.
+    fn check_element_offset(offset: u64, width: usize, len: usize) -> Option<usize> {
+        let offset = usize::try_from(offset).ok()?;
+        (width <= len && offset <= len - width).then_some(offset)
+    }
+
     #[raw_opcode]
     #[field_opcode]
     fn r1c<F: mavros_artifacts::MavrosField>(
@@ -2583,33 +2590,94 @@ mod def {
         (unsafe { pc.offset(6) }, frame)
     }
 
-    /// Read a `width`-cell leaf out of a blob of `len` cells, stored inline in the frame starting
-    /// at `source`, from cell `offset`: a blob whose leaves differ in width.
-    /// Raw so a failed bounds check can halt dispatch before accessing the frame.
+    /// Decode an `int(bits)` out of a blob of `len` cells, stored inline in the frame starting
+    /// at `source`, from  cell `offset`.
+    ///
+    /// Raw so a failed check can halt dispatch before accessing the frame.
     #[raw_opcode]
-    fn blob_read(
+    fn blob_read_int(
         pc: *const u64,
         frame: Frame,
         vm: &mut VM,
         #[out] res: *mut u64,
         source: FramePosition,
         #[frame] offset: u64,
-        width: usize,
+        bits: usize,
         len: usize,
     ) -> (*const u64, Frame) {
-        assert!(width > 0, "blob leaf width must be nonzero");
-        if width > len || offset as usize > len - width {
+        assert!(bits > 0, "a blob integer is at least one bit wide");
+        let num_limbs = bits.div_ceil(64);
+        let integer_start_idx = match check_element_offset(offset, num_limbs, len) {
+            Some(start) => start,
+            None => {
+                return trap_with_message(
+                    pc,
+                    frame,
+                    vm,
+                    format!(
+                        "blob_read: {num_limbs} cells at {offset} out of bounds for blob of {len}"
+                    ),
+                );
+            }
+        };
+        let num_top_limb_bits = bits - 64 * (num_limbs - 1);
+        let top_limb_value =
+            unsafe { *frame.data.add(source.0 + integer_start_idx + num_limbs - 1) };
+        if num_top_limb_bits < 64 && top_limb_value >> num_top_limb_bits != 0 {
             return trap_with_message(
                 pc,
                 frame,
                 vm,
-                format!("blob_read: {width} cells at {offset} out of bounds for blob of {len}"),
+                format!("blob_read: the cells at {offset} hold no int{bits}"),
             );
         }
         unsafe {
-            frame.write_to(res, (source.0 + offset as usize) as isize, width);
+            frame.write_to(res, (source.0 + integer_start_idx) as isize, num_limbs);
         }
         (unsafe { pc.offset(6) }, frame)
+    }
+
+    /// Decode a field element out of a blob of `len` cells, stored inline in the frame starting at
+    /// `source`, from its storage cells at cell `offset`.
+    #[raw_opcode]
+    #[field_opcode]
+    fn blob_read_field<F: mavros_artifacts::MavrosField>(
+        pc: *const u64,
+        frame: Frame,
+        vm: &mut VM,
+        #[out] res: *mut F,
+        source: FramePosition,
+        #[frame] offset: u64,
+        len: usize,
+    ) -> (*const u64, Frame) {
+        let num_cells = F::STORAGE_CELLS;
+        let start_idx = match check_element_offset(offset, num_cells, len) {
+            Some(start) => start,
+            None => {
+                return trap_with_message(
+                    pc,
+                    frame,
+                    vm,
+                    format!(
+                        "blob_read: {num_cells} cells at {offset} out of bounds for blob of {len}"
+                    ),
+                );
+            }
+        };
+        let felt_cells =
+            unsafe { std::slice::from_raw_parts(frame.data.add(source.0 + start_idx), num_cells) };
+        match F::from_frame_cells_checked(felt_cells) {
+            Some(element) => unsafe { *res = element },
+            None => {
+                return trap_with_message(
+                    pc,
+                    frame,
+                    vm,
+                    format!("blob_read: the cells at {offset} hold no field element"),
+                );
+            }
+        }
+        (unsafe { pc.offset(5) }, frame)
     }
 
     /// Raw so an invalid index can halt dispatch before copying or mutating the array.
@@ -3790,8 +3858,8 @@ pub struct Program {
     pub entry_points: Vec<usize>,
     /// The field the program computes over, which every field opcode in it belongs to.
     pub field: FieldId,
-    /// Flattened field count of the witgen entry blob
-    pub entry_blob_field_count: usize,
+    /// Number of cells in the witgen entry blob
+    pub entry_blob_cell_count: usize,
     pub global_frame_size: usize,
     /// Interned constant pool: a flat word buffer holding each distinct multi-cell constant
     /// once. Referenced by `MovConstPool { pool_offset, size }` instead of being re-spilled
@@ -3853,7 +3921,7 @@ impl Program {
         binary.extend_from_slice(&self.constant_pool);
 
         binary.push(self.global_frame_size as u64);
-        binary.push(self.entry_blob_field_count as u64);
+        binary.push(self.entry_blob_cell_count as u64);
 
         // Entry-point table: [num_entries, marker_offset_0, ...]. The offsets are absolute word
         // indices of each entry function's `FUNCTION_MARKER`; they are patched in once function
@@ -3993,7 +4061,7 @@ mod tests {
 
     /// The number of the first Goldilocks copy, `goldilocks_r1c`, which `opcode_numbers_are_pinned`
     /// checks.
-    const FIRST_GOLDILOCKS_OPCODE: usize = 132;
+    const FIRST_GOLDILOCKS_OPCODE: usize = 133;
 
     /// A witgen VM over `F` without tapes.
     fn empty_witgen_vm<F: mavros_artifacts::MavrosField>() -> VM {
@@ -4063,7 +4131,7 @@ mod tests {
                 source_locations: locations,
             }],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };
@@ -4184,7 +4252,7 @@ mod tests {
                 source_locations: locations,
             }],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };
@@ -4274,7 +4342,7 @@ mod tests {
                 source_locations: vec![location("main", 1); 2],
             }],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };
@@ -4320,7 +4388,7 @@ mod tests {
                 code,
             }],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };
@@ -4533,7 +4601,7 @@ mod tests {
                             code,
                         }],
                         entry_points: vec![0],
-                        entry_blob_field_count: 0,
+                        entry_blob_cell_count: 0,
                         global_frame_size: 0,
                         constant_pool: Vec::new(),
                     };
@@ -4618,7 +4686,7 @@ mod tests {
                 source_locations: vec![location("main", 1); 2],
             }],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };
@@ -4682,7 +4750,7 @@ mod tests {
                 source_locations: vec![location("main", 1); 2],
             }],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };
@@ -4777,21 +4845,35 @@ mod tests {
         }
     }
 
+    /// An integer read copies its words, traps past the blob's end, and traps on a top word with a
+    /// bit at or above its width.
     #[test]
-    fn a_blob_read_copies_its_width_or_traps_past_the_end() {
-        for (offset, width, expected) in [
-            (0, 1, Some(&[10][..])),
-            (4, 4, Some(&[14, 15, 16, 17][..])),
-            (5, 3, Some(&[15, 16, 17][..])),
-            (6, 3, None),
-            (1 << 62, 1, None),
-            (0, 9, None),
+    fn a_blob_read_decodes_an_integer_or_traps() {
+        enum Expect {
+            Words(&'static [u64]),
+            PastTheEnd,
+            NoInteger,
+        }
+        // The blob's cells are 10 to 17. Ten is `0b1010`, so it holds an `int4` but no `int3`, and
+        // a top word of sixteen fits five bits but not one.
+        for (offset, bits, expected) in [
+            (0, 64usize, Expect::Words(&[10])),
+            (4, 256, Expect::Words(&[14, 15, 16, 17])),
+            (5, 192, Expect::Words(&[15, 16, 17])),
+            (0, 4, Expect::Words(&[10])),
+            (4, 133, Expect::Words(&[14, 15, 16])),
+            (0, 3, Expect::NoInteger),
+            (4, 129, Expect::NoInteger),
+            (6, 192, Expect::PastTheEnd),
+            (1 << 62, 64, Expect::PastTheEnd),
+            (0, 576, Expect::PastTheEnd),
         ] {
-            let opcode = OpCode::BlobRead {
+            let width = bits.div_ceil(64);
+            let opcode = OpCode::BlobReadInt {
                 res: FramePosition(2),
                 source: FramePosition(16),
                 offset: FramePosition(7),
-                width,
+                bits,
                 len: 8,
             };
             let mut vm = empty_witgen_vm::<Bn254>();
@@ -4808,30 +4890,85 @@ mod tests {
             let mut binary = Vec::new();
             opcode.to_binary(&mut binary, &mut Vec::new());
             let (next_pc, _) = DISPATCH[binary[0] as usize](binary.as_ptr(), frame, &mut vm);
-            let output = unsafe { std::slice::from_raw_parts(frame.data.add(2), width) };
-            match expected {
-                Some(cells) => {
+            let output = unsafe { std::slice::from_raw_parts(frame.data.add(2), width.min(5)) };
+            let message = match expected {
+                Expect::Words(cells) => {
                     assert!(!vm.trapped, "{opcode}");
                     assert_eq!(next_pc, unsafe { binary.as_ptr().add(binary.len()) });
                     assert_eq!(output, cells, "{opcode}");
+                    frame.pop(&mut vm);
+                    continue;
+                }
+                Expect::PastTheEnd => {
+                    format!("blob_read: {width} cells at {offset} out of bounds for blob of 8")
+                }
+                Expect::NoInteger => format!("blob_read: the cells at {offset} hold no int{bits}"),
+            };
+            assert!(vm.trapped, "{opcode}, offset={offset}");
+            assert!(next_pc.is_null());
+            assert_eq!(vm.trap_message.as_deref(), Some(message.as_str()));
+            assert!(output.iter().all(|cell| *cell == 0), "{opcode}");
+            frame.pop(&mut vm);
+        }
+    }
+
+    /// A field read decodes storage cells below the modulus, and traps on any at or past it.
+    #[test]
+    fn a_blob_read_decodes_a_field_element_or_traps() {
+        fn check<F: mavros_artifacts::MavrosField>(
+            pick: fn(FieldOpCode) -> OpCode,
+            cells: &[u64],
+            expected: Option<F>,
+        ) {
+            let opcode = pick(FieldOpCode::BlobReadField {
+                res: FramePosition(2),
+                source: FramePosition(16),
+                offset: FramePosition(7),
+                len: F::STORAGE_CELLS,
+            });
+            let mut vm = empty_witgen_vm::<F>();
+            let frame = Frame::base_frame(24, &mut vm);
+            unsafe {
+                ptr::write_bytes(frame.data, 0, 24);
+                ptr::copy_nonoverlapping(cells.as_ptr(), frame.data.add(16), cells.len());
+            }
+            let mut binary = Vec::new();
+            opcode.to_binary(&mut binary, &mut Vec::new());
+            let (next_pc, _) = DISPATCH[binary[0] as usize](binary.as_ptr(), frame, &mut vm);
+            match expected {
+                Some(element) => {
+                    assert!(!vm.trapped, "{opcode}");
+                    assert_eq!(next_pc, unsafe { binary.as_ptr().add(binary.len()) });
+                    assert_eq!(frame.read_field::<F>(2), element, "{opcode}");
                 }
                 None => {
-                    assert!(vm.trapped, "{opcode}, offset={offset}");
+                    assert!(vm.trapped, "{opcode}");
                     assert!(next_pc.is_null());
                     assert_eq!(
                         vm.trap_message.as_deref(),
-                        Some(
-                            format!(
-                                "blob_read: {width} cells at {offset} out of bounds for blob of 8"
-                            )
-                            .as_str()
-                        )
+                        Some("blob_read: the cells at 0 hold no field element")
                     );
-                    assert!(output.iter().all(|cell| *cell == 0), "{opcode}");
                 }
             }
             frame.pop(&mut vm);
         }
+        fn honest<F: mavros_artifacts::MavrosField>(element: F) -> Vec<u64> {
+            let mut cells = vec![0; F::STORAGE_CELLS];
+            element.to_frame_cells(&mut cells);
+            cells
+        }
+
+        let largest = -<Bn254 as mavros_artifacts::MavrosField>::ONE;
+        check(FieldOpCode::bn254, &honest(largest), Some(largest));
+        let modulus = <Bn254 as ark_ff::PrimeField>::MODULUS.0;
+        check::<Bn254>(FieldOpCode::bn254, &modulus, None);
+        check::<Bn254>(FieldOpCode::bn254, &[u64::MAX; 4], None);
+
+        let largest = -Goldilocks::ONE;
+        check(FieldOpCode::goldilocks, &honest(largest), Some(largest));
+        let modulus = mavros_artifacts::field::goldilocks::MODULUS;
+        check::<Goldilocks>(FieldOpCode::goldilocks, &[modulus], None);
+        check::<Goldilocks>(FieldOpCode::goldilocks, &[u64::MAX], None);
     }
 
     #[test]
@@ -4941,11 +5078,23 @@ mod tests {
                 stride: 4,
                 len: 2,
             },
-            OpCode::BlobRead {
+            OpCode::BlobReadInt {
                 res: P(10),
                 source: P(6),
                 offset: P(2),
-                width: 4,
+                bits: 256,
+                len: 8,
+            },
+            OpCode::Bn254BlobReadField {
+                res: P(10),
+                source: P(6),
+                offset: P(2),
+                len: 8,
+            },
+            OpCode::GoldilocksBlobReadField {
+                res: P(10),
+                source: P(6),
+                offset: P(2),
                 len: 8,
             },
             OpCode::AssertEqInt { a: P(2), b: P(2) },
@@ -5175,98 +5324,100 @@ mod tests {
             (82, "ref_load"),
             (83, "array_get"),
             (84, "blob_get"),
-            (85, "blob_read"),
-            (86, "array_set"),
-            (87, "slice_len"),
-            (88, "slice_push"),
-            (89, "inc_rc"),
-            (90, "dec_rc"),
-            (91, "bn254_bump_da"),
-            (92, "bn254_bump_db"),
-            (93, "bn254_bump_dc"),
-            (94, "bn254_next_d_coeff"),
-            (95, "fresh_witness"),
-            (96, "bn254_pure_to_witness_ref"),
-            (97, "bn254_mul_const"),
-            (98, "bn254_add_boxed"),
-            (99, "assert_eq_int"),
-            (100, "assert_eq_int128"),
-            (101, "assert_eq_intn"),
-            (102, "bn254_assert_eq_field"),
-            (103, "bn254_rangecheck"),
-            (104, "bn254_to_bytes_be"),
-            (105, "bn254_to_bytes_le"),
-            (106, "bn254_to_bits_le"),
-            (107, "bn254_to_bits_be"),
-            (108, "spread_u32_to_u64"),
-            (109, "unspread_u64_to_u32"),
-            (110, "spread_intn"),
-            (111, "unspread_intn"),
-            (112, "bn254_spread_lookup_field"),
-            (113, "bn254_dspread_lookup_field"),
-            (114, "bn254_pow2_lookup_field"),
-            (115, "bn254_dpow2_lookup_field"),
-            (116, "bn254_rngchk_field"),
-            (117, "bn254_array_lookup_field"),
-            (118, "bn254_drngchk_field"),
-            (119, "bn254_darray_lookup_field"),
-            (120, "init_global"),
-            (121, "read_global"),
-            (122, "drop_global"),
-            (123, "mov_const_pool"),
-            (124, "bn254_verifier_read_witness"),
-            (125, "bn254_verifier_constant"),
-            (126, "bn254_verifier_next_coeff"),
-            (127, "bn254_verifier_accumulate"),
-            (128, "bn254_verifier_rngchk_field"),
-            (129, "bn254_verifier_spread_lookup_field"),
-            (130, "bn254_verifier_pow2_lookup_field"),
-            (131, "bn254_verifier_array_lookup_field"),
+            (85, "blob_read_int"),
+            (86, "bn254_blob_read_field"),
+            (87, "array_set"),
+            (88, "slice_len"),
+            (89, "slice_push"),
+            (90, "inc_rc"),
+            (91, "dec_rc"),
+            (92, "bn254_bump_da"),
+            (93, "bn254_bump_db"),
+            (94, "bn254_bump_dc"),
+            (95, "bn254_next_d_coeff"),
+            (96, "fresh_witness"),
+            (97, "bn254_pure_to_witness_ref"),
+            (98, "bn254_mul_const"),
+            (99, "bn254_add_boxed"),
+            (100, "assert_eq_int"),
+            (101, "assert_eq_int128"),
+            (102, "assert_eq_intn"),
+            (103, "bn254_assert_eq_field"),
+            (104, "bn254_rangecheck"),
+            (105, "bn254_to_bytes_be"),
+            (106, "bn254_to_bytes_le"),
+            (107, "bn254_to_bits_le"),
+            (108, "bn254_to_bits_be"),
+            (109, "spread_u32_to_u64"),
+            (110, "unspread_u64_to_u32"),
+            (111, "spread_intn"),
+            (112, "unspread_intn"),
+            (113, "bn254_spread_lookup_field"),
+            (114, "bn254_dspread_lookup_field"),
+            (115, "bn254_pow2_lookup_field"),
+            (116, "bn254_dpow2_lookup_field"),
+            (117, "bn254_rngchk_field"),
+            (118, "bn254_array_lookup_field"),
+            (119, "bn254_drngchk_field"),
+            (120, "bn254_darray_lookup_field"),
+            (121, "init_global"),
+            (122, "read_global"),
+            (123, "drop_global"),
+            (124, "mov_const_pool"),
+            (125, "bn254_verifier_read_witness"),
+            (126, "bn254_verifier_constant"),
+            (127, "bn254_verifier_next_coeff"),
+            (128, "bn254_verifier_accumulate"),
+            (129, "bn254_verifier_rngchk_field"),
+            (130, "bn254_verifier_spread_lookup_field"),
+            (131, "bn254_verifier_pow2_lookup_field"),
+            (132, "bn254_verifier_array_lookup_field"),
             // Goldilocks' copies: appended after every declared opcode, so they move whenever
             // an opcode is declared.
-            (132, "goldilocks_r1c"),
-            (133, "goldilocks_write_witness"),
-            (134, "goldilocks_eq_field"),
-            (135, "goldilocks_lt_field"),
-            (136, "goldilocks_add_field"),
-            (137, "goldilocks_sub_field"),
-            (138, "goldilocks_div_field"),
-            (139, "goldilocks_mul_field"),
-            (140, "goldilocks_cast_field_to_int"),
-            (141, "goldilocks_cast_field_to_int128"),
-            (142, "goldilocks_cast_int_to_field"),
-            (143, "goldilocks_cast_int128_to_field"),
-            (144, "goldilocks_cast_field_to_intn"),
-            (145, "goldilocks_cast_intn_to_field"),
-            (146, "goldilocks_bump_da"),
-            (147, "goldilocks_bump_db"),
-            (148, "goldilocks_bump_dc"),
-            (149, "goldilocks_next_d_coeff"),
-            (150, "goldilocks_pure_to_witness_ref"),
-            (151, "goldilocks_mul_const"),
-            (152, "goldilocks_add_boxed"),
-            (153, "goldilocks_assert_eq_field"),
-            (154, "goldilocks_rangecheck"),
-            (155, "goldilocks_to_bytes_be"),
-            (156, "goldilocks_to_bytes_le"),
-            (157, "goldilocks_to_bits_le"),
-            (158, "goldilocks_to_bits_be"),
-            (159, "goldilocks_spread_lookup_field"),
-            (160, "goldilocks_dspread_lookup_field"),
-            (161, "goldilocks_pow2_lookup_field"),
-            (162, "goldilocks_dpow2_lookup_field"),
-            (163, "goldilocks_rngchk_field"),
-            (164, "goldilocks_array_lookup_field"),
-            (165, "goldilocks_drngchk_field"),
-            (166, "goldilocks_darray_lookup_field"),
-            (167, "goldilocks_verifier_read_witness"),
-            (168, "goldilocks_verifier_constant"),
-            (169, "goldilocks_verifier_next_coeff"),
-            (170, "goldilocks_verifier_accumulate"),
-            (171, "goldilocks_verifier_rngchk_field"),
-            (172, "goldilocks_verifier_spread_lookup_field"),
-            (173, "goldilocks_verifier_pow2_lookup_field"),
-            (174, "goldilocks_verifier_array_lookup_field"),
+            (133, "goldilocks_r1c"),
+            (134, "goldilocks_write_witness"),
+            (135, "goldilocks_eq_field"),
+            (136, "goldilocks_lt_field"),
+            (137, "goldilocks_add_field"),
+            (138, "goldilocks_sub_field"),
+            (139, "goldilocks_div_field"),
+            (140, "goldilocks_mul_field"),
+            (141, "goldilocks_cast_field_to_int"),
+            (142, "goldilocks_cast_field_to_int128"),
+            (143, "goldilocks_cast_int_to_field"),
+            (144, "goldilocks_cast_int128_to_field"),
+            (145, "goldilocks_cast_field_to_intn"),
+            (146, "goldilocks_cast_intn_to_field"),
+            (147, "goldilocks_blob_read_field"),
+            (148, "goldilocks_bump_da"),
+            (149, "goldilocks_bump_db"),
+            (150, "goldilocks_bump_dc"),
+            (151, "goldilocks_next_d_coeff"),
+            (152, "goldilocks_pure_to_witness_ref"),
+            (153, "goldilocks_mul_const"),
+            (154, "goldilocks_add_boxed"),
+            (155, "goldilocks_assert_eq_field"),
+            (156, "goldilocks_rangecheck"),
+            (157, "goldilocks_to_bytes_be"),
+            (158, "goldilocks_to_bytes_le"),
+            (159, "goldilocks_to_bits_le"),
+            (160, "goldilocks_to_bits_be"),
+            (161, "goldilocks_spread_lookup_field"),
+            (162, "goldilocks_dspread_lookup_field"),
+            (163, "goldilocks_pow2_lookup_field"),
+            (164, "goldilocks_dpow2_lookup_field"),
+            (165, "goldilocks_rngchk_field"),
+            (166, "goldilocks_array_lookup_field"),
+            (167, "goldilocks_drngchk_field"),
+            (168, "goldilocks_darray_lookup_field"),
+            (169, "goldilocks_verifier_read_witness"),
+            (170, "goldilocks_verifier_constant"),
+            (171, "goldilocks_verifier_next_coeff"),
+            (172, "goldilocks_verifier_accumulate"),
+            (173, "goldilocks_verifier_rngchk_field"),
+            (174, "goldilocks_verifier_spread_lookup_field"),
+            (175, "goldilocks_verifier_pow2_lookup_field"),
+            (176, "goldilocks_verifier_array_lookup_field"),
         ];
         let actual: Vec<(usize, &str)> = OPCODE_NAMES.iter().copied().enumerate().collect();
         let mismatches: Vec<_> = actual.iter().zip(pinned).filter(|(a, p)| a != p).collect();
@@ -5275,7 +5426,7 @@ mod tests {
             "renumbered opcodes (actual, pinned): {mismatches:?}"
         );
         assert_eq!(actual.len(), pinned.len(), "opcode count changed");
-        assert_eq!(pinned[FIRST_GOLDILOCKS_OPCODE], (132, "goldilocks_r1c"));
+        assert_eq!(pinned[FIRST_GOLDILOCKS_OPCODE], (133, "goldilocks_r1c"));
         assert!(
             !pinned[FIRST_GOLDILOCKS_OPCODE - 1]
                 .1
@@ -6066,7 +6217,7 @@ mod tests {
                 },
             ],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };
@@ -6297,7 +6448,7 @@ mod tests {
                 }],
                 field,
                 entry_points: vec![0],
-                entry_blob_field_count: 0,
+                entry_blob_cell_count: 0,
                 global_frame_size: 0,
                 constant_pool: Vec::new(),
             }
@@ -6323,7 +6474,7 @@ mod tests {
                 source_locations: vec![source_location.clone(), source_location],
             }],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };
@@ -6357,7 +6508,7 @@ mod tests {
                 ],
             }],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };

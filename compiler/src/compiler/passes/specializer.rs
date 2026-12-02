@@ -434,6 +434,15 @@ impl symbolic_executor::Value<SpecializationState<'_>> for Val {
         todo!()
     }
 
+    fn blob_read(&self, offset: &Self, out_type: &Type, ctx: &mut SpecializationState) -> Self {
+        Self(HLEmitter::blob_read(
+            ctx,
+            self.0,
+            offset.0,
+            out_type.clone(),
+        ))
+    }
+
     fn sext(
         &self,
         from: usize,

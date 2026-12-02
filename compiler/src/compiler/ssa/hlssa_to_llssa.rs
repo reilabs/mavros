@@ -4,7 +4,7 @@
 //! MemOp (Bump/Drop) are lowered to explicit memory operations.
 
 use mavros_artifacts::{ConstraintsLayout, FieldConfig, LogupStrides, TableKind, WitnessLayout};
-use mavros_int_semantics::int_bits::FIELD_LIMB_BITS;
+use mavros_int_semantics::{IntBits, int_bits::FIELD_LIMB_BITS};
 use std::{collections::BTreeMap, marker::PhantomData};
 
 use crate::{
@@ -2087,7 +2087,7 @@ fn lower_array_get(
     val_map.insert(result, val);
 }
 
-/// Bounds-check a BlobRead before computing an element pointer and loading it.
+/// Bounds-check a BlobRead, then decode its leaf from `offset` 64-bit cells into the blob.
 fn lower_blob_read(
     e: &mut LLBlockEmitter<'_>,
     val_map: &mut HashMap<ValueId, ValueId>,
@@ -2098,27 +2098,48 @@ fn lower_blob_read(
     result_type: &HLType,
 ) {
     let blob_type = fn_type_info.get_value_type(blob);
-    let cells = match &blob_type.expr {
+    let blob_size = match &blob_type.expr {
         HLTypeExpr::Blob(_, len) => *len,
         _ => ice!(
             "Attempting to lower BlobRead from a non-blob: {}",
             blob_type
         ),
     };
-    let width = result_type.blob_cells(e.field());
-    if width > cells {
-        ice!("a {width}-cell {result_type} read from a {cells}-cell blob");
+    let cells_per_leaf = result_type.blob_cells(e.field());
+    if cells_per_leaf > blob_size {
+        ice!("a {cells_per_leaf}-cell {result_type} read from a {blob_size}-cell blob");
     }
 
     let offset64 = e.zext(val_map[&offset], 64);
-    let starts = e.emit_int_const(64, (cells - width + 1) as u64);
-    let in_bounds = e.int_ult(offset64, starts);
+    let num_starts = e.emit_int_const(64, (blob_size - cells_per_leaf + 1) as u64);
+    let in_bounds = e.int_ult(offset64, num_starts);
     assert(e, in_bounds);
 
     let cell = elem_struct(&HLType::int(64), e.field());
     let data = sequence_data_ptr(e, val_map[&blob], blob_type);
     let leaf_ptr = e.array_elem_ptr(data, cell, offset64);
-    let val = e.ll_load(leaf_ptr, lower_type(result_type, e.field()));
+    let leaf_bits = (64 * cells_per_leaf) as u32;
+    let words = e.ll_load(leaf_ptr, LLType::Int(leaf_bits));
+    let val = match result_type.expr {
+        HLTypeExpr::Int(bits) if bits as u32 == leaf_bits => words,
+        HLTypeExpr::Int(bits) => {
+            let val = e.truncate(words, bits as u32);
+            let back = e.zext(val, leaf_bits);
+            let canonical = e.int_eq(back, words);
+            assert(e, canonical);
+            val
+        }
+        HLTypeExpr::Field => {
+            let modulus = e.emit_constant(LLConstant::Int(IntBits::from_limbs(
+                leaf_bits as usize,
+                &e.field().modulus_limbs(),
+            )));
+            let canonical = e.int_ult(words, modulus);
+            assert(e, canonical);
+            e.ll_load(leaf_ptr, lower_type(result_type, e.field()))
+        }
+        _ => ice!("a blob holds field and integer leaves, not {result_type}"),
+    };
 
     val_map.insert(result, val);
 }
@@ -5327,6 +5348,19 @@ mod tests {
     #[test]
     fn a_blob_read_past_the_end_traps_through_wasm() {
         assert!(run_main_in_wasm(&mixed_blob_reader(6), &mixed_blob_cells()).is_err());
+    }
+
+    /// Cells that don't hold a leaf should trap.
+    #[test]
+    fn a_blob_read_of_cells_holding_no_leaf_traps_through_wasm() {
+        let reader = mixed_blob_reader(5);
+        let mut dirty_byte = mixed_blob_cells();
+        dirty_byte[0] = 0x1ab;
+        assert!(run_main_in_wasm(&reader, &dirty_byte).is_err());
+
+        let mut field_at_modulus = mixed_blob_cells();
+        field_at_modulus[1..5].copy_from_slice(&FieldConfig::bn254().modulus_limbs());
+        assert!(run_main_in_wasm(&reader, &field_at_modulus).is_err());
     }
 
     /// The limit `2^130` is bit 2 of limb 2: `3·2^128` fits in 130 bits and `2^130` does not.

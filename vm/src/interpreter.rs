@@ -387,13 +387,13 @@ fn fix_multiplicities_section<F: mavros_artifacts::MavrosField>(
 /// phase 2.
 ///
 /// `F` is the field whose opcodes the program was compiled to, and `inputs` are the entry blob's
-/// elements in order (for bn254, as [`flatten_param_vec`] flattens them).
+/// cells in the order [`InputValueOrdered::as_cells`] lays them out.
 #[instrument(skip_all, name = "Interpreter::run_phase1")]
 pub fn run_phase1<F: mavros_artifacts::MavrosField>(
     program: &[u64],
     witness_layout: WitnessLayout,
     constraints_layout: ConstraintsLayout,
-    inputs: &[F],
+    inputs: &[u64],
     debug_info: Option<bytecode::DebugInfo>,
 ) -> Result<Phase1Result<F>, TrapError> {
     run_phase1_impl(
@@ -413,7 +413,7 @@ pub fn run_phase1_profiled<F: mavros_artifacts::MavrosField>(
     program: &[u64],
     witness_layout: WitnessLayout,
     constraints_layout: ConstraintsLayout,
-    inputs: &[F],
+    inputs: &[u64],
     debug_info: Option<bytecode::DebugInfo>,
 ) -> Result<(Phase1Result<F>, crate::FlamegraphProfile), TrapError> {
     run_phase1_impl(
@@ -445,7 +445,7 @@ fn run_phase1_impl<F: mavros_artifacts::MavrosField>(
     program: &[u64],
     witness_layout: WitnessLayout,
     constraints_layout: ConstraintsLayout,
-    inputs: &[F],
+    inputs: &[u64],
     debug_info: Option<bytecode::DebugInfo>,
     profile: bool,
 ) -> Result<(Phase1Result<F>, crate::FlamegraphProfile), TrapError> {
@@ -465,13 +465,13 @@ fn run_phase1_impl<F: mavros_artifacts::MavrosField>(
     let mut out_b = vec![F::ZERO; constraints_layout.size()];
     let mut out_c = vec![F::ZERO; constraints_layout.size()];
     let mut out_wit_pre_comm = vec![F::ZERO; witness_layout.pre_commitment_size()];
-    // Main takes its inputs as a single `Blob<Field; N>` parameter, one `F` per element.
+    // Main takes its inputs as a single `Blob<Int(64); N>` parameter of `u64` cells.
     assert_eq!(
         inputs.len(),
-        header.entry_blob_field_count,
-        "{} flattened input fields supplied but the entry has {}",
+        header.entry_blob_cell_count,
+        "{} input cells supplied but the entry's blob has {}",
         inputs.len(),
-        header.entry_blob_field_count,
+        header.entry_blob_cell_count,
     );
     // The program writes its public parameters to the witness tape with pinned WriteWitness
     // instructions, then its private ones unpinned, so an unused private parameter may never
@@ -512,16 +512,15 @@ fn run_phase1_impl<F: mavros_artifacts::MavrosField>(
     let frame_size = program[entry + 1];
     let frame = Frame::base_frame(frame_size, &mut vm);
 
-    // The input blob is stored by value in the frame, starting right after
-    // the two return slots, one element per `F::STORAGE_CELLS` cells, as codegen lays out the
-    // entry's parameter.
+    // The input blob is stored by value in the frame, starting right after the two return slots,
+    // as codegen lays out the entry's parameter.
     assert!(
-        2 + F::STORAGE_CELLS * inputs.len() <= frame_size as usize,
-        "the entry's {frame_size}-cell frame cannot hold {} inputs",
+        2 + inputs.len() <= frame_size as usize,
+        "the entry's {frame_size}-cell frame cannot hold {} input cells",
         inputs.len()
     );
-    for (input_index, el) in inputs.iter().enumerate() {
-        frame.write_field((2 + F::STORAGE_CELLS * input_index) as isize, *el);
+    unsafe {
+        std::ptr::copy_nonoverlapping(inputs.as_ptr(), frame.data.add(2), inputs.len());
     }
 
     let mut program = program.to_vec();
@@ -914,7 +913,7 @@ pub fn run<F: mavros_artifacts::MavrosField>(
     program: &[u64],
     witness_layout: WitnessLayout,
     constraints_layout: ConstraintsLayout,
-    inputs: &[F],
+    inputs: &[u64],
     debug_info: Option<bytecode::DebugInfo>,
 ) -> Result<WitgenResult<F>, TrapError> {
     let phase1 = run_phase1(
@@ -938,7 +937,7 @@ pub fn run_profiled<F: mavros_artifacts::MavrosField>(
     program: &[u64],
     witness_layout: WitnessLayout,
     constraints_layout: ConstraintsLayout,
-    inputs: &[F],
+    inputs: &[u64],
     debug_info: Option<bytecode::DebugInfo>,
 ) -> Result<(WitgenResult<F>, crate::FlamegraphProfile), TrapError> {
     let (phase1, profile) = run_phase1_profiled(
@@ -1229,49 +1228,6 @@ fn run_constraint_program<F: mavros_artifacts::MavrosField>(
     Ok((vm.allocation_instrumenter, instruction_profile))
 }
 
-/// Flatten ordered input values into the entry blob's field sequence.
-pub fn flatten_param_vec<F: Copy>(vec: &[InputValueOrdered<F>]) -> Vec<F> {
-    let mut encoded_value = Vec::new();
-    for elem in vec {
-        encoded_value.extend(flatten_params(elem));
-    }
-    encoded_value
-}
-
-pub fn flattened_param_count<F>(vec: &[InputValueOrdered<F>]) -> usize {
-    vec.iter().map(param_field_count).sum()
-}
-
-fn param_field_count<F>(value: &InputValueOrdered<F>) -> usize {
-    match value {
-        InputValueOrdered::Field(_) => 1,
-        InputValueOrdered::Vec(vec_elements) => vec_elements.iter().map(param_field_count).sum(),
-        InputValueOrdered::Struct(fields) => fields
-            .iter()
-            .map(|(_field_name, field_value)| param_field_count(field_value))
-            .sum(),
-    }
-}
-
-fn flatten_params<F: Copy>(value: &InputValueOrdered<F>) -> Vec<F> {
-    let mut encoded_value = Vec::new();
-    match value {
-        InputValueOrdered::Field(elem) => encoded_value.push(*elem),
-
-        InputValueOrdered::Vec(vec_elements) => {
-            for elem in vec_elements {
-                encoded_value.extend(flatten_params(elem));
-            }
-        }
-        InputValueOrdered::Struct(fields) => {
-            for (_field_name, field_value) in fields {
-                encoded_value.extend(flatten_params(field_value));
-            }
-        }
-    }
-    encoded_value
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1343,7 +1299,7 @@ mod tests {
                     source_locations: vec![],
                 }],
                 entry_points: vec![bytecode::NO_ENTRY_POINT, bytecode::NO_ENTRY_POINT, 0],
-                entry_blob_field_count: 0,
+                entry_blob_cell_count: 0,
                 global_frame_size: 0,
                 constant_pool: vec![],
             }
@@ -1514,7 +1470,7 @@ mod tests {
             constraint_layouts: Some(bytecode::ConstraintLayouts::new(wl, cl)),
             functions: vec![function("main", 36, witgen), function("ad", 8, ad)],
             entry_points: vec![0, 1],
-            entry_blob_field_count: 6,
+            entry_blob_cell_count: 6 * F::STORAGE_CELLS,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         }
@@ -1540,8 +1496,9 @@ mod tests {
     }
 
     /// The blob [`every_table_program`] reads.
-    fn every_table_inputs<F: mavros_artifacts::MavrosField>() -> [F; 6] {
-        [3u64, 5, 1, 2, 30, 0].map(F::from)
+    fn every_table_inputs<F: mavros_artifacts::MavrosField>() -> Vec<u64> {
+        let elements = [3u64, 5, 1, 2, 30, 0].map(|value| InputValueOrdered::Field(F::from(value)));
+        InputValueOrdered::as_cells(&elements)
     }
 
     /// What [`run_every_table_program`] reports, field-independently.
@@ -1568,7 +1525,7 @@ mod tests {
         let binary = every_table_program::<F>(pick, 1);
         let (witness_layout, constraints_layout) = every_table_layouts(1);
         let inputs = every_table_inputs::<F>();
-        let result = run(&binary, witness_layout, constraints_layout, &inputs, None)
+        let result = run::<F>(&binary, witness_layout, constraints_layout, &inputs, None)
             .expect("every flagged lookup is in range");
         for (row, ((a, b), c)) in result
             .out_a
@@ -1657,12 +1614,12 @@ mod tests {
             let single = {
                 let (wl, cl) = every_table_layouts(1);
                 let binary = every_table_program::<F>(pick, 1);
-                run(&binary, wl, cl, &every_table_inputs::<F>(), None).unwrap()
+                run::<F>(&binary, wl, cl, &every_table_inputs::<F>(), None).unwrap()
             };
             for repetitions in [2, 3] {
                 let (wl, cl) = every_table_layouts(repetitions);
                 let binary = every_table_program::<F>(pick, repetitions);
-                let result = run(&binary, wl, cl, &every_table_inputs::<F>(), None)
+                let result = run::<F>(&binary, wl, cl, &every_table_inputs::<F>(), None)
                     .expect("every flagged lookup is in range");
                 for (row, ((a, b), c)) in result
                     .out_a
@@ -1723,7 +1680,7 @@ mod tests {
     fn a_cloned_phase_one_result_completes_on_its_own() {
         let binary = every_table_program::<Bn254>(bytecode::FieldOpCode::bn254, 1);
         let (witness_layout, constraints_layout) = every_table_layouts(1);
-        let phase1 = run_phase1(
+        let phase1 = run_phase1::<Bn254>(
             &binary,
             witness_layout,
             constraints_layout,
@@ -1761,7 +1718,7 @@ mod tests {
         );
     }
 
-    /// A program whose witgen entry has a `frame_size`-cell frame and an `inputs`-element blob, and
+    /// A program whose witgen entry has a `frame_size`-cell frame and an `inputs`-cell blob, and
     /// whose two entries return at once.
     fn empty_program(frame_size: usize, inputs: usize, constraints: usize) -> Vec<u64> {
         use bytecode::{Function, Program};
@@ -1778,7 +1735,7 @@ mod tests {
             constraint_layouts: Some(bytecode::ConstraintLayouts::new(wl, cl)),
             functions: vec![function("main", frame_size), function("ad", 2)],
             entry_points: vec![0, 1],
-            entry_blob_field_count: inputs,
+            entry_blob_cell_count: inputs,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         }
@@ -1805,29 +1762,40 @@ mod tests {
 
     #[test]
     fn an_entry_frame_may_be_exactly_its_inputs() {
-        // Two bn254 inputs fill cells 2 to 9.
+        // Eight input cells fill cells 2 to 9.
         let (witness_layout, constraints_layout) = empty_layouts(0);
-        let inputs = [1u64, 2].map(Bn254::from);
-        let result = run(
-            &empty_program(10, 2, 0),
+        let result = run::<Bn254>(
+            &empty_program(10, 8, 0),
             witness_layout,
             constraints_layout,
-            &inputs,
+            &[1; 8],
             None,
         );
         assert!(result.is_ok());
     }
 
     #[test]
-    #[should_panic(expected = "the entry's 9-cell frame cannot hold 2 inputs")]
+    #[should_panic(expected = "the entry's 9-cell frame cannot hold 8 input cells")]
     fn an_entry_frame_too_small_for_its_inputs_is_refused() {
         let (witness_layout, constraints_layout) = empty_layouts(0);
-        let inputs = [1u64, 2].map(Bn254::from);
-        let _ = run(
-            &empty_program(9, 2, 0),
+        let _ = run::<Bn254>(
+            &empty_program(9, 8, 0),
             witness_layout,
             constraints_layout,
-            &inputs,
+            &[1; 8],
+            None,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "7 input cells supplied but the entry's blob has 8")]
+    fn an_input_short_of_the_entry_blob_is_refused() {
+        let (witness_layout, constraints_layout) = empty_layouts(0);
+        let _ = run::<Bn254>(
+            &empty_program(10, 8, 0),
+            witness_layout,
+            constraints_layout,
+            &[1; 7],
             None,
         );
     }

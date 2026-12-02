@@ -799,6 +799,7 @@ fn extract_low_chunk(
 #[cfg(test)]
 mod tests {
     use mavros_artifacts::{Bn254, Goldilocks, InputValueOrdered, MavrosField};
+    use mavros_int_semantics::IntBits;
 
     use super::*;
     use crate::{
@@ -857,7 +858,7 @@ mod tests {
             let (start, width) = forge_loop_chunks(driver.witness_spilled_ssa_mut(), bits, None);
             let mut inputs = vec![InputValueOrdered::Field(F::from_element(x(start, width)))];
             if guarded {
-                inputs.push(InputValueOrdered::Field(F::ONE));
+                inputs.push(InputValueOrdered::Int(IntBits::one(1)));
             }
             let forged = forged(width);
             accepts_the_forgery::<F>(ssa.clone(), &inputs, |ssa| {

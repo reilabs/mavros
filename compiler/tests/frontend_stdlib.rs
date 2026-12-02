@@ -2,7 +2,7 @@ mod common;
 
 use mavros_artifacts::{Bn254, FieldConfig, FieldId, Goldilocks, MavrosField};
 use mavros_compiler::{
-    Project, abi_helpers, api,
+    Project, api,
     compiler::codegen::CodeGenOptions,
     driver::{Driver, Error},
 };
@@ -94,13 +94,11 @@ fn check_program<F: MavrosField>(source: &str, inputs: &[String], unconstrained:
         let expected = expected.expect("each vector declares its expected digest");
         let result = api::run_witgen_from_binary(&mut binary, &r1cs, &params, None).unwrap();
         assert!(api::check_witgen(&r1cs, &result));
-        abi_helpers::check_witness_manifest(
-            &driver.witness_manifest(&r1cs).unwrap(),
-            &params,
-            Some(&expected),
-            &result.out_wit_pre_comm,
-        )
-        .unwrap();
+        driver
+            .witness_manifest(&r1cs)
+            .unwrap()
+            .check_witness(&params, Some(&expected), &result.out_wit_pre_comm)
+            .unwrap();
     }
 }
 

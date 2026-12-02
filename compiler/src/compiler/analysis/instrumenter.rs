@@ -962,6 +962,19 @@ impl symbolic_executor::Value<CostAnalysis> for SpecSplitValue {
         })
     }
 
+    /// A blob holds the prover's inputs, which no specialization can know.
+    fn blob_read(
+        &self,
+        _offset: &SpecSplitValue,
+        tp: &Type,
+        _instrumenter: &mut CostAnalysis,
+    ) -> SpecSplitValue {
+        SpecSplitValue {
+            unspecialized: Value::unknown_from_type(tp),
+            specialized: Value::unknown_from_type(tp),
+        }
+    }
+
     fn array_set(
         &self,
         i: &SpecSplitValue,

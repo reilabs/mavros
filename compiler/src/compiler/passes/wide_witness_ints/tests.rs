@@ -1114,7 +1114,7 @@ fn check_a_read_takes_only_its_element<F: MavrosField>(field: FieldConfig, bits:
             let low = e.cast_to(CastTarget::Int(32), element);
             e.terminate_return(vec![low]);
         });
-        let input = InputValueOrdered::Field(F::from_element(field.constant(0u128)));
+        let input = InputValueOrdered::Int(IntBits::zero(32));
         forgery::accepts_the_forgery::<F>(ssa, &[input], |ssa| {
             // A constant array is split into one per limb, in limb order, each read at the hinted
             // index: those reads are the hints.

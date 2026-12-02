@@ -289,6 +289,10 @@ unsafe impl MavrosField for Goldilocks {
         Goldilocks(cells[0])
     }
 
+    fn from_frame_cells_checked(cells: &[u64]) -> Option<Self> {
+        (cells[0] < MODULUS).then_some(Goldilocks(cells[0]))
+    }
+
     fn to_frame_cells(self, out: &mut [u64]) {
         out[0] = self.0;
     }
@@ -486,6 +490,13 @@ mod tests {
         );
         assert_eq!(Goldilocks::from_canonical(MODULUS), None);
         assert_eq!(<Goldilocks as MavrosField>::ZERO.storage_cell0(), 0);
+        let checked = <Goldilocks as MavrosField>::from_frame_cells_checked;
+        assert_eq!(
+            checked(&[MODULUS - 1]).map(|v| v.storage_cell0()),
+            Some(MODULUS - 1)
+        );
+        assert_eq!(checked(&[MODULUS]), None);
+        assert_eq!(checked(&[u64::MAX]), None);
     }
 
     #[test]
