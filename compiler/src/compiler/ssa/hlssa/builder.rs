@@ -286,6 +286,16 @@ pub trait HLEmitter {
         r
     }
 
+    fn write_witnesses(&mut self, values: Vec<ValueId>, pinned: bool) -> Vec<ValueId> {
+        let results: Vec<ValueId> = values.iter().map(|_| self.fresh_value()).collect();
+        self.emit(OpCode::WriteWitnesses {
+            results: results.clone(),
+            values,
+            pinned,
+        });
+        results
+    }
+
     // -- Memory / aggregates --
 
     fn array_get(&mut self, array: ValueId, index: ValueId) -> ValueId {

@@ -606,6 +606,7 @@ impl FnBuilder<'_> {
             | OpCode::SliceLen { .. }
             | OpCode::MkSeqOfBlob { .. }
             | OpCode::WriteWitness { .. }
+            | OpCode::WriteWitnesses { .. }
             | OpCode::DropGlobal { .. }
             | OpCode::Assert { .. }
             // Handled rather than ICE-d, unlike the downstream passes: points-to runs inside the

@@ -67,6 +67,7 @@ impl LowerSideEffectFreeGuards {
             | OpCode::SliceLen { .. }
             | OpCode::Select { .. }
             | OpCode::WriteWitness { .. }
+            | OpCode::WriteWitnesses { .. }
             | OpCode::FreshWitness { .. }
             | OpCode::NextDCoeff { .. }
             | OpCode::BumpD { .. }

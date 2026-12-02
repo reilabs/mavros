@@ -158,6 +158,9 @@ impl StripWitnessOf {
             OpCode::Guard { .. } => {
                 ice!("Found Guard but `LowerGuards` should have removed them")
             }
+            OpCode::WriteWitnesses { .. } => {
+                ice!("Found WriteWitnesses but `SplitWitnessWrites` should have split them")
+            }
         }
     }
 }

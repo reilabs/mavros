@@ -217,6 +217,11 @@ pub enum OpCode {
         value: ValueId,
         pinned: bool,
     },
+    WriteWitnesses {
+        results: Vec<ValueId>,
+        values: Vec<ValueId>,
+        pinned: bool,
+    },
     FreshWitness {
         result: ValueId,
         result_type: Type,
@@ -400,6 +405,7 @@ impl OpCode {
             | OpCode::ToRadix { .. }
             | OpCode::MemOp { .. }
             | OpCode::WriteWitness { .. }
+            | OpCode::WriteWitnesses { .. }
             | OpCode::FreshWitness { .. }
             | OpCode::NextDCoeff { .. }
             | OpCode::BumpD { .. }
@@ -715,6 +721,24 @@ impl Instruction for OpCode {
                 };
                 let pinned_str = if *pinned { " [pinned]" } else { "" };
                 format!("{}write_witness(v{}){}", r_str, value.0, pinned_str)
+            }
+            OpCode::WriteWitnesses {
+                results,
+                values,
+                pinned,
+            } => {
+                let results_str = results
+                    .iter()
+                    .map(|r| format!("v{}{}", r.0, annotate_value(*r)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let values_str = values
+                    .iter()
+                    .map(|v| format!("v{}", v.0))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let pinned_str = if *pinned { " [pinned]" } else { "" };
+                format!("{results_str} = write_witnesses({values_str}){pinned_str}")
             }
             OpCode::FreshWitness {
                 result,
@@ -1160,6 +1184,7 @@ impl Instruction for OpCode {
                 offset: _,
                 width: _,
             } => vec![c].into_iter(),
+            Self::WriteWitnesses { values, .. } => values.iter().collect::<Vec<_>>().into_iter(),
             Self::Call {
                 results: _,
                 function,
@@ -1311,7 +1336,9 @@ impl Instruction for OpCode {
                 let ret_vec = r.iter().collect::<Vec<_>>();
                 ret_vec.into_iter()
             }
-            Self::Call { results: r, .. } => r.iter().collect::<Vec<_>>().into_iter(),
+            Self::WriteWitnesses { results: r, .. } | Self::Call { results: r, .. } => {
+                r.iter().collect::<Vec<_>>().into_iter()
+            }
             Self::Constrain { .. }
             | Self::BumpD { .. }
             | Self::MemOp { .. }
@@ -1381,7 +1408,9 @@ impl Instruction for OpCode {
                 let ret_vec = r.iter_mut().collect::<Vec<_>>();
                 ret_vec.into_iter()
             }
-            Self::Call { results: r, .. } => r.iter_mut().collect::<Vec<_>>().into_iter(),
+            Self::WriteWitnesses { results: r, .. } | Self::Call { results: r, .. } => {
+                r.iter_mut().collect::<Vec<_>>().into_iter()
+            }
             Self::Constrain { .. }
             | Self::BumpD { .. }
             | Self::MemOp { .. }
@@ -1547,6 +1576,9 @@ impl Instruction for OpCode {
                 offset: _,
                 width: _,
             } => vec![c].into_iter(),
+            Self::WriteWitnesses { values, .. } => {
+                values.iter_mut().collect::<Vec<_>>().into_iter()
+            }
             Self::Call {
                 results: _,
                 function,
@@ -1768,6 +1800,15 @@ impl Instruction for OpCode {
             } => {
                 let mut ret_vec = a.iter_mut().collect::<Vec<_>>();
                 ret_vec.push(b);
+                ret_vec.into_iter()
+            }
+            Self::WriteWitnesses {
+                results,
+                values,
+                pinned: _,
+            } => {
+                let mut ret_vec = results.iter_mut().collect::<Vec<_>>();
+                ret_vec.extend(values.iter_mut());
                 ret_vec.into_iter()
             }
             Self::Call {

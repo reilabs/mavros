@@ -452,6 +452,14 @@ impl ValueRangeAnalysis {
                 Self::set(bounds, refinements, *r, types, field, in_r, changed);
             }
             OpCode::WriteWitness { result: None, .. } => {}
+            OpCode::WriteWitnesses {
+                results, values, ..
+            } => {
+                for (r, value) in results.iter().zip(values) {
+                    let in_r = range(bounds, *value);
+                    Self::set(bounds, refinements, *r, types, field, in_r, changed);
+                }
+            }
 
             OpCode::FreshWitness {
                 result,

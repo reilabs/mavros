@@ -685,6 +685,19 @@ impl Types {
                     .insert(*result, Type::witness_of_collapsed(witness_type.clone()));
                 Ok(())
             }
+            OpCode::WriteWitnesses {
+                results, values, ..
+            } => {
+                for (result, value) in results.iter().zip(values) {
+                    let witness_type = function_info.values.get(value).ok_or_else(|| {
+                        format!("Witness value {:?} not found in type assignments", value)
+                    })?;
+                    function_info
+                        .values
+                        .insert(*result, Type::witness_of_collapsed(witness_type.clone()));
+                }
+                Ok(())
+            }
             OpCode::FreshWitness {
                 result: r,
                 result_type: tp,

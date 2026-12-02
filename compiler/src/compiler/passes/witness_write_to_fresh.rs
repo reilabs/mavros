@@ -60,6 +60,9 @@ impl WitnessWriteToFresh {
                                 result_type: tp.clone(),
                             }
                         }
+                        OpCode::WriteWitnesses { .. } => {
+                            ice!("WriteWitnesses should be split before R1CS generation")
+                        }
                         OpCode::Cmp { .. }
                         | OpCode::Cast { .. }
                         | OpCode::MkSeq { .. }

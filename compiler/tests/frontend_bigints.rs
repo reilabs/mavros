@@ -449,11 +449,7 @@ fn wide_abi_checks_input_ranges_and_declared_returns() {
     let manifest = driver.witness_manifest(&r1cs).unwrap();
     let high_column = manifest.returns.unwrap().column_start.unwrap() + 1;
     let error = manifest
-        .check_witness(
-            &params,
-            declared_return.as_ref(),
-            &result.out_wit_pre_comm,
-        )
+        .check_witness(&params, declared_return.as_ref(), &result.out_wit_pre_comm)
         .expect_err("wrong high return limb must fail the declared-return check");
     assert!(
         error.contains("declared return") && error.contains(&format!("witness[{high_column}]")),

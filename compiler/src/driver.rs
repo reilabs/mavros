@@ -72,6 +72,7 @@ use crate::{
             simplify_asserts::SimplifyAsserts,
             sparse_conditional_simplification::SCS,
             specializer::Specializer,
+            split_witness_writes::SplitWitnessWrites,
             strip_witness_of::StripWitnessOf,
             trivial_phi_elimination::TrivialPhiElimination,
             wide_witness_ints::WideWitnessInts,
@@ -793,6 +794,7 @@ impl Driver {
                 Box::new(DCE::new(dead_code_elimination::Config::pre_r1c())),
                 Box::new(InstructionLowering::witness_array_access()),
                 Box::new(InstructionLowering::slice_select()),
+                Box::new(SplitWitnessWrites::new()),
                 // Immediately before the lowerings that read an integer's width: a witnessed value
                 // too wide for one field element becomes its limbs here, and every lowering below
                 // this sees limbs it can work with.

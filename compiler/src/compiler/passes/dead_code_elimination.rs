@@ -437,7 +437,9 @@ impl DCE {
             | OpCode::Todo { .. }
             | OpCode::InitGlobal { .. }
             | OpCode::DropGlobal { .. } => true,
-            OpCode::WriteWitness { pinned, .. } => self.config.witness_shape_frozen || *pinned,
+            OpCode::WriteWitness { pinned, .. } | OpCode::WriteWitnesses { pinned, .. } => {
+                self.config.witness_shape_frozen || *pinned
+            }
             OpCode::FreshWitness { .. } => self.config.witness_shape_frozen,
             OpCode::ToBits { .. } | OpCode::ToRadix { .. } => !self.config.witness_shape_frozen,
             OpCode::Load { .. }

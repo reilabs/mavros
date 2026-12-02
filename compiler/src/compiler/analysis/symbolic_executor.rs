@@ -608,6 +608,16 @@ impl SymbolicExecutor {
                             a.write_witness(None, ctx);
                         }
                     }
+                    OpCode::WriteWitnesses {
+                        results, values, ..
+                    } => {
+                        for (r, a) in results.iter().zip(values) {
+                            let a = &scope[a];
+                            let written =
+                                a.write_witness(Some(fn_type_info.get_value_type(*r)), ctx);
+                            scope.insert(*r, written);
+                        }
+                    }
                     OpCode::FreshWitness {
                         result: r,
                         result_type,

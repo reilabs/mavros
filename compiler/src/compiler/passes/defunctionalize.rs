@@ -1058,6 +1058,7 @@ fn compute_reaching_fn_ptrs(ssa: &HLSSA, types: Option<&TypeInfo>) -> ReachingFn
                         OpCode::Guard { .. }
                         | OpCode::AssertR1C { .. }
                         | OpCode::WriteWitness { .. }
+                        | OpCode::WriteWitnesses { .. }
                         | OpCode::FreshWitness { .. }
                         | OpCode::NextDCoeff { .. }
                         | OpCode::BumpD { .. }

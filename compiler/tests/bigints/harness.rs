@@ -674,7 +674,6 @@ impl<F: HarnessField> Compiled<F> {
     }
 
     // Generates a witness for `inputs` by running the VM on the blob's raw cells, and judges it.
-    ///
     /// The counterpart of [`Self::run_wasm_cells`], against the same R1CS.
     pub fn run_cells(&self, cells: &[u64], declared: &[InputValueOrdered<F>]) -> Verdict<F> {
         assert_eq!(

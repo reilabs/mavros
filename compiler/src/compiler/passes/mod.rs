@@ -30,6 +30,7 @@ pub mod simplifier;
 pub mod simplify_asserts;
 pub mod sparse_conditional_simplification;
 pub mod specializer;
+pub mod split_witness_writes;
 pub mod strip_witness_of;
 pub mod trivial_phi_elimination;
 pub mod wide_witness_ints;

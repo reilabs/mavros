@@ -630,6 +630,7 @@ impl CSE {
                         pinned: true,
                         ..
                     } => {}
+                    OpCode::WriteWitnesses { .. } => {}
                     OpCode::FreshWitness { .. } | OpCode::BlobRead { .. } => {}
                     OpCode::Rangecheck { value, max_bits } => {
                         let value_expr = get_expr(&exprs, &mut interner, value);

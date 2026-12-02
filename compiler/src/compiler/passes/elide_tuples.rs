@@ -519,6 +519,17 @@ fn lower_instruction(
                 }
             }
         }
+        OpCode::WriteWitnesses {
+            results,
+            values,
+            pinned,
+        } => {
+            out.push(OpCode::WriteWitnesses {
+                results: flat_components(value_map, results),
+                values: flat_components(value_map, values),
+                pinned: *pinned,
+            });
+        }
         OpCode::SlicePush {
             dir,
             result,
@@ -958,6 +969,39 @@ mod tests {
         assert!(!contains_tuple(&Type::function_returning(vec![
             Type::field()
         ])));
+    }
+
+    #[test]
+    fn a_grouped_write_of_a_tuple_widens_in_place() {
+        // write_witnesses(v1: (Field, u32), v2: Field) -> one group over v11, v12, v2.
+        let mut value_map: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
+        value_map.insert(ValueId(1), vec![ValueId(11), ValueId(12)]);
+        value_map.insert(ValueId(3), vec![ValueId(31), ValueId(32)]);
+        let mut out = Vec::new();
+        lower_instruction(
+            &OpCode::WriteWitnesses {
+                results: vec![ValueId(3), ValueId(4)],
+                values: vec![ValueId(1), ValueId(2)],
+                pinned: true,
+            },
+            &value_map,
+            &[],
+            &[],
+            &mut out,
+        );
+        match &out[..] {
+            [
+                OpCode::WriteWitnesses {
+                    results,
+                    values,
+                    pinned: true,
+                },
+            ] => {
+                assert_eq!(results, &[ValueId(31), ValueId(32), ValueId(4)]);
+                assert_eq!(values, &[ValueId(11), ValueId(12), ValueId(2)]);
+            }
+            _ => panic!("expected one pinned group, got {:?}", out),
+        }
     }
 
     #[test]

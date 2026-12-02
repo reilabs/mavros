@@ -587,6 +587,13 @@ fn build_instr(builder: &mut GraphBuilder, instr: &OpCode, branch_conditions: &[
                     .add_ge(builder.value_position(*r), Position::top());
             }
         }
+        OpCode::WriteWitnesses { results, .. } => {
+            for r in results {
+                builder
+                    .graph
+                    .add_ge(builder.value_position(*r), Position::top());
+            }
+        }
         OpCode::Call {
             results,
             function: CallTarget::Static(callee),
@@ -774,6 +781,7 @@ fn writes_under_witness_cf(op: &OpCode) -> bool {
         | OpCode::ToRadix { .. }
         | OpCode::Load { .. }
         | OpCode::WriteWitness { .. }
+        | OpCode::WriteWitnesses { .. }
         | OpCode::Call { .. }
         | OpCode::ReadGlobal { .. }
         | OpCode::DropGlobal { .. }

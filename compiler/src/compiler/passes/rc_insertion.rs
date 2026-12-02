@@ -271,6 +271,7 @@ impl RCInsertion {
                         value: _,
                         pinned: _,
                     }
+                    | OpCode::WriteWitnesses { .. }
                     | OpCode::NextDCoeff { result: _ }
                     | OpCode::Lookup {
                         target: _,

@@ -468,6 +468,21 @@ impl Simplifier {
                         target: *hint,
                     });
                 }
+                if matches!(target, CastTarget::ValueOf)
+                    && let Some(ValueDefinition::Instruction(
+                        _,
+                        _,
+                        OpCode::WriteWitnesses {
+                            results, values, ..
+                        },
+                    )) = defs.get_definition(*value)
+                    && let Some(index) = results.iter().position(|r| r == value)
+                {
+                    return Some(Rewrite::Alias {
+                        result: *result,
+                        target: values[index],
+                    });
+                }
                 None
             }
             OpCode::Not { result, value } => {

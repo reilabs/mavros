@@ -95,6 +95,9 @@ impl WitnessLowering {
                         OpCode::Guard { .. } => {
                             ice!("Guard should be lowered before witness lowering");
                         }
+                        OpCode::WriteWitnesses { .. } => {
+                            ice!("WriteWitnesses should be split before witness lowering");
+                        }
                         OpCode::Cast {
                             result: r,
                             value: v,
