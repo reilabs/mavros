@@ -491,6 +491,7 @@ impl WitnessLowering {
                         | OpCode::ToRadix { .. }
                         | OpCode::MemOp { .. }
                         | OpCode::WriteWitness { .. }
+                        | OpCode::ReserveEntryColumns { .. }
                         | OpCode::NextDCoeff { .. }
                         | OpCode::BumpD { .. }
                         | OpCode::DLookup { .. }

@@ -1045,12 +1045,12 @@ mod tests {
                 let replaced = replace_hints(ssa, |op| match *op {
                     OpCode::WriteWitness {
                         result: Some(result),
-                        pinned,
+                        column,
                         ..
                     } if uses.contains(&result) => Some(OpCode::WriteWitness {
                         result: Some(result),
                         value: forged,
-                        pinned,
+                        column,
                     }),
                     _ => None,
                 });
@@ -1082,11 +1082,11 @@ mod tests {
                     OpCode::WriteWitness {
                         result,
                         value,
-                        pinned,
+                        column,
                     } if hints.contains(&value) => Some(OpCode::WriteWitness {
                         result,
                         value: forged,
-                        pinned,
+                        column,
                     }),
                     _ => None,
                 });

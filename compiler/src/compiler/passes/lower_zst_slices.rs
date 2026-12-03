@@ -308,9 +308,11 @@ fn lower_instruction(
         OpCode::FreshWitness {
             result,
             result_type,
+            column,
         } => b.emit(OpCode::FreshWitness {
             result,
             result_type: lower_type(&result_type),
+            column,
         }),
         OpCode::ReadGlobal {
             result,

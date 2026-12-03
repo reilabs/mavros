@@ -50,6 +50,27 @@ pub type HLSSAConstants = SSAConstants<Constant>;
 /// [`SSA::const_snapshot`](crate::compiler::ssa::SSA::const_snapshot).
 pub type HLSSAConstantsSnapshot = SSAConstantsSnapshot<Constant>;
 
+// ENTRY SLOTS
+// ================================================================================================
+
+/// Witnesses written at the entry point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum EntrySlot {
+    One,
+    Param(usize),
+    Return,
+}
+
+impl Display for EntrySlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EntrySlot::One => write!(f, "one"),
+            EntrySlot::Param(index) => write!(f, "param {index}"),
+            EntrySlot::Return => write!(f, "return"),
+        }
+    }
+}
+
 // HLSSA OPCODES
 // ================================================================================================
 
@@ -215,16 +236,24 @@ pub enum OpCode {
     WriteWitness {
         result: Option<ValueId>,
         value: ValueId,
-        pinned: bool,
+        column: Option<ValueId>, // Columns are fixed for entrypoint assigned witnesses
     },
     WriteWitnesses {
         results: Vec<ValueId>,
         values: Vec<ValueId>,
+        layout: Vec<Type>,
         pinned: bool,
+        slot: EntrySlot,
     },
     FreshWitness {
         result: ValueId,
         result_type: Type,
+        /// As [`OpCode::WriteWitness`]'s.
+        column: Option<ValueId>,
+    },
+    ReserveEntryColumns {
+        count: usize,
+        fresh: bool,
     },
     NextDCoeff {
         result: ValueId,
@@ -407,6 +436,7 @@ impl OpCode {
             | OpCode::WriteWitness { .. }
             | OpCode::WriteWitnesses { .. }
             | OpCode::FreshWitness { .. }
+            | OpCode::ReserveEntryColumns { .. }
             | OpCode::NextDCoeff { .. }
             | OpCode::BumpD { .. }
             | OpCode::Constrain { .. }
@@ -712,20 +742,25 @@ impl Instruction for OpCode {
             OpCode::WriteWitness {
                 result,
                 value,
-                pinned,
+                column,
             } => {
                 let r_str = if let Some(result) = result {
                     format!("v{}{} = ", result.0, annotate_value(*result))
                 } else {
                     "".to_string()
                 };
-                let pinned_str = if *pinned { " [pinned]" } else { "" };
-                format!("{}write_witness(v{}){}", r_str, value.0, pinned_str)
+                let column_str = match column {
+                    Some(column) => format!(", column v{}", column.0),
+                    None => "".to_string(),
+                };
+                format!("{}write_witness(v{}{})", r_str, value.0, column_str)
             }
             OpCode::WriteWitnesses {
                 results,
                 values,
+                layout,
                 pinned,
+                slot,
             } => {
                 let results_str = results
                     .iter()
@@ -737,19 +772,36 @@ impl Instruction for OpCode {
                     .map(|v| format!("v{}", v.0))
                     .collect::<Vec<_>>()
                     .join(", ");
+                let layout_str = layout
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 let pinned_str = if *pinned { " [pinned]" } else { "" };
-                format!("{results_str} = write_witnesses({values_str}){pinned_str}")
+                format!(
+                    "{results_str} = write_witnesses({values_str}) as ({layout_str}) for {slot}{pinned_str}"
+                )
             }
             OpCode::FreshWitness {
                 result,
                 result_type: typ,
+                column,
             } => {
+                let column_str = match column {
+                    Some(column) => format!("column v{}", column.0),
+                    None => "".to_string(),
+                };
                 format!(
-                    "v{}{} = fresh_witness(): {}",
+                    "v{}{} = fresh_witness({}): {}",
                     result.0,
                     annotate_value(*result),
+                    column_str,
                     typ
                 )
+            }
+            OpCode::ReserveEntryColumns { count, fresh } => {
+                let fresh_str = if *fresh { " [fresh]" } else { "" };
+                format!("reserve_entry_columns({count}){fresh_str}")
             }
             OpCode::Constrain { a, b, c } => {
                 format!("constrain_r1c(v{} * v{} - v{} == 0)", a.0, b.0, c.0)
@@ -1066,11 +1118,21 @@ impl Instruction for OpCode {
                 result: _,
                 value: v,
             } => vec![v].into_iter(),
+            Self::NextDCoeff { result: _ } | Self::ReserveEntryColumns { .. } => vec![].into_iter(),
             Self::FreshWitness {
                 result: _,
                 result_type: _,
+                column,
+            } => column.iter().collect::<Vec<_>>().into_iter(),
+            Self::WriteWitness {
+                result: _,
+                value,
+                column,
+            } => {
+                let mut ret_vec = vec![value];
+                ret_vec.extend(column.iter());
+                ret_vec.into_iter()
             }
-            | Self::NextDCoeff { result: _ } => vec![].into_iter(),
             Self::Cmp {
                 kind: _,
                 result: _,
@@ -1162,11 +1224,6 @@ impl Instruction for OpCode {
             Self::Assert { value: c }
             | Self::AssertConstant { value: c }
             | Self::Load { result: _, ptr: c }
-            | Self::WriteWitness {
-                result: _,
-                value: c,
-                pinned: _,
-            }
             | Self::Cast {
                 result: _,
                 value: c,
@@ -1347,6 +1404,7 @@ impl Instruction for OpCode {
             | Self::AssertConstant { .. }
             | Self::AssertCmp { .. }
             | Self::AssertR1C { a: _, b: _, c: _ }
+            | Self::ReserveEntryColumns { .. }
             | Self::Rangecheck { .. } => vec![].into_iter(),
             Self::Not { result: r, .. } | Self::Spread { result: r, .. } => vec![r].into_iter(),
             Self::Unspread {
@@ -1419,6 +1477,7 @@ impl Instruction for OpCode {
             | Self::AssertConstant { .. }
             | Self::AssertCmp { .. }
             | Self::AssertR1C { a: _, b: _, c: _ }
+            | Self::ReserveEntryColumns { .. }
             | Self::Rangecheck { .. } => vec![].into_iter(),
             Self::Not { result: r, .. } | Self::Spread { result: r, .. } => vec![r].into_iter(),
             Self::Unspread {
@@ -1457,11 +1516,21 @@ impl Instruction for OpCode {
                 result: _,
                 value: v,
             } => vec![v].into_iter(),
+            Self::NextDCoeff { result: _ } | Self::ReserveEntryColumns { .. } => vec![].into_iter(),
             Self::FreshWitness {
                 result: _,
                 result_type: _,
+                column,
+            } => column.iter_mut().collect::<Vec<_>>().into_iter(),
+            Self::WriteWitness {
+                result: _,
+                value,
+                column,
+            } => {
+                let mut ret_vec = vec![value];
+                ret_vec.extend(column.iter_mut());
+                ret_vec.into_iter()
             }
-            | Self::NextDCoeff { result: _ } => vec![].into_iter(),
             Self::Cmp {
                 kind: _,
                 result: _,
@@ -1554,11 +1623,6 @@ impl Instruction for OpCode {
             Self::Assert { value: c }
             | Self::AssertConstant { value: c }
             | Self::Load { result: _, ptr: c }
-            | Self::WriteWitness {
-                result: _,
-                value: c,
-                pinned: _,
-            }
             | Self::Cast {
                 result: _,
                 value: c,
@@ -1707,12 +1771,19 @@ impl Instruction for OpCode {
                 result: r,
                 value: v,
             } => vec![r, v].into_iter(),
-            Self::MemOp { kind: _, value: r }
-            | Self::FreshWitness {
+            Self::MemOp { kind: _, value: r } | Self::NextDCoeff { result: r } => {
+                vec![r].into_iter()
+            }
+            Self::FreshWitness {
                 result: r,
                 result_type: _,
+                column,
+            } => {
+                let mut ret_vec = vec![r];
+                ret_vec.extend(column.iter_mut());
+                ret_vec.into_iter()
             }
-            | Self::NextDCoeff { result: r } => vec![r].into_iter(),
+            Self::ReserveEntryColumns { .. } => vec![].into_iter(),
             Self::Cmp {
                 kind: _,
                 result: a,
@@ -1796,16 +1867,19 @@ impl Instruction for OpCode {
             Self::WriteWitness {
                 result: a,
                 value: b,
-                pinned: _,
+                column,
             } => {
                 let mut ret_vec = a.iter_mut().collect::<Vec<_>>();
                 ret_vec.push(b);
+                ret_vec.extend(column.iter_mut());
                 ret_vec.into_iter()
             }
             Self::WriteWitnesses {
                 results,
                 values,
+                layout: _,
                 pinned: _,
+                slot: _,
             } => {
                 let mut ret_vec = results.iter_mut().collect::<Vec<_>>();
                 ret_vec.extend(values.iter_mut());

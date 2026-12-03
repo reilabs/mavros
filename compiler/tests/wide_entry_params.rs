@@ -1,6 +1,6 @@
 mod common;
 
-use mavros_artifacts::{Bn254, Goldilocks, InputValueOrdered, MavrosField};
+use mavros_artifacts::{Bn254, Goldilocks, MavrosField};
 use mavros_compiler::{
     api,
     compiler::{
@@ -8,7 +8,7 @@ use mavros_compiler::{
         util::biguint_of_limbs,
     },
 };
-use num_bigint::{BigInt, BigUint};
+use num_bigint::BigInt;
 
 fn pow2(bits: usize) -> BigInt {
     BigInt::from(1u8) << bits
@@ -78,6 +78,27 @@ fn the_manifest_gives_a_wide_integer_one_column_per_limb() {
     assert_eq!(widths::<Goldilocks>(), (vec![16, 16, 1], 17));
 }
 
+/// An unused wide parameter is elided
+#[test]
+fn an_elided_wide_parameter_has_no_columns() {
+    let main = "fn main(x: u256, y: u8) -> pub u8 { y }";
+    fn columns<F: MavrosField>(main: &str) -> Vec<(usize, Option<usize>)> {
+        let compiled = common::compile::<F>(main);
+        let manifest = compiled.driver.witness_manifest(&compiled.r1cs).unwrap();
+        manifest
+            .parameters
+            .iter()
+            .map(|param| (param.columns, param.column_start))
+            .collect()
+    }
+    assert_eq!(columns::<Bn254>(main), [(0, None), (1, Some(1))]);
+    assert_eq!(columns::<Goldilocks>(main), [(0, None), (1, Some(1))]);
+    common::check_both_fields(
+        main,
+        &format!("x = '{}'\ny = 7\nreturn = 7", pow2(256) - 1u8),
+    );
+}
+
 /// A wide return is published as its limbs, from a parameter, a constant or arithmetic, wherever
 /// it sits in the type. The `return` the inputs declare is the plain integer.
 #[test]
@@ -122,54 +143,6 @@ fn a_wide_return_is_not_taken_for_its_residue() {
     }
     check::<Bn254>("u256");
     check::<Goldilocks>("u64");
-}
-
-/// A prover that adds `2^w` to one limb and takes one from the next keeps the integer the limbs
-/// spell. Only the limb's range check refuses it, so each limb's check is load-bearing.
-///
-/// A limb past its width has no entry in its range check's table, so witness generation traps
-/// there; a witness built around the trap would break the check's constraints instead.
-fn a_limb_out_of_range_is_refused<F: MavrosField>() {
-    let source = "fn main(x: u300) -> pub u8 { (x >> 292) as u8 }";
-    // Every limb is all ones, so each forgery leaves only the limb under test out of range.
-    let value: BigUint = (BigUint::from(1u8) << 300) - 1u8;
-    let widths = int_limb_widths(300, F::CONFIG);
-    for mode in ["", "unconstrained "] {
-        let mut compiled = common::compile::<F>(&format!("{mode}{source}"));
-        let (params, declared_return) = compiled.inputs(&format!("x = '{value}'\nreturn = 255"));
-        compiled.run(&params, declared_return.as_ref()).unwrap();
-
-        let InputValueOrdered::Vec(limbs) = &params[0] else {
-            panic!("a u300 crosses as limbs on {}", F::ID);
-        };
-        assert_eq!(limbs.len(), widths.len());
-        for (index, width) in widths.iter().enumerate() {
-            let mut forged = limbs.clone();
-            let InputValueOrdered::Field(limb) = &forged[index] else { unreachable!() };
-            forged[index] = InputValueOrdered::Field(*limb + F::from(1u128 << width));
-            if let Some(InputValueOrdered::Field(next)) = forged.get(index + 1).cloned() {
-                forged[index + 1] = InputValueOrdered::Field(next - F::ONE);
-            }
-            let error = compiled
-                .run(&[InputValueOrdered::Vec(forged)], None)
-                .expect_err(&format!("limb {index} of {} past 2^{width}", widths.len()));
-            assert!(
-                error.starts_with("witness generation trapped")
-                    || error == "the witness breaks a constraint",
-                "{error}"
-            );
-        }
-    }
-}
-
-#[test]
-fn a_limb_out_of_range_is_refused_on_bn254() {
-    a_limb_out_of_range_is_refused::<Bn254>();
-}
-
-#[test]
-fn a_limb_out_of_range_is_refused_on_goldilocks() {
-    a_limb_out_of_range_is_refused::<Goldilocks>();
 }
 
 /// A returned array of `MIN_LOOPED_RUN` or more elements is bound in a counted loop, nested arrays

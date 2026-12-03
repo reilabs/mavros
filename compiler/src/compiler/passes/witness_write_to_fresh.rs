@@ -46,20 +46,26 @@ impl WitnessWriteToFresh {
                         OpCode::WriteWitness {
                             result: r,
                             value: v,
-                            pinned: _,
+                            column,
                         } => {
                             let tp = type_info.get_function(*function_id).get_value_type(*v);
-                            if tp.is_witness_of() {
-                                ice!("WriteWitness input has WitnessOf type: {:?}", tp);
-                            }
-                            if !tp.is_numeric() {
-                                ice!("Expected numeric type, got {:?}", tp);
+                            if tp.is_witness_of() || !tp.is_numeric() {
+                                ice!("a witness is written from a {:?}", tp);
                             }
                             OpCode::FreshWitness {
-                                result: r.unwrap(),
+                                result: r
+                                    .unwrap_or_else(|| ice!("a witness write without a result")),
                                 result_type: tp.clone(),
+                                column: *column,
                             }
                         }
+                        OpCode::ReserveEntryColumns {
+                            count,
+                            fresh: false,
+                        } => OpCode::ReserveEntryColumns {
+                            count: *count,
+                            fresh: true,
+                        },
                         OpCode::WriteWitnesses { .. } => {
                             ice!("WriteWitnesses should be split before R1CS generation")
                         }
@@ -92,6 +98,7 @@ impl WitnessWriteToFresh {
                         | OpCode::ToRadix { .. }
                         | OpCode::MemOp { .. }
                         | OpCode::FreshWitness { .. }
+                        | OpCode::ReserveEntryColumns { fresh: true, .. }
                         | OpCode::Constrain { .. }
                         | OpCode::NextDCoeff { .. }
                         | OpCode::MulConst { .. }

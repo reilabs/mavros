@@ -1060,6 +1060,7 @@ fn compute_reaching_fn_ptrs(ssa: &HLSSA, types: Option<&TypeInfo>) -> ReachingFn
                         | OpCode::WriteWitness { .. }
                         | OpCode::WriteWitnesses { .. }
                         | OpCode::FreshWitness { .. }
+                        | OpCode::ReserveEntryColumns { .. }
                         | OpCode::NextDCoeff { .. }
                         | OpCode::BumpD { .. }
                         | OpCode::Constrain { .. }

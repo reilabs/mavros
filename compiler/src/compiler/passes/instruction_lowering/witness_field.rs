@@ -185,7 +185,7 @@ impl LowerWitnessFieldOps {
         b.emit(OpCode::WriteWitness {
             result: Some(result),
             value: quotient_hint_field,
-            pinned: false,
+            column: None,
         });
         b.constrain(result, rhs, lhs);
         true
@@ -233,7 +233,7 @@ impl LowerWitnessFieldOps {
         b.emit(OpCode::WriteWitness {
             result: Some(result),
             value: quotient_hint_field,
-            pinned: false,
+            column: None,
         });
 
         let lhs_gated = if lhs_witness && condition_type.is_witness_of() {

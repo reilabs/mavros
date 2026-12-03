@@ -999,6 +999,7 @@ pub struct FwdArrays {
     pub out_c: Tape,
     pub out_a_base: Tape,
     pub algebraic_witness: Tape,
+    pub algebraic_witness_base: Tape,
     pub multiplicities_witness: Tape,
     pub lookups_a: Tape,
     pub lookups_b: Tape,
@@ -1129,6 +1130,7 @@ impl VM {
                     out_c: Tape::of(out_c),
                     out_a_base: Tape::of(out_a),
                     algebraic_witness: Tape::of(algebraic_witness),
+                    algebraic_witness_base: Tape::of(algebraic_witness),
                     multiplicities_witness: Tape::of(multiplicities_witness),
                     lookups_b: Tape::of(lookups_b),
                     lookups_a: Tape::of(lookups_a),
@@ -1760,6 +1762,29 @@ mod def {
         };
         let pc = unsafe { pc.offset(2) };
         (pc, frame)
+    }
+
+    /// Set aside the entry region's witness columns `0..count`,
+    #[opcode]
+    #[field_opcode]
+    fn reserve_entry_columns<F: mavros_artifacts::MavrosField>(count: usize, vm: &mut VM) {
+        let tapes = unsafe { &mut vm.data.as_forward };
+        tapes.algebraic_witness = Tape::of(unsafe { tapes.algebraic_witness_base.at::<F>(count) });
+    }
+
+    /// Writes `val` to a specified `column`.
+    /// Only used to write witnesses in the entry region
+    #[opcode]
+    #[field_opcode]
+    fn write_witness_at<F: mavros_artifacts::MavrosField>(
+        #[frame] val: F,
+        #[frame] column: u64,
+        vm: &mut VM,
+    ) {
+        let tapes = unsafe { &mut vm.data.as_forward };
+        unsafe {
+            *tapes.algebraic_witness_base.at::<F>(column as usize) = val;
+        }
     }
 
     #[opcode]
@@ -2825,6 +2850,22 @@ mod def {
     fn fresh_witness(#[out] res: *mut BoxedValue, vm: &mut VM) {
         let index = unsafe { vm.data.as_ad.current_wit_off as u64 };
         unsafe { vm.data.as_ad.current_wit_off += 1 };
+        ad_witness_at(res, index, vm);
+    }
+
+    /// The AD form of `reserve_entry_witnesses`
+    #[opcode]
+    fn ad_reserve_entry_columns(count: usize, vm: &mut VM) {
+        vm.data.as_ad.current_wit_off = count;
+    }
+
+    /// The AD form of `write_entry_witness`.
+    #[opcode]
+    fn fresh_witness_at(#[out] res: *mut BoxedValue, #[frame] column: u64, vm: &mut VM) {
+        ad_witness_at(res, column, vm);
+    }
+
+    fn ad_witness_at(res: *mut BoxedValue, index: u64, vm: &mut VM) {
         let val = BoxedValue::alloc(BoxedLayout::ad_witness(), vm);
         let d = val.as_ad_witness();
         unsafe {
@@ -3668,6 +3709,26 @@ mod def {
             std::ptr::copy_nonoverlapping(vm.constants.as_ptr().add(pool_offset), res, size);
         }
     }
+    /// The verifier's form of `reserve_entry_witnesses`.
+    #[opcode]
+    fn verifier_reserve_entry_columns(count: usize, vm: &mut VM) {
+        vm.data.as_verifier.witness_cursor = count;
+    }
+
+    /// The verifier's form of `write_entry_witness`.
+    #[opcode]
+    #[field_opcode]
+    fn verifier_read_witness_at<F: mavros_artifacts::MavrosField>(
+        #[out] res: *mut F,
+        #[frame] column: u64,
+        vm: &mut VM,
+    ) {
+        unsafe {
+            let data = &vm.data.as_verifier;
+            *res = data.w::<F>(column as usize);
+        }
+    }
+
     #[opcode]
     #[field_opcode]
     fn verifier_read_witness<F: mavros_artifacts::MavrosField>(#[out] res: *mut F, vm: &mut VM) {

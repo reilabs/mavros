@@ -62,7 +62,7 @@ pub struct ManifestParam {
     pub name: String,
     pub visibility: ParamVisibility,
     /// The parameter's witness columns: one per scalar or string byte, and one per limb of an
-    /// integer too wide for one element.
+    /// integer too wide for one element. Zero for an elided parameter, which has none.
     pub columns: usize,
     /// `None` for an elided private or zero-width parameter.
     pub column_start: Option<usize>,
@@ -230,8 +230,7 @@ fn push_column_values<F: MavrosField>(value: &InputValueOrdered<F>, columns: &mu
     }
 }
 
-/// Checks that `value` is written to `len` columns, and, unless they were elided, that the witness
-/// holds them from `column_start`.
+/// Checks that `value` is written to `len` columns from `column_start`, unless it has no columns.
 fn check_columns<F: MavrosField>(
     what: &str,
     value: &InputValueOrdered<F>,
@@ -239,6 +238,10 @@ fn check_columns<F: MavrosField>(
     column_start: Option<usize>,
     wit_pre_comm: &[F],
 ) -> Result<(), String> {
+    // An elided or zero-width value is not in the witness, so there is nothing to check.
+    let Some(column_start) = column_start else {
+        return Ok(());
+    };
     let expected = column_values(value);
     if expected.len() != len {
         return Err(format!(
@@ -246,9 +249,6 @@ fn check_columns<F: MavrosField>(
             expected.len()
         ));
     }
-    let Some(column_start) = column_start else {
-        return Ok(());
-    };
     for (j, expected) in expected.iter().enumerate() {
         let column = column_start + j;
         match wit_pre_comm.get(column) {

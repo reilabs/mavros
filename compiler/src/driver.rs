@@ -4,6 +4,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     fs,
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -35,7 +36,6 @@ use crate::{
             llssa_to_llvm::WasmCompileOpts,
         },
         diagnostic::{self, Diagnostic},
-        located::synthetic_file,
         pass_manager::{PassFailure, PassManager},
         passes::{
             arg_promotion::ArgPromotion,
@@ -47,6 +47,7 @@ use crate::{
             deduplicate_phis::DeduplicatePhis,
             defunctionalize::Defunctionalize,
             elide_tuples::ElideTuples,
+            entry_columns::{EntryColumnLayout, lay_out_entry_columns},
             fix_double_jumps::FixDoubleJumps,
             instruction_lowering::InstructionLowering,
             lookup_spilling::LookupSpilling,
@@ -58,9 +59,7 @@ use crate::{
             normalize_asserts::NormalizeAsserts,
             outline_field_bit_ranges::OutlineFieldBitRanges,
             partial_redundancy_elimination::PRE,
-            prepare_entry_point::{
-                ENTRY_RETURN_ORIGIN, EntryBlobLayout, PrepareEntryPoint, entry_param_origin,
-            },
+            prepare_entry_point::{EntryBlobLayout, PrepareEntryPoint},
             purify_witness_slices::PurifyWitnessSlices,
             rc_insertion::RCInsertion,
             remove_unreachable_blocks::RemoveUnreachableBlocks,
@@ -72,7 +71,6 @@ use crate::{
             simplify_asserts::SimplifyAsserts,
             sparse_conditional_simplification::SCS,
             specializer::Specializer,
-            split_witness_writes::SplitWitnessWrites,
             strip_witness_of::StripWitnessOf,
             trivial_phi_elimination::TrivialPhiElimination,
             wide_witness_ints::WideWitnessInts,
@@ -80,7 +78,10 @@ use crate::{
             witness_write_to_fresh::WitnessWriteToFresh,
             witness_write_to_void::WitnessWriteToVoid,
         },
-        ssa::{DefaultSSAAnnotator, SourceLocation, hlssa::HLSSA},
+        ssa::{
+            DefaultSSAAnnotator, SourceLocation,
+            hlssa::{EntrySlot, HLSSA},
+        },
         untaint_control_flow::UntaintControlFlow,
     },
     error::ToolchainError,
@@ -92,8 +93,8 @@ pub struct CompiledBytecode {
     pub debug_info: Option<DebugInfo>,
 }
 
-/// First witness column of each entry parameter and of the computed return, as the R1CS
-/// generator allocated them after dead-code elimination; `None` where nothing was written.
+/// First witness column of each entry parameter and of the computed return, as the entry layout
+/// places them; `None` for a parameter DCE elided or a slot with no columns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntryColumns {
     pub params: Vec<Option<usize>>,
@@ -132,7 +133,8 @@ pub struct Driver {
     /// [`Self::with_param_visibility`].
     seeded_param_is_public: Option<Vec<bool>>,
     entry_blob_layout: Option<EntryBlobLayout>,
-    entry_columns: Option<EntryColumns>,
+    /// The entry point's witness columns, as witness spilling laid them out.
+    entry_column_layout: Option<EntryColumnLayout>,
     draw_cfg: bool,
     main_is_unconstrained: bool,
     /// Requested LogUp bits-of-security (from `--logup-soundness`); sizes the LogUp repetitions.
@@ -260,7 +262,7 @@ impl Driver {
             abi: None,
             seeded_param_is_public: None,
             entry_blob_layout: None,
-            entry_columns: None,
+            entry_column_layout: None,
             draw_cfg,
             main_is_unconstrained: false,
             logup_soundness: DEFAULT_LOGUP_SOUNDNESS_BITS,
@@ -295,7 +297,7 @@ impl Driver {
             abi: None,
             seeded_param_is_public: None,
             entry_blob_layout: None,
-            entry_columns: None,
+            entry_column_layout: None,
             draw_cfg,
             main_is_unconstrained: false,
             logup_soundness: DEFAULT_LOGUP_SOUNDNESS_BITS,
@@ -756,8 +758,8 @@ impl Driver {
             .max_limb_bits
             .unwrap_or_else(|| witness_limb_bits(ssa.field()));
 
-        let mut pass_manager = PassManager::new(
-            "witness_spilling".to_string(),
+        let mut representation = PassManager::new(
+            "witness_representation".to_string(),
             self.draw_cfg,
             vec![
                 Box::new(InstructionLowering::pure_bit_decompositions()),
@@ -794,11 +796,24 @@ impl Driver {
                 Box::new(DCE::new(dead_code_elimination::Config::pre_r1c())),
                 Box::new(InstructionLowering::witness_array_access()),
                 Box::new(InstructionLowering::slice_select()),
-                Box::new(SplitWitnessWrites::new()),
+                Box::new(RemoveUnreachableFunctions::new()),
                 // Immediately before the lowerings that read an integer's width: a witnessed value
                 // too wide for one field element becomes its limbs here, and every lowering below
                 // this sees limbs it can work with.
                 Box::new(WideWitnessInts::new(max_limb_bits)),
+            ],
+        );
+        representation.set_debug_output_dir(self.get_debug_output_dir().clone());
+        representation
+            .run(&mut ssa)
+            .map_err(|failures| self.pass_failed(failures))?;
+
+        let entry_column_layout = lay_out_entry_columns(&mut ssa);
+
+        let mut pass_manager = PassManager::new(
+            "witness_spilling".to_string(),
+            self.draw_cfg,
+            vec![
                 // After the representation, so a value it carries as limbs has already had its
                 // narrowing rewritten into a recombination.
                 Box::new(InstructionLowering::witness_narrowing_casts()),
@@ -837,6 +852,7 @@ impl Driver {
         pass_manager
             .run(&mut ssa)
             .map_err(|failures| self.pass_failed(failures))?;
+        self.entry_column_layout = Some(entry_column_layout);
         self.witness_spilled_ssa = Some(ssa);
         Ok(())
     }
@@ -896,8 +912,6 @@ impl Driver {
             1
         };
 
-        // Captured before `seal` consumes `r1cs_gen`: where the wrapper's writes landed.
-        self.entry_columns = Some(self.resolve_entry_columns(r1cs_gen.entry_columns()));
         let (r1cs, profile) = match r1cs_gen.seal_with_profile(logup_repetitions) {
             Ok((r1cs, profile)) => (r1cs, Some(profile)),
             Err(error) => (error.into_r1cs(), None),
@@ -982,54 +996,27 @@ impl Driver {
             .collect()
     }
 
-    /// A parameter without recorded columns was elided, which only a private one may be.
-    fn resolve_entry_columns(&self, recorded: &BTreeMap<Arc<str>, Vec<usize>>) -> EntryColumns {
-        let blob = self
-            .entry_blob_layout
-            .as_ref()
-            .expect("prepare_entry_point records the entry blob layout before R1CS generation");
-        let run_of = |origin: String, width: usize, what: &str| -> Option<usize> {
-            let columns = recorded.get(synthetic_file(origin).as_str())?;
-            if columns.len() != width {
-                ice!(
-                    "{what} occupies {} witness columns but flattens to {width}",
-                    columns.len()
-                );
-            }
-            if !columns.windows(2).all(|pair| pair[1] == pair[0] + 1) {
-                ice!("{what} occupies non-contiguous witness columns {columns:?}");
-            }
-            columns.first().copied()
-        };
-        let params = blob
-            .params
-            .iter()
-            .enumerate()
-            .map(|(index, slot)| {
-                let width = blob.param_column_count(index);
-                let column = run_of(
-                    entry_param_origin(index),
-                    width,
-                    &format!("entry parameter {index}"),
-                );
-                if column.is_none() && width != 0 && slot.public {
-                    ice!("public entry parameter {index} has no witness columns");
-                }
-                column
-            })
-            .collect();
-        let returns = blob.return_columns().and_then(|width| {
-            let column = run_of(ENTRY_RETURN_ORIGIN.to_string(), width, "the return");
-            if column.is_none() && width != 0 {
-                ice!("the computed return has no witness columns");
-            }
-            column
-        });
-        EntryColumns { params, returns }
+    /// The entry point's witness columns.
+    pub fn entry_column_layout(&self) -> Option<&EntryColumnLayout> {
+        self.entry_column_layout.as_ref()
     }
 
-    pub fn entry_columns(&self) -> Option<&EntryColumns> {
-        self.entry_columns.as_ref()
+    /// The columns of the parameter at `index`.
+    fn param_columns(&self, layout: &EntryColumnLayout, index: usize) -> Range<usize> {
+        layout.columns(EntrySlot::Param(index)).unwrap_or_default()
+    }
+
+    /// Where each parameter and the return start in [`Self::entry_column_layout`].
+    pub fn entry_columns(&self) -> Option<EntryColumns> {
+        let layout = self.entry_column_layout.as_ref()?;
+        let blob = self.entry_blob_layout.as_ref()?;
+        let start = |columns: Range<usize>| (!columns.is_empty()).then_some(columns.start);
+        Some(EntryColumns {
+            params: (0..blob.params.len())
+                .map(|index| start(self.param_columns(layout, index)))
+                .collect(),
+            returns: layout.columns(EntrySlot::Return).and_then(start),
+        })
     }
 
     /// Compiles the program (both the witgen and AD entry points) into a single VM binary.
@@ -1124,9 +1111,9 @@ impl Driver {
                 "entry blob layout not captured; run make_struct_access_static first".to_string(),
             )
         })?;
-        let columns = self.entry_columns.as_ref().ok_or_else(|| {
+        let layout = self.entry_column_layout.as_ref().ok_or_else(|| {
             Error::WitnessManifest(
-                "entry columns not recorded; run generate_r1cs first".to_string(),
+                "entry columns not laid out; run spill_witness first".to_string(),
             )
         })?;
         // With one slot per parameter, each as wide as its parameter, the blob's total agrees too.
@@ -1146,12 +1133,16 @@ impl Driver {
                 )));
             }
         }
-        let returns = match (blob.return_columns(), abi.return_type.as_ref()) {
-            (Some(len), Some(ret)) => Some(ReturnSlot {
-                column_start: columns.returns,
-                len,
-                visibility: abi_visibility(ret.visibility),
-            }),
+        let start = |columns: &Range<usize>| (!columns.is_empty()).then_some(columns.start);
+        let returns = match (&blob.returns, abi.return_type.as_ref()) {
+            (Some(_), Some(ret)) => {
+                let columns = layout.columns(EntrySlot::Return).unwrap_or_default();
+                Some(ReturnSlot {
+                    column_start: start(&columns),
+                    len: columns.len(),
+                    visibility: abi_visibility(ret.visibility),
+                })
+            }
             (None, None) => None,
             _ => {
                 return Err(Error::WitnessManifest(
@@ -1163,13 +1154,15 @@ impl Driver {
             parameters: abi
                 .parameters
                 .iter()
-                .zip(&columns.params)
                 .enumerate()
-                .map(|(index, (param, column_start))| ManifestParam {
-                    name: param.name.clone(),
-                    visibility: abi_visibility(param.visibility),
-                    columns: blob.param_column_count(index),
-                    column_start: *column_start,
+                .map(|(index, param)| {
+                    let columns = self.param_columns(layout, index);
+                    ManifestParam {
+                        name: param.name.clone(),
+                        visibility: abi_visibility(param.visibility),
+                        columns: columns.len(),
+                        column_start: start(&columns),
+                    }
                 })
                 .collect(),
             returns,
@@ -1208,27 +1201,11 @@ impl Driver {
 
     /// Column 0, the surviving parameter columns and the return columns.
     pub fn protected_r1cs_cols(&self) -> Vec<usize> {
-        let blob = self
-            .entry_blob_layout
+        let layout = self
+            .entry_column_layout
             .as_ref()
-            .expect("prepare_entry_point records the entry blob layout");
-        let entry = self
-            .entry_columns
-            .as_ref()
-            .expect("generate_r1cs records the entry columns");
-        let mut columns = vec![0];
-        for (index, start) in entry.params.iter().enumerate() {
-            if let Some(start) = start {
-                columns.extend(*start..*start + blob.param_column_count(index));
-            }
-        }
-        if let Some(start) = entry.returns {
-            let width = blob
-                .return_columns()
-                .expect("return columns have a return width");
-            columns.extend(start..start + width);
-        }
-        columns
+            .expect("spill_witness lays out the entry columns");
+        (0..layout.total_columns()).collect()
     }
 
     /// Builds the final multi-entry-point SSA.

@@ -494,7 +494,7 @@ fn lower_instruction(
         OpCode::WriteWitness {
             result,
             value,
-            pinned,
+            column: None,
         } => {
             let values = components(value_map, *value);
             match result {
@@ -504,7 +504,7 @@ fn lower_instruction(
                         out.push(OpCode::WriteWitness {
                             result: Some(r),
                             value: v,
-                            pinned: *pinned,
+                            column: None,
                         });
                     }
                 }
@@ -513,7 +513,7 @@ fn lower_instruction(
                         out.push(OpCode::WriteWitness {
                             result: None,
                             value: v,
-                            pinned: *pinned,
+                            column: None,
                         });
                     }
                 }
@@ -522,12 +522,16 @@ fn lower_instruction(
         OpCode::WriteWitnesses {
             results,
             values,
+            layout,
             pinned,
+            slot,
         } => {
             out.push(OpCode::WriteWitnesses {
                 results: flat_components(value_map, results),
                 values: flat_components(value_map, values),
+                layout: layout.clone(),
                 pinned: *pinned,
+                slot: *slot,
             });
         }
         OpCode::SlicePush {
@@ -864,6 +868,7 @@ fn verify_op_tuple_free(op: &OpCode, fid: FunctionId, bid: BlockId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compiler::ssa::hlssa::EntrySlot;
 
     fn field() -> Type {
         Type::field()
@@ -982,7 +987,9 @@ mod tests {
             &OpCode::WriteWitnesses {
                 results: vec![ValueId(3), ValueId(4)],
                 values: vec![ValueId(1), ValueId(2)],
+                layout: vec![Type::tuple_of(vec![field(), u32t()]), field()],
                 pinned: true,
+                slot: EntrySlot::Return,
             },
             &value_map,
             &[],
@@ -994,11 +1001,14 @@ mod tests {
                 OpCode::WriteWitnesses {
                     results,
                     values,
+                    layout,
                     pinned: true,
+                    slot: EntrySlot::Return,
                 },
             ] => {
                 assert_eq!(results, &[ValueId(31), ValueId(32), ValueId(4)]);
                 assert_eq!(values, &[ValueId(11), ValueId(12), ValueId(2)]);
+                assert_eq!(layout[0], Type::tuple_of(vec![field(), u32t()]));
             }
             _ => panic!("expected one pinned group, got {:?}", out),
         }

@@ -269,9 +269,10 @@ impl RCInsertion {
                     | OpCode::WriteWitness {
                         result: _,
                         value: _,
-                        pinned: _,
+                        column: _,
                     }
                     | OpCode::WriteWitnesses { .. }
+                    | OpCode::ReserveEntryColumns { .. }
                     | OpCode::NextDCoeff { result: _ }
                     | OpCode::Lookup {
                         target: _,
@@ -310,9 +311,11 @@ impl RCInsertion {
                         currently_live.extend(rcd_inputs);
                         new_instructions.push(instruction)
                     }
+                    // An entry witness's column is a `u32`, which is not counted.
                     OpCode::FreshWitness {
                         result: r,
                         result_type: _,
+                        column: _,
                     } => {
                         // it is possible that fresh_witness is only used for the side effect,
                         // but the actual value is not used.

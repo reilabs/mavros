@@ -1170,7 +1170,7 @@ fn asserted_const_not_substituted_for_excluded_witness_consumer() {
     entry.push_test_instruction(OpCode::WriteWitness {
         result: None,
         value: w,
-        pinned: false,
+        column: None,
     });
     entry.set_terminator(Terminator::Return(vec![]));
 
@@ -1602,7 +1602,7 @@ fn asserted_equal_copy_prop_redirects_witness_machinery_consumer() {
     entry.push_test_instruction(OpCode::WriteWitness {
         result: None,
         value: wb,
-        pinned: false,
+        column: None,
     });
     entry.set_terminator(Terminator::Return(vec![]));
 

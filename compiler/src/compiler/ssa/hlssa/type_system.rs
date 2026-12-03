@@ -330,6 +330,57 @@ impl Type {
         }
     }
 
+    /// How many witness columns a value of this type takes
+    pub fn column_count(&self) -> usize {
+        match &self.expr {
+            TypeExpr::Field | TypeExpr::Int(_) => 1,
+            TypeExpr::Array(inner, size) => inner.column_count() * size,
+            TypeExpr::Tuple(fields) => fields.iter().map(Type::column_count).sum(),
+            TypeExpr::WitnessOf(inner) => inner.column_count(),
+            _ => ice!("a witness column holds no {}", self),
+        }
+    }
+
+    /// The number of values in the type after flattening.
+    pub fn leaf_count(&self) -> usize {
+        match &self.expr {
+            TypeExpr::Tuple(fields) => fields.iter().map(Type::leaf_count).sum(),
+            TypeExpr::Array(inner, _) | TypeExpr::WitnessOf(inner) => inner.leaf_count(),
+            _ => 1,
+        }
+    }
+
+    /// The witness types of the values in the type after flattening, one per leaf.
+    pub fn witness_leaf_types(&self) -> Vec<Type> {
+        match &self.expr {
+            TypeExpr::Tuple(fields) => fields.iter().flat_map(Type::witness_leaf_types).collect(),
+            TypeExpr::Array(inner, size) => inner
+                .witness_leaf_types()
+                .into_iter()
+                .map(|element| element.array_of(*size))
+                .collect(),
+            TypeExpr::WitnessOf(inner) => inner.witness_leaf_types(),
+            _ => vec![Type::witness_of(self.clone())],
+        }
+    }
+
+    /// The type an entry parameter of this type is written as.
+    pub fn hint_type(&self, field: FieldConfig) -> Type {
+        match &self.expr {
+            TypeExpr::Int(bits) if *bits <= field.multi_cell_int_bits() => Type::field(),
+            TypeExpr::Field | TypeExpr::Int(_) => self.clone(),
+            TypeExpr::Array(inner, size) => inner.hint_type(field).array_of(*size),
+            TypeExpr::Tuple(element_types) => Type::tuple_of(
+                element_types
+                    .iter()
+                    .map(|typ| typ.hint_type(field))
+                    .collect(),
+            ),
+            TypeExpr::WitnessOf(inner) => inner.hint_type(field),
+            _ => todo!("Not implemented yet"),
+        }
+    }
+
     // --- WitnessOf helpers ---
 
     /// Returns the inner type if this is WitnessOf, panics otherwise.

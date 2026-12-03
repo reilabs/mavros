@@ -434,8 +434,7 @@ impl<F: HarnessField> Compiled<F> {
         let r1cs = driver.generate_r1cs::<F>()?;
         let entry_columns = driver
             .entry_columns()
-            .cloned()
-            .expect("generate_r1cs records the entry columns");
+            .expect("spill_witness lays out the entry columns");
         let artifact = driver.compile_bytecode_artifact(CodeGenOptions {
             // The VM checks constraints as it runs, so a disagreement shows up first as a trap
             // rather than later as a wrong witness.

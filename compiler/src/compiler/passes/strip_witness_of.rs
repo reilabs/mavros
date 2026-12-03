@@ -143,6 +143,7 @@ impl StripWitnessOf {
             | OpCode::ToRadix { .. }
             | OpCode::MemOp { .. }
             | OpCode::WriteWitness { .. }
+            | OpCode::ReserveEntryColumns { .. }
             | OpCode::NextDCoeff { .. }
             | OpCode::BumpD { .. }
             | OpCode::Constrain { .. }
@@ -159,7 +160,7 @@ impl StripWitnessOf {
                 ice!("Found Guard but `LowerGuards` should have removed them")
             }
             OpCode::WriteWitnesses { .. } => {
-                ice!("Found WriteWitnesses but `SplitWitnessWrites` should have split them")
+                ice!("Found WriteWitnesses but `lay_out_entry_columns` should have split them")
             }
         }
     }

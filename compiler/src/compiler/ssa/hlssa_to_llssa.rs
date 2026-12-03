@@ -993,13 +993,26 @@ fn lower_instruction(
             e.constrain(ll_a, ll_b, ll_c);
         }
 
-        OpCode::WriteWitness { result, value, .. } => {
+        OpCode::WriteWitness {
+            result,
+            value,
+            column,
+        } => {
             let ll_value = val_map[value];
-            e.write_witness(ll_value);
+            match column {
+                Some(column) => e.write_witness_at(ll_value, val_map[column]),
+                None => e.write_witness(ll_value),
+            }
             if let Some(result_id) = result {
                 val_map.insert(*result_id, ll_value);
             }
         }
+
+        OpCode::ReserveEntryColumns {
+            count,
+            fresh: false,
+        } => e.reserve_entry_columns_after(*count),
+        OpCode::ReserveEntryColumns { count, fresh: true } => e.ad_reserve_entry_columns(*count),
 
         OpCode::Call {
             results,
@@ -1196,8 +1209,9 @@ fn lower_instruction(
             e.call(bump_fn, vec![ll_var, ll_sens], 0);
         }
 
-        OpCode::FreshWitness { result, .. } => {
-            lower_ad_fresh_witness(e, val_map, *result);
+        OpCode::FreshWitness { result, column, .. } => {
+            let column = column.map(|column| val_map[&column]);
+            lower_ad_fresh_witness(e, val_map, *result, column);
         }
 
         OpCode::MulConst {
@@ -2562,11 +2576,12 @@ fn lower_ad_const_wrap(
     val_map.insert(result, node);
 }
 
-/// Allocate an ADWitnessNode with the next witness index.
+/// Allocate an ADWitnessNode with `column`, an `i32`, or else the next witness index.
 fn lower_ad_fresh_witness(
     e: &mut LLBlockEmitter<'_>,
     val_map: &mut HashMap<ValueId, ValueId>,
     result: ValueId,
+    column: Option<ValueId>,
 ) {
     let node_struct = LLStruct::ad_witness_node();
     let node = e.heap_alloc(node_struct.clone(), None);
@@ -2582,8 +2597,10 @@ fn lower_ad_fresh_witness(
     let tag = e.emit_int_const(32, LLStruct::AD_TAG_WITNESS);
     e.ll_store(tag_ptr, tag);
 
-    // index = next witness index from VM
-    let index = e.ad_fresh_witness();
+    let index = match column {
+        Some(column) => column,
+        None => e.ad_fresh_witness(),
+    };
     let index64 = e.zext(index, 64);
     let idx_ptr = e.struct_field_ptr(node, node_struct, 2);
     e.ll_store(idx_ptr, index64);

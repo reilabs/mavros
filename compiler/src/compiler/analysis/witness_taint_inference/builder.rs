@@ -587,11 +587,11 @@ fn build_instr(builder: &mut GraphBuilder, instr: &OpCode, branch_conditions: &[
                     .add_ge(builder.value_position(*r), Position::top());
             }
         }
+        OpCode::ReserveEntryColumns { .. } => {}
         OpCode::WriteWitnesses { results, .. } => {
             for r in results {
-                builder
-                    .graph
-                    .add_ge(builder.value_position(*r), Position::top());
+                let ty = builder.value_type(*r);
+                builder.add_taint_to_leaves(builder.value_position(*r), Position::top(), ty);
             }
         }
         OpCode::Call {
@@ -782,6 +782,7 @@ fn writes_under_witness_cf(op: &OpCode) -> bool {
         | OpCode::Load { .. }
         | OpCode::WriteWitness { .. }
         | OpCode::WriteWitnesses { .. }
+        | OpCode::ReserveEntryColumns { .. }
         | OpCode::Call { .. }
         | OpCode::ReadGlobal { .. }
         | OpCode::DropGlobal { .. }

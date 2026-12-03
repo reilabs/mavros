@@ -19,7 +19,7 @@ use mavros_wasm_layout::{
     WITGEN_INPUTS_PTR_OFFSET, WITGEN_LOOKUPS_A_PTR_OFFSET, WITGEN_LOOKUPS_B_PTR_OFFSET,
     WITGEN_LOOKUPS_C_PTR_OFFSET, WITGEN_MULTS_CURSOR_PTR_OFFSET, WITGEN_TABLES_CAP_OFFSET,
     WITGEN_TABLES_LEN_OFFSET, WITGEN_TABLES_PTR_OFFSET, WITGEN_VM_STRUCT_SIZE,
-    WITGEN_WITNESS_PTR_OFFSET,
+    WITGEN_WITNESS_BASE_PTR_OFFSET, WITGEN_WITNESS_PTR_OFFSET,
 };
 use wasmtime::{Config, Engine, Linker, Memory, Store, WasmBacktraceDetails};
 
@@ -319,7 +319,9 @@ pub fn run_witgen_loaded_cells<F: MavrosField>(
         let tptr = WITGEN_TABLES_PTR_OFFSET as usize;
         let cct = WITGEN_CURRENT_CNST_TABLES_OFF_OFFSET as usize;
         let cwt = WITGEN_CURRENT_WIT_TABLES_OFF_OFFSET as usize;
+        let w_base = WITGEN_WITNESS_BASE_PTR_OFFSET as usize;
         data[off + w..off + w + 4].copy_from_slice(&witness_ptr.to_le_bytes());
+        data[off + w_base..off + w_base + 4].copy_from_slice(&witness_ptr.to_le_bytes());
         data[off + a..off + a + 4].copy_from_slice(&a_ptr.to_le_bytes());
         data[off + a_base..off + a_base + 4].copy_from_slice(&a_ptr.to_le_bytes());
         data[off + b..off + b + 4].copy_from_slice(&b_ptr.to_le_bytes());

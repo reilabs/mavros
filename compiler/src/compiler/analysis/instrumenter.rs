@@ -1206,6 +1206,16 @@ impl symbolic_executor::Value<CostAnalysis> for SpecSplitValue {
         }
     }
 
+    fn write_witness_at(&self, _column: &Self, ctx: &mut CostAnalysis) -> Self {
+        self.write_witness(None, ctx)
+    }
+
+    fn fresh_witness_at(result_type: &Type, _column: &Self, ctx: &mut CostAnalysis) -> Self {
+        Self::fresh_witness(result_type, ctx)
+    }
+
+    fn reserve_witnesses_at(_count: usize, _ctx: &mut CostAnalysis) {}
+
     fn mem_op(&self, _kind: RefCountOp, _ctx: &mut CostAnalysis) {}
 
     fn spread(&self, value_bits: usize, _instrumenter: &mut CostAnalysis) -> Self {

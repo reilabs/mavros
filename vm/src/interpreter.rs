@@ -473,9 +473,8 @@ fn run_phase1_impl<F: mavros_artifacts::MavrosField>(
         inputs.len(),
         header.entry_blob_cell_count,
     );
-    // The program writes its public parameters to the witness tape with pinned WriteWitness
-    // instructions, then its private ones unpinned, so an unused private parameter may never
-    // reach the tape.
+    // The program writes its parameters to the entry region it reserves at the start of the
+    // witness tape. An unused private parameter may have been elided, and has no columns there.
     let out_wit_post_comm = vec![F::ZERO; witness_layout.post_commitment_size()];
     let mut global_frame = vec![0u64; global_frame_size];
     let mut vm = VM::new_witgen(

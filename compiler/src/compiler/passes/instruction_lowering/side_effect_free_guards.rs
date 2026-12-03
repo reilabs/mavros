@@ -69,6 +69,7 @@ impl LowerSideEffectFreeGuards {
             | OpCode::WriteWitness { .. }
             | OpCode::WriteWitnesses { .. }
             | OpCode::FreshWitness { .. }
+            | OpCode::ReserveEntryColumns { .. }
             | OpCode::NextDCoeff { .. }
             | OpCode::BumpD { .. }
             | OpCode::MulConst { .. }

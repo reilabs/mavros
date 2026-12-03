@@ -426,7 +426,7 @@ pub(super) fn forge_writes(
     let replaced = replace_hints(ssa, |op| match *op {
         OpCode::WriteWitness {
             result: Some(result),
-            pinned,
+            column,
             ..
         } => writes
             .iter()
@@ -434,7 +434,7 @@ pub(super) fn forge_writes(
             .map(|index| OpCode::WriteWitness {
                 result: Some(result),
                 value: forged[index],
-                pinned,
+                column,
             }),
         _ => None,
     });

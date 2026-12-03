@@ -1,5 +1,5 @@
 use super::{
-    super::types::{element_types, flat_limbs, limb_types, limb_widths, paired},
+    super::types::{element_types, flat_limbs, limb_layout, limb_types, limb_widths, paired},
     FunctionTypeInfo, Operands, Rewriter,
 };
 
@@ -427,45 +427,32 @@ impl Rewriter<'_> {
                 }
             }
 
+            OpCode::WriteWitness {
+                column: Some(_), ..
+            }
+            | OpCode::FreshWitness {
+                column: Some(_), ..
+            }
+            | OpCode::ReserveEntryColumns { .. } => {
+                ice!("the entry region is laid out after WideWitnessInts")
+            }
+
             // A whole pure integer written as a witnessed one held as limbs, such as an
             // unconstrained call's answer: each limb is a new column, written from the value and
             // bounded at its width, as nothing else ties the limbs to it.
-            //
-            // A pinned write is an entry point's return, whose limbs take no range check: the
-            // module doc's fourth shape, sound only beside `bind_return_deep`'s equality, so one
-            // anywhere else is refused.
             OpCode::WriteWitness {
                 result: Some(result),
                 value,
-                pinned,
+                column: None,
             } if self.limbs(*value).len() == 1 && self.limbs(*result).len() > 1 => {
-                if *pinned && !self.at_entry_return {
-                    ice!("a pinned write of a wide value outside the entry point's return");
-                }
                 let bits = self
                     .wide_width(*result)
                     .expect("ICE: a write into the representation without a wide result");
                 let widths = limb_widths(bits, self.limb_bits());
-                // A value stripped from a witness in this block, as a witnessed return is, hands
-                // back its limbs, so it is not split again.
-                let read = self
-                    .read_limbs
-                    .get(value)
-                    .filter(|limbs| limbs.len() == widths.len())
-                    .cloned();
                 for (index, (result, width)) in
                     self.limbs(*result).into_iter().zip(widths).enumerate()
                 {
-                    let limb = if *pinned {
-                        let hint = match &read {
-                            Some(limbs) => self.cast(limbs[index], CastTarget::Field),
-                            None => self.limb_hint(*value, bits, index, width),
-                        };
-                        let written = self.pinned_write_witness(hint);
-                        self.relabel(written, width)
-                    } else {
-                        self.witness_limb(*value, bits, index, width, width).0
-                    };
+                    let limb = self.witness_limb(*value, bits, index, width, width).0;
                     self.push(OpCode::Cast {
                         result,
                         value: limb,
@@ -474,10 +461,64 @@ impl Rewriter<'_> {
                 }
             }
 
+            OpCode::WriteWitnesses {
+                results,
+                values,
+                layout,
+                pinned,
+                slot,
+            } => {
+                let mut new_results = Vec::with_capacity(results.len());
+                let mut new_values = Vec::with_capacity(values.len());
+                for (result, value) in results.iter().zip(values) {
+                    let limb_results = self.limbs(*result);
+                    let limb_values = self.limbs(*value);
+                    if limb_values.len() == limb_results.len() {
+                        new_values.extend(limb_values);
+                    } else if limb_values.len() == 1 {
+                        let bits = self
+                            .wide_width(*result)
+                            .expect("ICE: a group write into limbs without a wide result");
+                        let widths = limb_widths(bits, self.limb_bits());
+                        let read = self
+                            .read_limbs
+                            .get(value)
+                            .filter(|limbs| limbs.len() == widths.len())
+                            .cloned();
+                        for (index, width) in widths.into_iter().enumerate() {
+                            let hint = match &read {
+                                Some(limbs) => limbs[index],
+                                None => self.limb_hint_int(*value, bits, index, width),
+                            };
+                            new_values.push(hint);
+                        }
+                    } else {
+                        ice!(
+                            "a group writes {} limbs into {} columns",
+                            limb_values.len(),
+                            limb_results.len()
+                        );
+                    }
+                    new_results.extend(limb_results);
+                }
+                let field = self.field();
+                let limb_bits = self.limb_bits();
+                self.push(OpCode::WriteWitnesses {
+                    results: new_results,
+                    values: new_values,
+                    layout: layout
+                        .iter()
+                        .map(|typ| limb_layout(typ, field, limb_bits))
+                        .collect(),
+                    pinned: *pinned,
+                    slot: *slot,
+                });
+            }
+
             OpCode::WriteWitness {
                 result,
                 value,
-                pinned,
+                column: None,
             } => {
                 let values = self.limbs(*value);
                 let results: Vec<Option<ValueId>> = match result {
@@ -495,7 +536,7 @@ impl Rewriter<'_> {
                     self.push(OpCode::WriteWitness {
                         result,
                         value,
-                        pinned: *pinned,
+                        column: None,
                     });
                 }
             }
@@ -503,6 +544,7 @@ impl Rewriter<'_> {
             OpCode::FreshWitness {
                 result,
                 result_type,
+                column: None,
             } => {
                 let types = limb_types(result_type, self.limb_config());
                 let results = self.limbs(*result);
@@ -517,6 +559,7 @@ impl Rewriter<'_> {
                     self.push(OpCode::FreshWitness {
                         result,
                         result_type,
+                        column: None,
                     });
                 }
             }

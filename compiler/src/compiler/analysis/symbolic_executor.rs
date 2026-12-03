@@ -176,6 +176,9 @@ where
     fn select(&self, if_t: &Self, if_f: &Self, out_type: &Type, ctx: &mut Context) -> Self;
     fn write_witness(&self, tp: Option<&Type>, ctx: &mut Context) -> Self;
     fn fresh_witness(result_type: &Type, ctx: &mut Context) -> Self;
+    fn write_witness_at(&self, column: &Self, ctx: &mut Context) -> Self;
+    fn fresh_witness_at(result_type: &Type, column: &Self, ctx: &mut Context) -> Self;
+    fn reserve_witnesses_at(count: usize, ctx: &mut Context);
     fn mem_op(&self, kind: RefCountOp, ctx: &mut Context);
     fn rangecheck(&self, max_bits: usize, ctx: &mut Context) -> Result<(), AssertionFailure>;
     fn spread(&self, value_bits: usize, ctx: &mut Context) -> Self;
@@ -594,9 +597,19 @@ impl SymbolicExecutor {
                         );
                     }
                     OpCode::WriteWitness {
+                        result,
+                        value,
+                        column: Some(column),
+                    } => {
+                        let written = scope[value].write_witness_at(&scope[column], ctx);
+                        if let Some(result) = result {
+                            scope.insert(*result, written);
+                        }
+                    }
+                    OpCode::WriteWitness {
                         result: r,
                         value: a,
-                        ..
+                        column: None,
                     } => {
                         let a = &scope[a];
                         if let Some(r) = r {
@@ -619,10 +632,22 @@ impl SymbolicExecutor {
                         }
                     }
                     OpCode::FreshWitness {
+                        result,
+                        result_type,
+                        column: Some(column),
+                    } => {
+                        let fresh = V::fresh_witness_at(result_type, &scope[column], ctx);
+                        scope.insert(*result, fresh);
+                    }
+                    OpCode::FreshWitness {
                         result: r,
                         result_type,
+                        column: None,
                     } => {
                         scope.insert(*r, V::fresh_witness(result_type, ctx));
+                    }
+                    OpCode::ReserveEntryColumns { count, fresh: _ } => {
+                        V::reserve_witnesses_at(*count, ctx);
                     }
                     OpCode::Constrain { a, b, c } => {
                         let a = &scope[a];

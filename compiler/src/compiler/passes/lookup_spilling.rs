@@ -967,7 +967,7 @@ mod tests {
                 let OpCode::WriteWitness {
                     result,
                     value,
-                    pinned,
+                    column,
                 } = *instruction
                 else {
                     rewritten.push(instruction);
@@ -1003,7 +1003,7 @@ mod tests {
                     OpCode::WriteWitness {
                         result,
                         value: second_pick,
-                        pinned,
+                        column,
                     },
                 ] {
                     rewritten.push(Located::new(op, location.clone()));

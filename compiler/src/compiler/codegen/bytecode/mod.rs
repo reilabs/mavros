@@ -1408,10 +1408,35 @@ impl CodeGen {
                 hlssa::OpCode::WriteWitness {
                     result: None,
                     value: v,
-                    ..
+                    column: None,
                 } => {
                     emitter.push_field_op(bytecode::FieldOpCode::WriteWitness {
                         val: layouter.get_value(*v),
+                    });
+                }
+                hlssa::OpCode::WriteWitness {
+                    result: None,
+                    value,
+                    column: Some(column),
+                } => {
+                    emitter.push_field_op(bytecode::FieldOpCode::WriteWitnessAt {
+                        val: layouter.get_value(*value),
+                        column: layouter.get_value(*column),
+                    });
+                }
+                hlssa::OpCode::ReserveEntryColumns {
+                    count,
+                    fresh: false,
+                } => {
+                    emitter.push_field_op(bytecode::FieldOpCode::ReserveEntryColumns {
+                        count: *count,
+                    });
+                }
+                hlssa::OpCode::ReserveEntryColumns { count, fresh: true } => {
+                    emitter.push_op(if self.mode == WitnessMode::Verifier {
+                        bytecode::OpCode::VerifierReserveEntryColumns { count: *count }
+                    } else {
+                        bytecode::OpCode::AdReserveEntryColumns { count: *count }
                     });
                 }
                 hlssa::OpCode::ArrayGet {
@@ -1828,6 +1853,7 @@ impl CodeGen {
                 hlssa::OpCode::FreshWitness {
                     result: r,
                     result_type: _,
+                    column: None,
                 } => {
                     if self.mode == WitnessMode::Verifier {
                         emitter.push_field_op(bytecode::FieldOpCode::VerifierReadWitness {
@@ -1836,6 +1862,24 @@ impl CodeGen {
                     } else {
                         emitter.push_op(bytecode::OpCode::FreshWitness {
                             res: layouter.alloc_ptr(*r),
+                        });
+                    }
+                }
+                hlssa::OpCode::FreshWitness {
+                    result,
+                    result_type: _,
+                    column: Some(column),
+                } => {
+                    let column = layouter.get_value(*column);
+                    if self.mode == WitnessMode::Verifier {
+                        emitter.push_field_op(bytecode::FieldOpCode::VerifierReadWitnessAt {
+                            res: layouter.alloc_field(*result),
+                            column,
+                        });
+                    } else {
+                        emitter.push_op(bytecode::OpCode::FreshWitnessAt {
+                            res: layouter.alloc_ptr(*result),
+                            column,
                         });
                     }
                 }
@@ -2241,7 +2285,13 @@ impl EmitterState {
     fn push_op(&mut self, op: bytecode::OpCode) {
         if self.mode == WitnessMode::Verifier {
             assert!(
-                !op.is_field_opcode() && !matches!(op, bytecode::OpCode::FreshWitness { .. }),
+                !op.is_field_opcode()
+                    && !matches!(
+                        op,
+                        bytecode::OpCode::FreshWitness { .. }
+                            | bytecode::OpCode::FreshWitnessAt { .. }
+                            | bytecode::OpCode::AdReserveEntryColumns { .. }
+                    ),
                 "opcode requires a prover execution mode: {op}"
             );
         }
@@ -2273,6 +2323,7 @@ impl EmitterState {
                         | ToBytesBe { .. }
                         | ToBytesLe { .. }
                         | VerifierReadWitness { .. }
+                        | VerifierReadWitnessAt { .. }
                         | VerifierConstant { .. }
                         | VerifierNextCoeff { .. }
                         | VerifierAccumulate { .. }

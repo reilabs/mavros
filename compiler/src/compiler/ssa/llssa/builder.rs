@@ -330,6 +330,24 @@ pub trait LLEmitter {
         self.write_field_cursor(LLStruct::WITGEN_VM_WITNESS, value);
     }
 
+    /// Moves the witness cursor past columns `0..count`
+    fn reserve_entry_columns_after(&mut self, count: usize) {
+        let base_slot = self.witgen_vm_field_ptr(LLStruct::WITGEN_VM_WITNESS_BASE);
+        let base = self.ll_load(base_slot, Type::Ptr);
+        let count = self.emit_int_const(32, count as u64);
+        let past = self.array_elem_ptr(base, LLStruct::field_elem(self.field()), count);
+        let cursor_slot = self.witgen_vm_field_ptr(LLStruct::WITGEN_VM_WITNESS);
+        self.ll_store(cursor_slot, past);
+    }
+
+    /// Writes `value` to a specified witness `column`.
+    fn write_witness_at(&mut self, value: ValueId, column: ValueId) {
+        let base_slot = self.witgen_vm_field_ptr(LLStruct::WITGEN_VM_WITNESS_BASE);
+        let base = self.ll_load(base_slot, Type::Ptr);
+        let target = self.array_elem_ptr(base, LLStruct::field_elem(self.field()), column);
+        self.ll_store(target, value);
+    }
+
     // -- Trap --
 
     fn trap(&mut self) {
@@ -364,6 +382,13 @@ pub trait LLEmitter {
         let old = self.ll_load(target, Type::Struct(LLStruct::field_elem(self.field())));
         let new_value = self.field_arith(FieldArithOp::Add, old, sensitivity);
         self.ll_store(target, new_value);
+    }
+
+    /// Moves the fresh witness index past columns `0..count`, the entry region.
+    fn ad_reserve_entry_columns(&mut self, count: usize) {
+        let slot = self.ad_vm_field_ptr(LLStruct::AD_VM_CURRENT_WIT_OFF);
+        let count = self.emit_int_const(32, count as u64);
+        self.ll_store(slot, count);
     }
 
     fn ad_fresh_witness(&mut self) -> ValueId {

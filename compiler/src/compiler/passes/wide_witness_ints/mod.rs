@@ -21,9 +21,8 @@
 //! arithmetic and lookups. A global holding such a sequence takes a slot per limb sequence.
 //!
 //! The representation is sound because **every limb is bounded** to its declared width when it is
-//! created or modified, by a range check (a boolean constraint at one bit) everywhere but the
-//! pinned write below. `2^h` is invertible mod `p`, so a single unbounded limb would let a prover
-//! solve for any value.
+//! created or modified, by a range check (a boolean constraint at one bit). `2^h` is invertible mod
+//! `p`, so a single unbounded limb would let a prover solve for any value.
 //!
 //! Limbs are created in four shapes:
 //!
@@ -32,14 +31,12 @@
 //!   source value. Without that constraint the limbs would be unrelated to the source.
 //! - **A value that is limbs from the start** (a widening cast, a pure-to-witness injection) has
 //!   no source to agree with, so its limbs are only range-checked.
-//! - **An `IntFromLimbs`** (an entry-point parameter) is its limbs, unchanged. Their emitter,
-//!   `prepare_entry_point`, bounds each one; this pass adds nothing.
-//! - **A pinned write of a wide value** (an entry-point return) writes one column per limb with no
-//!   range check: a check there would interleave its columns with the return's, which must be
-//!   contiguous. `prepare_entry_point::bind_return_deep` asserts the written value equal to the
-//!   returned one, and that equality, lowered limb by limb, ties each column to a bounded limb, or
-//!   to a constant limb of a pure value. A pinned wide write without that equality is unsound, so
-//!   the rewriter refuses one located anywhere but the return binding.
+//! - **An `IntFromLimbs`** is its limbs, unchanged. Their emitter bounds each one; this pass adds
+//!   nothing.
+//! - **A witness write group** (an entry-point parameter or return) writes a wide value as one
+//!   column per limb within the group, whose layout says which leaves are limbs. Splitting the
+//!   group into its columns of the entry region bounds each limb to its width, so this pass adds
+//!   nothing.
 //!
 //! Everything else either moves limbs or, like the bitwise operations, acts on each limb within its
 //! width, so the limbs stay constrained. The exceptions, below, are the carry chain, the product's

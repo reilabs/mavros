@@ -669,7 +669,7 @@ impl symbolic_executor::Value<SpecializationState<'_>> for Val {
                 ctx.emit(OpCode::WriteWitness {
                     result: None,
                     value: self.0,
-                    pinned: false,
+                    column: None,
                 });
                 *self
             }
@@ -681,8 +681,28 @@ impl symbolic_executor::Value<SpecializationState<'_>> for Val {
         ctx.emit(OpCode::FreshWitness {
             result,
             result_type: result_type.clone(),
+            column: None,
         });
         Self(result)
+    }
+
+    // Nothing outside entry writes witnesses at a specified column index. So panic here.
+    fn write_witness_at(&self, _column: &Self, _ctx: &mut SpecializationState) -> Self {
+        ice!("a specialized function writes the entry region")
+    }
+
+    // Nothing outside entry allocates witnesses at a specified column index. So panic here.
+    fn fresh_witness_at(
+        _result_type: &Type,
+        _column: &Self,
+        _ctx: &mut SpecializationState,
+    ) -> Self {
+        ice!("a specialized function writes the entry region")
+    }
+
+    // Nothing outside entry allocates witnesses at a specified column index. So panic here.
+    fn reserve_witnesses_at(_count: usize, _ctx: &mut SpecializationState) {
+        ice!("a specialized function reserves the entry region")
     }
 
     fn mem_op(&self, kind: RefCountOp, ctx: &mut SpecializationState) {

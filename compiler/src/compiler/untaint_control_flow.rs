@@ -903,7 +903,7 @@ impl UntaintControlFlow {
             OpCode::WriteWitness {
                 result: r,
                 value,
-                pinned,
+                column: None,
             } if type_info.is_some() => {
                 let ti = type_info.unwrap();
                 let value_type = ti.get_value_type(value);
@@ -920,7 +920,7 @@ impl UntaintControlFlow {
                     OpCode::WriteWitness {
                         result: r,
                         value: hint,
-                        pinned,
+                        column: None,
                     },
                     location,
                 );
@@ -928,7 +928,9 @@ impl UntaintControlFlow {
             OpCode::WriteWitnesses {
                 results,
                 values,
+                layout,
                 pinned,
+                slot,
             } if type_info.is_some() => {
                 let ti = type_info.unwrap();
                 let mut cast_instrs = Vec::new();
@@ -942,7 +944,7 @@ impl UntaintControlFlow {
                             emit_strip_witness(
                                 value,
                                 value_type,
-                                &value_type.strip_witness(),
+                                &value_type.strip_all_witness(),
                                 &mut builder,
                             )
                         })
@@ -955,7 +957,9 @@ impl UntaintControlFlow {
                     OpCode::WriteWitnesses {
                         results,
                         values: hints,
+                        layout,
                         pinned,
+                        slot,
                     },
                     location,
                 );

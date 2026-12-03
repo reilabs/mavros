@@ -672,10 +672,11 @@ impl Types {
                 function_info.values.insert(*result, result_type);
                 Ok(())
             }
-            OpCode::WriteWitness { result, value, .. } => {
-                let Some(result) = result else {
-                    return Ok(());
-                };
+            OpCode::WriteWitness {
+                result: Some(result),
+                value,
+                ..
+            } => {
                 let witness_type = function_info.values.get(value).ok_or_else(|| {
                     format!("Witness value {:?} not found in type assignments", value)
                 })?;
@@ -685,6 +686,7 @@ impl Types {
                     .insert(*result, Type::witness_of_collapsed(witness_type.clone()));
                 Ok(())
             }
+            OpCode::WriteWitness { result: None, .. } => Ok(()),
             OpCode::WriteWitnesses {
                 results, values, ..
             } => {
@@ -694,19 +696,21 @@ impl Types {
                     })?;
                     function_info
                         .values
-                        .insert(*result, Type::witness_of_collapsed(witness_type.clone()));
+                        .insert(*result, push_witness_of_to_leaves(witness_type.clone()));
                 }
                 Ok(())
             }
             OpCode::FreshWitness {
                 result: r,
                 result_type: tp,
+                column: _,
             } => {
                 function_info
                     .values
                     .insert(*r, Type::witness_of(tp.clone()));
                 Ok(())
             }
+            OpCode::ReserveEntryColumns { .. } => Ok(()),
             OpCode::Constrain { a: _, b: _, c: _ } => Ok(()),
             OpCode::NextDCoeff { result: v } => {
                 function_info.values.insert(*v, Type::field());

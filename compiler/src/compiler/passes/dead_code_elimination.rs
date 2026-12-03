@@ -437,10 +437,16 @@ impl DCE {
             | OpCode::Todo { .. }
             | OpCode::InitGlobal { .. }
             | OpCode::DropGlobal { .. } => true,
-            OpCode::WriteWitness { pinned, .. } | OpCode::WriteWitnesses { pinned, .. } => {
-                self.config.witness_shape_frozen || *pinned
+            OpCode::WriteWitness {
+                column: Some(_), ..
             }
-            OpCode::FreshWitness { .. } => self.config.witness_shape_frozen,
+            | OpCode::FreshWitness {
+                column: Some(_), ..
+            }
+            | OpCode::ReserveEntryColumns { .. } => true,
+            OpCode::WriteWitnesses { pinned, .. } => self.config.witness_shape_frozen || *pinned,
+            OpCode::WriteWitness { column: None, .. }
+            | OpCode::FreshWitness { column: None, .. } => self.config.witness_shape_frozen,
             OpCode::ToBits { .. } | OpCode::ToRadix { .. } => !self.config.witness_shape_frozen,
             OpCode::Load { .. }
             | OpCode::BinaryArithOp { .. }
