@@ -879,8 +879,9 @@ impl Pass for Specializer {
         let mut speculative_ids: HashSet<FunctionId> = HashSet::default();
         let mut accepted_ids: HashSet<FunctionId> = HashSet::default();
 
+        let entry = ssa.get_unique_entrypoint_id();
         for (sig, summary) in summary.functions.iter() {
-            if summary.specialization_total_savings > 0 {
+            if sig.get_fun_id() != entry && summary.specialization_total_savings > 0 {
                 self.try_spec(
                     ssa,
                     store.get::<TypeInfo>(),
