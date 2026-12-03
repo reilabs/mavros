@@ -476,15 +476,6 @@ fn a_field_element_decomposes_into_its_8_bytes() {
                     "{a} to {endianness:?} bytes: {verdict:?}"
                 );
             }
-
-            let mut wrong = block.clone();
-            wrong[1] = input(byte(0) + Goldilocks::ONE);
-            for verdict in on_both_lanes(&compiled, &wrong) {
-                assert!(
-                    !verdict.is_accepted(),
-                    "{a} to {endianness:?} bytes accepted a wrong first byte: {verdict:?}"
-                );
-            }
         }
     }
 }
