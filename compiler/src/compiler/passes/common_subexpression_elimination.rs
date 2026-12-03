@@ -20,9 +20,7 @@ use crate::{
                 OpCode, Radix,
             },
         },
-        util::{
-            ice_non_elided_tuple, ice_unvalidated_assert_constant,
-        },
+        util::{ice_non_elided_tuple, ice_unvalidated_assert_constant},
     },
 };
 

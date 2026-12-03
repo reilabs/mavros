@@ -21,9 +21,7 @@ use crate::{
             Instruction, Located, SourceLocation, Terminator, ValueId,
             hlssa::{CastTarget, HLFunction, HLSSA, OpCode, RefCountOp, Type, TypeExpr},
         },
-        util::{
-            ice_non_elided_tuple, ice_unvalidated_assert_constant,
-        },
+        util::{ice_non_elided_tuple, ice_unvalidated_assert_constant},
     },
 };
 

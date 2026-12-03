@@ -5,10 +5,7 @@ use crate::compiler::{
     analysis::{flow_analysis::FlowAnalysis, types::TypeInfo},
     pass_manager::{Analysis, AnalysisId, AnalysisStore, Pass, PassResult},
     passes::wide_witness_ints::rewriter::lowers_a_gadget,
-    ssa::{
-        BlockId, FunctionId,
-        hlssa::HLSSA,
-    },
+    ssa::{BlockId, FunctionId, hlssa::HLSSA},
 };
 pub struct WideWitnessInts {
     /// The widest limb a value may be cut at.

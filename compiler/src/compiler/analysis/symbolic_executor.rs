@@ -18,9 +18,7 @@ use crate::{
                 SequenceTargetType, SliceOpDir, Type, TypeExpr,
             },
         },
-        util::{
-            ice_non_elided_tuple, ice_unvalidated_assert_constant,
-        },
+        util::{ice_non_elided_tuple, ice_unvalidated_assert_constant},
     },
 };
 

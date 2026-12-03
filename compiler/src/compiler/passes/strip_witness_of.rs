@@ -10,9 +10,7 @@ use crate::compiler::{
     pass_manager::{AnalysisId, AnalysisStore, Pass, PassResult},
     passes::shared::value_replacements::ValueReplacements,
     ssa::hlssa::{HLSSA, OpCode, Type},
-    util::{
-        ice_non_elided_tuple, ice_unvalidated_assert_constant,
-    },
+    util::{ice_non_elided_tuple, ice_unvalidated_assert_constant},
 };
 
 pub struct StripWitnessOf {}
