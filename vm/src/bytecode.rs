@@ -999,6 +999,7 @@ pub struct FwdArrays {
     pub out_c: Tape,
     pub out_a_base: Tape,
     pub algebraic_witness: Tape,
+    pub algebraic_witness_base: Tape,
     pub multiplicities_witness: Tape,
     pub lookups_a: Tape,
     pub lookups_b: Tape,
@@ -1129,6 +1130,7 @@ impl VM {
                     out_c: Tape::of(out_c),
                     out_a_base: Tape::of(out_a),
                     algebraic_witness: Tape::of(algebraic_witness),
+                    algebraic_witness_base: Tape::of(algebraic_witness),
                     multiplicities_witness: Tape::of(multiplicities_witness),
                     lookups_b: Tape::of(lookups_b),
                     lookups_a: Tape::of(lookups_a),
@@ -1715,6 +1717,13 @@ mod def {
         trap(pc, frame, vm)
     }
 
+    /// Returns the first cell of a blob element of `width` at cell `offset`,
+    /// or `None` if the element would not fit in `len`.
+    fn check_element_offset(offset: u64, width: usize, len: usize) -> Option<usize> {
+        let offset = usize::try_from(offset).ok()?;
+        (width <= len && offset <= len - width).then_some(offset)
+    }
+
     #[raw_opcode]
     #[field_opcode]
     fn r1c<F: mavros_artifacts::MavrosField>(
@@ -1753,6 +1762,29 @@ mod def {
         };
         let pc = unsafe { pc.offset(2) };
         (pc, frame)
+    }
+
+    /// Set aside the entry region's witness columns `0..count`.
+    #[opcode]
+    #[field_opcode]
+    fn reserve_entry_columns<F: mavros_artifacts::MavrosField>(count: usize, vm: &mut VM) {
+        let tapes = unsafe { &mut vm.data.as_forward };
+        tapes.algebraic_witness = Tape::of(unsafe { tapes.algebraic_witness_base.at::<F>(count) });
+    }
+
+    /// Writes `val` to a specified `column`.
+    /// Only used to write witnesses in the entry region.
+    #[opcode]
+    #[field_opcode]
+    fn write_witness_at<F: mavros_artifacts::MavrosField>(
+        #[frame] val: F,
+        #[frame] column: u64,
+        vm: &mut VM,
+    ) {
+        let tapes = unsafe { &mut vm.data.as_forward };
+        unsafe {
+            *tapes.algebraic_witness_base.at::<F>(column as usize) = val;
+        }
     }
 
     #[opcode]
@@ -2583,6 +2615,96 @@ mod def {
         (unsafe { pc.offset(6) }, frame)
     }
 
+    /// Decode an `int(bits)` out of a blob of `len` cells, stored inline in the frame starting
+    /// at `source`, from cell `offset`.
+    ///
+    /// Raw so a failed check can halt dispatch before accessing the frame.
+    #[raw_opcode]
+    fn blob_read_int(
+        pc: *const u64,
+        frame: Frame,
+        vm: &mut VM,
+        #[out] res: *mut u64,
+        source: FramePosition,
+        #[frame] offset: u64,
+        bits: usize,
+        len: usize,
+    ) -> (*const u64, Frame) {
+        assert!(bits > 0, "a blob integer is at least one bit wide");
+        let num_limbs = bits.div_ceil(64);
+        let integer_start_idx = match check_element_offset(offset, num_limbs, len) {
+            Some(start) => start,
+            None => {
+                return trap_with_message(
+                    pc,
+                    frame,
+                    vm,
+                    format!(
+                        "blob_read: {num_limbs} cells at {offset} out of bounds for blob of {len}"
+                    ),
+                );
+            }
+        };
+        let num_top_limb_bits = bits - 64 * (num_limbs - 1);
+        let top_limb_value =
+            unsafe { *frame.data.add(source.0 + integer_start_idx + num_limbs - 1) };
+        if num_top_limb_bits < 64 && top_limb_value >> num_top_limb_bits != 0 {
+            return trap_with_message(
+                pc,
+                frame,
+                vm,
+                format!("blob_read: the cells at {offset} hold no int{bits}"),
+            );
+        }
+        unsafe {
+            frame.write_to(res, (source.0 + integer_start_idx) as isize, num_limbs);
+        }
+        (unsafe { pc.offset(6) }, frame)
+    }
+
+    /// Decode a field element out of a blob of `len` cells, stored inline in the frame starting at
+    /// `source`, from its storage cells at cell `offset`.
+    #[raw_opcode]
+    #[field_opcode]
+    fn blob_read_field<F: mavros_artifacts::MavrosField>(
+        pc: *const u64,
+        frame: Frame,
+        vm: &mut VM,
+        #[out] res: *mut F,
+        source: FramePosition,
+        #[frame] offset: u64,
+        len: usize,
+    ) -> (*const u64, Frame) {
+        let num_cells = F::STORAGE_CELLS;
+        let start_idx = match check_element_offset(offset, num_cells, len) {
+            Some(start) => start,
+            None => {
+                return trap_with_message(
+                    pc,
+                    frame,
+                    vm,
+                    format!(
+                        "blob_read: {num_cells} cells at {offset} out of bounds for blob of {len}"
+                    ),
+                );
+            }
+        };
+        let felt_cells =
+            unsafe { std::slice::from_raw_parts(frame.data.add(source.0 + start_idx), num_cells) };
+        match F::from_frame_cells_checked(felt_cells) {
+            Some(element) => unsafe { *res = element },
+            None => {
+                return trap_with_message(
+                    pc,
+                    frame,
+                    vm,
+                    format!("blob_read: the cells at {offset} hold no field element"),
+                );
+            }
+        }
+        (unsafe { pc.offset(5) }, frame)
+    }
+
     /// Raw so an invalid index can halt dispatch before copying or mutating the array.
     #[raw_opcode]
     #[inline(never)]
@@ -2728,6 +2850,22 @@ mod def {
     fn fresh_witness(#[out] res: *mut BoxedValue, vm: &mut VM) {
         let index = unsafe { vm.data.as_ad.current_wit_off as u64 };
         unsafe { vm.data.as_ad.current_wit_off += 1 };
+        ad_witness_at(res, index, vm);
+    }
+
+    /// The AD form of `reserve_entry_columns`.
+    #[opcode]
+    fn ad_reserve_entry_columns(count: usize, vm: &mut VM) {
+        vm.data.as_ad.current_wit_off = count;
+    }
+
+    /// The AD form of `write_witness_at`.
+    #[opcode]
+    fn fresh_witness_at(#[out] res: *mut BoxedValue, #[frame] column: u64, vm: &mut VM) {
+        ad_witness_at(res, column, vm);
+    }
+
+    fn ad_witness_at(res: *mut BoxedValue, index: u64, vm: &mut VM) {
         let val = BoxedValue::alloc(BoxedLayout::ad_witness(), vm);
         let d = val.as_ad_witness();
         unsafe {
@@ -3571,6 +3709,26 @@ mod def {
             std::ptr::copy_nonoverlapping(vm.constants.as_ptr().add(pool_offset), res, size);
         }
     }
+    /// The verifier's form of `reserve_entry_columns`.
+    #[opcode]
+    fn verifier_reserve_entry_columns(count: usize, vm: &mut VM) {
+        vm.data.as_verifier.witness_cursor = count;
+    }
+
+    /// The verifier's form of `write_witness_at`.
+    #[opcode]
+    #[field_opcode]
+    fn verifier_read_witness_at<F: mavros_artifacts::MavrosField>(
+        #[out] res: *mut F,
+        #[frame] column: u64,
+        vm: &mut VM,
+    ) {
+        unsafe {
+            let data = &vm.data.as_verifier;
+            *res = data.w::<F>(column as usize);
+        }
+    }
+
     #[opcode]
     #[field_opcode]
     fn verifier_read_witness<F: mavros_artifacts::MavrosField>(#[out] res: *mut F, vm: &mut VM) {
@@ -3761,8 +3919,8 @@ pub struct Program {
     pub entry_points: Vec<usize>,
     /// The field the program computes over, which every field opcode in it belongs to.
     pub field: FieldId,
-    /// Flattened field count of the witgen entry blob
-    pub entry_blob_field_count: usize,
+    /// Number of cells in the witgen entry blob
+    pub entry_blob_cell_count: usize,
     pub global_frame_size: usize,
     /// Interned constant pool: a flat word buffer holding each distinct multi-cell constant
     /// once. Referenced by `MovConstPool { pool_offset, size }` instead of being re-spilled
@@ -3824,7 +3982,7 @@ impl Program {
         binary.extend_from_slice(&self.constant_pool);
 
         binary.push(self.global_frame_size as u64);
-        binary.push(self.entry_blob_field_count as u64);
+        binary.push(self.entry_blob_cell_count as u64);
 
         // Entry-point table: [num_entries, marker_offset_0, ...]. The offsets are absolute word
         // indices of each entry function's `FUNCTION_MARKER`; they are patched in once function
@@ -3964,7 +4122,7 @@ mod tests {
 
     /// The number of the first Goldilocks copy, `goldilocks_r1c`, which `opcode_numbers_are_pinned`
     /// checks.
-    const FIRST_GOLDILOCKS_OPCODE: usize = 131;
+    const FIRST_GOLDILOCKS_OPCODE: usize = 139;
 
     /// A witgen VM over `F` without tapes.
     fn empty_witgen_vm<F: mavros_artifacts::MavrosField>() -> VM {
@@ -4034,7 +4192,7 @@ mod tests {
                 source_locations: locations,
             }],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };
@@ -4155,7 +4313,7 @@ mod tests {
                 source_locations: locations,
             }],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };
@@ -4245,7 +4403,7 @@ mod tests {
                 source_locations: vec![location("main", 1); 2],
             }],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };
@@ -4291,7 +4449,7 @@ mod tests {
                 code,
             }],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };
@@ -4504,7 +4662,7 @@ mod tests {
                             code,
                         }],
                         entry_points: vec![0],
-                        entry_blob_field_count: 0,
+                        entry_blob_cell_count: 0,
                         global_frame_size: 0,
                         constant_pool: Vec::new(),
                     };
@@ -4589,7 +4747,7 @@ mod tests {
                 source_locations: vec![location("main", 1); 2],
             }],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };
@@ -4653,7 +4811,7 @@ mod tests {
                 source_locations: vec![location("main", 1); 2],
             }],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };
@@ -4746,6 +4904,132 @@ mod tests {
                 frame.pop(&mut vm);
             }
         }
+    }
+
+    /// An integer read copies its words, traps past the blob's end, and traps on a top word with a
+    /// bit at or above its width.
+    #[test]
+    fn a_blob_read_decodes_an_integer_or_traps() {
+        enum Expect {
+            Words(&'static [u64]),
+            PastTheEnd,
+            NoInteger,
+        }
+        // The blob's cells are 10 to 17. Ten is `0b1010`, so it holds an `int4` but no `int3`, and
+        // a top word of sixteen fits five bits but not one.
+        for (offset, bits, expected) in [
+            (0, 64usize, Expect::Words(&[10])),
+            (4, 256, Expect::Words(&[14, 15, 16, 17])),
+            (5, 192, Expect::Words(&[15, 16, 17])),
+            (0, 4, Expect::Words(&[10])),
+            (4, 133, Expect::Words(&[14, 15, 16])),
+            (0, 3, Expect::NoInteger),
+            (4, 129, Expect::NoInteger),
+            (6, 192, Expect::PastTheEnd),
+            (1 << 62, 64, Expect::PastTheEnd),
+            (0, 576, Expect::PastTheEnd),
+        ] {
+            let width = bits.div_ceil(64);
+            let opcode = OpCode::BlobReadInt {
+                res: FramePosition(2),
+                source: FramePosition(16),
+                offset: FramePosition(7),
+                bits,
+                len: 8,
+            };
+            let mut vm = empty_witgen_vm::<Bn254>();
+            let frame = Frame::base_frame(24, &mut vm);
+            unsafe {
+                ptr::write_bytes(frame.data, 0, 24);
+                *frame.data.add(7) = offset;
+                ptr::copy_nonoverlapping(
+                    [10, 11, 12, 13, 14, 15, 16, 17].as_ptr(),
+                    frame.data.add(16),
+                    8,
+                );
+            }
+            let mut binary = Vec::new();
+            opcode.to_binary(&mut binary, &mut Vec::new());
+            let (next_pc, _) = DISPATCH[binary[0] as usize](binary.as_ptr(), frame, &mut vm);
+            let output = unsafe { std::slice::from_raw_parts(frame.data.add(2), width.min(5)) };
+            let message = match expected {
+                Expect::Words(cells) => {
+                    assert!(!vm.trapped, "{opcode}");
+                    assert_eq!(next_pc, unsafe { binary.as_ptr().add(binary.len()) });
+                    assert_eq!(output, cells, "{opcode}");
+                    frame.pop(&mut vm);
+                    continue;
+                }
+                Expect::PastTheEnd => {
+                    format!("blob_read: {width} cells at {offset} out of bounds for blob of 8")
+                }
+                Expect::NoInteger => format!("blob_read: the cells at {offset} hold no int{bits}"),
+            };
+            assert!(vm.trapped, "{opcode}, offset={offset}");
+            assert!(next_pc.is_null());
+            assert_eq!(vm.trap_message.as_deref(), Some(message.as_str()));
+            assert!(output.iter().all(|cell| *cell == 0), "{opcode}");
+            frame.pop(&mut vm);
+        }
+    }
+
+    /// A field read decodes storage cells below the modulus, and traps on any at or past it.
+    #[test]
+    fn a_blob_read_decodes_a_field_element_or_traps() {
+        fn check<F: mavros_artifacts::MavrosField>(
+            pick: fn(FieldOpCode) -> OpCode,
+            cells: &[u64],
+            expected: Option<F>,
+        ) {
+            let opcode = pick(FieldOpCode::BlobReadField {
+                res: FramePosition(2),
+                source: FramePosition(16),
+                offset: FramePosition(7),
+                len: F::STORAGE_CELLS,
+            });
+            let mut vm = empty_witgen_vm::<F>();
+            let frame = Frame::base_frame(24, &mut vm);
+            unsafe {
+                ptr::write_bytes(frame.data, 0, 24);
+                ptr::copy_nonoverlapping(cells.as_ptr(), frame.data.add(16), cells.len());
+            }
+            let mut binary = Vec::new();
+            opcode.to_binary(&mut binary, &mut Vec::new());
+            let (next_pc, _) = DISPATCH[binary[0] as usize](binary.as_ptr(), frame, &mut vm);
+            match expected {
+                Some(element) => {
+                    assert!(!vm.trapped, "{opcode}");
+                    assert_eq!(next_pc, unsafe { binary.as_ptr().add(binary.len()) });
+                    assert_eq!(frame.read_field::<F>(2), element, "{opcode}");
+                }
+                None => {
+                    assert!(vm.trapped, "{opcode}");
+                    assert!(next_pc.is_null());
+                    assert_eq!(
+                        vm.trap_message.as_deref(),
+                        Some("blob_read: the cells at 0 hold no field element")
+                    );
+                }
+            }
+            frame.pop(&mut vm);
+        }
+        fn honest<F: mavros_artifacts::MavrosField>(element: F) -> Vec<u64> {
+            let mut cells = vec![0; F::STORAGE_CELLS];
+            element.to_frame_cells(&mut cells);
+            cells
+        }
+
+        let largest = -<Bn254 as mavros_artifacts::MavrosField>::ONE;
+        check(FieldOpCode::bn254, &honest(largest), Some(largest));
+        let modulus = <Bn254 as ark_ff::PrimeField>::MODULUS.0;
+        check::<Bn254>(FieldOpCode::bn254, &modulus, None);
+        check::<Bn254>(FieldOpCode::bn254, &[u64::MAX; 4], None);
+
+        let largest = -Goldilocks::ONE;
+        check(FieldOpCode::goldilocks, &honest(largest), Some(largest));
+        let modulus = mavros_artifacts::field::goldilocks::MODULUS;
+        check::<Goldilocks>(FieldOpCode::goldilocks, &[modulus], None);
+        check::<Goldilocks>(FieldOpCode::goldilocks, &[u64::MAX], None);
     }
 
     #[test]
@@ -4854,6 +5138,25 @@ mod tests {
                 index: P(2),
                 stride: 4,
                 len: 2,
+            },
+            OpCode::BlobReadInt {
+                res: P(10),
+                source: P(6),
+                offset: P(2),
+                bits: 256,
+                len: 8,
+            },
+            OpCode::Bn254BlobReadField {
+                res: P(10),
+                source: P(6),
+                offset: P(2),
+                len: 8,
+            },
+            OpCode::GoldilocksBlobReadField {
+                res: P(10),
+                source: P(6),
+                offset: P(2),
+                len: 8,
             },
             OpCode::AssertEqInt { a: P(2), b: P(2) },
             OpCode::AssertEqInt128 { a: P(2), b: P(2) },
@@ -4993,7 +5296,7 @@ mod tests {
     #[test]
     fn opcode_numbers_are_pinned() {
         assert_eq!(
-            PROGRAM_FORMAT_VERSION, 5,
+            PROGRAM_FORMAT_VERSION, 6,
             "the format version these numbers belong to"
         );
         let pinned: &[(usize, &str)] = &[
@@ -5004,175 +5307,187 @@ mod tests {
             (4, "trap"),
             (5, "bn254_r1c"),
             (6, "bn254_write_witness"),
-            (7, "nop"),
-            (8, "mov_const"),
-            (9, "mov_frame"),
-            (10, "write_ptr"),
-            (11, "add_int"),
-            (12, "sub_int"),
-            (13, "mul_int"),
-            (14, "add_int128"),
-            (15, "sub_int128"),
-            (16, "mul_int128"),
-            (17, "udiv_int"),
-            (18, "urem_int"),
-            (19, "sdiv_int"),
-            (20, "srem_int"),
-            (21, "udiv_int128"),
-            (22, "urem_int128"),
-            (23, "sdiv_int128"),
-            (24, "srem_int128"),
-            (25, "and_int"),
-            (26, "or_int"),
-            (27, "xor_int"),
-            (28, "and_int128"),
-            (29, "or_int128"),
-            (30, "xor_int128"),
-            (31, "shl_int"),
-            (32, "ushr_int"),
-            (33, "ashr_int"),
-            (34, "shl_int128"),
-            (35, "ushr_int128"),
-            (36, "ashr_int128"),
-            (37, "not_int"),
-            (38, "not_int128"),
-            (39, "eq_int"),
-            (40, "ult_int"),
-            (41, "eq_int128"),
-            (42, "bn254_eq_field"),
-            (43, "bn254_lt_field"),
-            (44, "ult_int128"),
-            (45, "slt_int"),
-            (46, "slt_int128"),
-            (47, "truncate_int"),
-            (48, "truncate_int128"),
-            (49, "add_intn"),
-            (50, "sub_intn"),
-            (51, "mul_intn"),
-            (52, "udiv_intn"),
-            (53, "urem_intn"),
-            (54, "sdiv_intn"),
-            (55, "srem_intn"),
-            (56, "and_intn"),
-            (57, "or_intn"),
-            (58, "xor_intn"),
-            (59, "not_intn"),
-            (60, "shl_intn"),
-            (61, "ushr_intn"),
-            (62, "ashr_intn"),
-            (63, "eq_intn"),
-            (64, "ult_intn"),
-            (65, "slt_intn"),
-            (66, "cast_intn"),
-            (67, "bn254_add_field"),
-            (68, "bn254_sub_field"),
-            (69, "bn254_div_field"),
-            (70, "bn254_mul_field"),
-            (71, "bn254_cast_field_to_int"),
-            (72, "bn254_cast_field_to_int128"),
-            (73, "bn254_cast_int_to_field"),
-            (74, "bn254_cast_int128_to_field"),
-            (75, "bn254_cast_field_to_intn"),
-            (76, "bn254_cast_intn_to_field"),
-            (77, "array_alloc"),
-            (78, "array_alloc_from_frame"),
-            (79, "array_alloc_repeated"),
-            (80, "ref_alloc"),
-            (81, "ref_store"),
-            (82, "ref_load"),
-            (83, "array_get"),
-            (84, "blob_get"),
-            (85, "array_set"),
-            (86, "slice_len"),
-            (87, "slice_push"),
-            (88, "inc_rc"),
-            (89, "dec_rc"),
-            (90, "bn254_bump_da"),
-            (91, "bn254_bump_db"),
-            (92, "bn254_bump_dc"),
-            (93, "bn254_next_d_coeff"),
-            (94, "fresh_witness"),
-            (95, "bn254_pure_to_witness_ref"),
-            (96, "bn254_mul_const"),
-            (97, "bn254_add_boxed"),
-            (98, "assert_eq_int"),
-            (99, "assert_eq_int128"),
-            (100, "assert_eq_intn"),
-            (101, "bn254_assert_eq_field"),
-            (102, "bn254_rangecheck"),
-            (103, "bn254_to_bytes_be"),
-            (104, "bn254_to_bytes_le"),
-            (105, "bn254_to_bits_le"),
-            (106, "bn254_to_bits_be"),
-            (107, "spread_u32_to_u64"),
-            (108, "unspread_u64_to_u32"),
-            (109, "spread_intn"),
-            (110, "unspread_intn"),
-            (111, "bn254_spread_lookup_field"),
-            (112, "bn254_dspread_lookup_field"),
-            (113, "bn254_pow2_lookup_field"),
-            (114, "bn254_dpow2_lookup_field"),
-            (115, "bn254_rngchk_field"),
-            (116, "bn254_array_lookup_field"),
-            (117, "bn254_drngchk_field"),
-            (118, "bn254_darray_lookup_field"),
-            (119, "init_global"),
-            (120, "read_global"),
-            (121, "drop_global"),
-            (122, "mov_const_pool"),
-            (123, "bn254_verifier_read_witness"),
-            (124, "bn254_verifier_constant"),
-            (125, "bn254_verifier_next_coeff"),
-            (126, "bn254_verifier_accumulate"),
-            (127, "bn254_verifier_rngchk_field"),
-            (128, "bn254_verifier_spread_lookup_field"),
-            (129, "bn254_verifier_pow2_lookup_field"),
-            (130, "bn254_verifier_array_lookup_field"),
+            (7, "bn254_reserve_entry_columns"),
+            (8, "bn254_write_witness_at"),
+            (9, "nop"),
+            (10, "mov_const"),
+            (11, "mov_frame"),
+            (12, "write_ptr"),
+            (13, "add_int"),
+            (14, "sub_int"),
+            (15, "mul_int"),
+            (16, "add_int128"),
+            (17, "sub_int128"),
+            (18, "mul_int128"),
+            (19, "udiv_int"),
+            (20, "urem_int"),
+            (21, "sdiv_int"),
+            (22, "srem_int"),
+            (23, "udiv_int128"),
+            (24, "urem_int128"),
+            (25, "sdiv_int128"),
+            (26, "srem_int128"),
+            (27, "and_int"),
+            (28, "or_int"),
+            (29, "xor_int"),
+            (30, "and_int128"),
+            (31, "or_int128"),
+            (32, "xor_int128"),
+            (33, "shl_int"),
+            (34, "ushr_int"),
+            (35, "ashr_int"),
+            (36, "shl_int128"),
+            (37, "ushr_int128"),
+            (38, "ashr_int128"),
+            (39, "not_int"),
+            (40, "not_int128"),
+            (41, "eq_int"),
+            (42, "ult_int"),
+            (43, "eq_int128"),
+            (44, "bn254_eq_field"),
+            (45, "bn254_lt_field"),
+            (46, "ult_int128"),
+            (47, "slt_int"),
+            (48, "slt_int128"),
+            (49, "truncate_int"),
+            (50, "truncate_int128"),
+            (51, "add_intn"),
+            (52, "sub_intn"),
+            (53, "mul_intn"),
+            (54, "udiv_intn"),
+            (55, "urem_intn"),
+            (56, "sdiv_intn"),
+            (57, "srem_intn"),
+            (58, "and_intn"),
+            (59, "or_intn"),
+            (60, "xor_intn"),
+            (61, "not_intn"),
+            (62, "shl_intn"),
+            (63, "ushr_intn"),
+            (64, "ashr_intn"),
+            (65, "eq_intn"),
+            (66, "ult_intn"),
+            (67, "slt_intn"),
+            (68, "cast_intn"),
+            (69, "bn254_add_field"),
+            (70, "bn254_sub_field"),
+            (71, "bn254_div_field"),
+            (72, "bn254_mul_field"),
+            (73, "bn254_cast_field_to_int"),
+            (74, "bn254_cast_field_to_int128"),
+            (75, "bn254_cast_int_to_field"),
+            (76, "bn254_cast_int128_to_field"),
+            (77, "bn254_cast_field_to_intn"),
+            (78, "bn254_cast_intn_to_field"),
+            (79, "array_alloc"),
+            (80, "array_alloc_from_frame"),
+            (81, "array_alloc_repeated"),
+            (82, "ref_alloc"),
+            (83, "ref_store"),
+            (84, "ref_load"),
+            (85, "array_get"),
+            (86, "blob_get"),
+            (87, "blob_read_int"),
+            (88, "bn254_blob_read_field"),
+            (89, "array_set"),
+            (90, "slice_len"),
+            (91, "slice_push"),
+            (92, "inc_rc"),
+            (93, "dec_rc"),
+            (94, "bn254_bump_da"),
+            (95, "bn254_bump_db"),
+            (96, "bn254_bump_dc"),
+            (97, "bn254_next_d_coeff"),
+            (98, "fresh_witness"),
+            (99, "ad_reserve_entry_columns"),
+            (100, "fresh_witness_at"),
+            (101, "bn254_pure_to_witness_ref"),
+            (102, "bn254_mul_const"),
+            (103, "bn254_add_boxed"),
+            (104, "assert_eq_int"),
+            (105, "assert_eq_int128"),
+            (106, "assert_eq_intn"),
+            (107, "bn254_assert_eq_field"),
+            (108, "bn254_rangecheck"),
+            (109, "bn254_to_bytes_be"),
+            (110, "bn254_to_bytes_le"),
+            (111, "bn254_to_bits_le"),
+            (112, "bn254_to_bits_be"),
+            (113, "spread_u32_to_u64"),
+            (114, "unspread_u64_to_u32"),
+            (115, "spread_intn"),
+            (116, "unspread_intn"),
+            (117, "bn254_spread_lookup_field"),
+            (118, "bn254_dspread_lookup_field"),
+            (119, "bn254_pow2_lookup_field"),
+            (120, "bn254_dpow2_lookup_field"),
+            (121, "bn254_rngchk_field"),
+            (122, "bn254_array_lookup_field"),
+            (123, "bn254_drngchk_field"),
+            (124, "bn254_darray_lookup_field"),
+            (125, "init_global"),
+            (126, "read_global"),
+            (127, "drop_global"),
+            (128, "mov_const_pool"),
+            (129, "verifier_reserve_entry_columns"),
+            (130, "bn254_verifier_read_witness_at"),
+            (131, "bn254_verifier_read_witness"),
+            (132, "bn254_verifier_constant"),
+            (133, "bn254_verifier_next_coeff"),
+            (134, "bn254_verifier_accumulate"),
+            (135, "bn254_verifier_rngchk_field"),
+            (136, "bn254_verifier_spread_lookup_field"),
+            (137, "bn254_verifier_pow2_lookup_field"),
+            (138, "bn254_verifier_array_lookup_field"),
             // Goldilocks' copies: appended after every declared opcode, so they move whenever
             // an opcode is declared.
-            (131, "goldilocks_r1c"),
-            (132, "goldilocks_write_witness"),
-            (133, "goldilocks_eq_field"),
-            (134, "goldilocks_lt_field"),
-            (135, "goldilocks_add_field"),
-            (136, "goldilocks_sub_field"),
-            (137, "goldilocks_div_field"),
-            (138, "goldilocks_mul_field"),
-            (139, "goldilocks_cast_field_to_int"),
-            (140, "goldilocks_cast_field_to_int128"),
-            (141, "goldilocks_cast_int_to_field"),
-            (142, "goldilocks_cast_int128_to_field"),
-            (143, "goldilocks_cast_field_to_intn"),
-            (144, "goldilocks_cast_intn_to_field"),
-            (145, "goldilocks_bump_da"),
-            (146, "goldilocks_bump_db"),
-            (147, "goldilocks_bump_dc"),
-            (148, "goldilocks_next_d_coeff"),
-            (149, "goldilocks_pure_to_witness_ref"),
-            (150, "goldilocks_mul_const"),
-            (151, "goldilocks_add_boxed"),
-            (152, "goldilocks_assert_eq_field"),
-            (153, "goldilocks_rangecheck"),
-            (154, "goldilocks_to_bytes_be"),
-            (155, "goldilocks_to_bytes_le"),
-            (156, "goldilocks_to_bits_le"),
-            (157, "goldilocks_to_bits_be"),
-            (158, "goldilocks_spread_lookup_field"),
-            (159, "goldilocks_dspread_lookup_field"),
-            (160, "goldilocks_pow2_lookup_field"),
-            (161, "goldilocks_dpow2_lookup_field"),
-            (162, "goldilocks_rngchk_field"),
-            (163, "goldilocks_array_lookup_field"),
-            (164, "goldilocks_drngchk_field"),
-            (165, "goldilocks_darray_lookup_field"),
-            (166, "goldilocks_verifier_read_witness"),
-            (167, "goldilocks_verifier_constant"),
-            (168, "goldilocks_verifier_next_coeff"),
-            (169, "goldilocks_verifier_accumulate"),
-            (170, "goldilocks_verifier_rngchk_field"),
-            (171, "goldilocks_verifier_spread_lookup_field"),
-            (172, "goldilocks_verifier_pow2_lookup_field"),
-            (173, "goldilocks_verifier_array_lookup_field"),
+            (139, "goldilocks_r1c"),
+            (140, "goldilocks_write_witness"),
+            (141, "goldilocks_reserve_entry_columns"),
+            (142, "goldilocks_write_witness_at"),
+            (143, "goldilocks_eq_field"),
+            (144, "goldilocks_lt_field"),
+            (145, "goldilocks_add_field"),
+            (146, "goldilocks_sub_field"),
+            (147, "goldilocks_div_field"),
+            (148, "goldilocks_mul_field"),
+            (149, "goldilocks_cast_field_to_int"),
+            (150, "goldilocks_cast_field_to_int128"),
+            (151, "goldilocks_cast_int_to_field"),
+            (152, "goldilocks_cast_int128_to_field"),
+            (153, "goldilocks_cast_field_to_intn"),
+            (154, "goldilocks_cast_intn_to_field"),
+            (155, "goldilocks_blob_read_field"),
+            (156, "goldilocks_bump_da"),
+            (157, "goldilocks_bump_db"),
+            (158, "goldilocks_bump_dc"),
+            (159, "goldilocks_next_d_coeff"),
+            (160, "goldilocks_pure_to_witness_ref"),
+            (161, "goldilocks_mul_const"),
+            (162, "goldilocks_add_boxed"),
+            (163, "goldilocks_assert_eq_field"),
+            (164, "goldilocks_rangecheck"),
+            (165, "goldilocks_to_bytes_be"),
+            (166, "goldilocks_to_bytes_le"),
+            (167, "goldilocks_to_bits_le"),
+            (168, "goldilocks_to_bits_be"),
+            (169, "goldilocks_spread_lookup_field"),
+            (170, "goldilocks_dspread_lookup_field"),
+            (171, "goldilocks_pow2_lookup_field"),
+            (172, "goldilocks_dpow2_lookup_field"),
+            (173, "goldilocks_rngchk_field"),
+            (174, "goldilocks_array_lookup_field"),
+            (175, "goldilocks_drngchk_field"),
+            (176, "goldilocks_darray_lookup_field"),
+            (177, "goldilocks_verifier_read_witness_at"),
+            (178, "goldilocks_verifier_read_witness"),
+            (179, "goldilocks_verifier_constant"),
+            (180, "goldilocks_verifier_next_coeff"),
+            (181, "goldilocks_verifier_accumulate"),
+            (182, "goldilocks_verifier_rngchk_field"),
+            (183, "goldilocks_verifier_spread_lookup_field"),
+            (184, "goldilocks_verifier_pow2_lookup_field"),
+            (185, "goldilocks_verifier_array_lookup_field"),
         ];
         let actual: Vec<(usize, &str)> = OPCODE_NAMES.iter().copied().enumerate().collect();
         let mismatches: Vec<_> = actual.iter().zip(pinned).filter(|(a, p)| a != p).collect();
@@ -5181,7 +5496,7 @@ mod tests {
             "renumbered opcodes (actual, pinned): {mismatches:?}"
         );
         assert_eq!(actual.len(), pinned.len(), "opcode count changed");
-        assert_eq!(pinned[FIRST_GOLDILOCKS_OPCODE], (131, "goldilocks_r1c"));
+        assert_eq!(pinned[FIRST_GOLDILOCKS_OPCODE], (139, "goldilocks_r1c"));
         assert!(
             !pinned[FIRST_GOLDILOCKS_OPCODE - 1]
                 .1
@@ -5940,7 +6255,7 @@ mod tests {
         ));
         let mut binary = Vec::new();
         opcode.to_binary(&mut binary, &mut Vec::new());
-        assert_eq!(binary, [68, 10, 2, 6]);
+        assert_eq!(binary, [70, 10, 2, 6]);
     }
 
     #[test]
@@ -5972,7 +6287,7 @@ mod tests {
                 },
             ],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };
@@ -6042,7 +6357,7 @@ mod tests {
     #[test]
     fn boxed_layout_encodings_are_pinned() {
         assert_eq!(
-            PROGRAM_FORMAT_VERSION, 5,
+            PROGRAM_FORMAT_VERSION, 6,
             "the format version these encodings belong to"
         );
         let codes = [
@@ -6142,7 +6457,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "unsupported VM program format version Some(1); expected 5")]
+    #[should_panic(expected = "unsupported VM program format version Some(1); expected 6")]
     fn a_binary_of_another_format_version_is_refused() {
         // A version-1 binary, which has no field word.
         parse_program_header(&[PROGRAM_MAGIC, 1, 0, 0, 0, 0, u64::MAX, 0]);
@@ -6188,7 +6503,7 @@ mod tests {
     #[test]
     fn the_program_header_names_its_field() {
         assert_eq!(
-            PROGRAM_FORMAT_VERSION, 5,
+            PROGRAM_FORMAT_VERSION, 6,
             "the format version these codes belong to"
         );
         assert_eq!([FieldId::Bn254.code(), FieldId::Goldilocks.code()], [1, 2]);
@@ -6203,7 +6518,7 @@ mod tests {
                 }],
                 field,
                 entry_points: vec![0],
-                entry_blob_field_count: 0,
+                entry_blob_cell_count: 0,
                 global_frame_size: 0,
                 constant_pool: Vec::new(),
             }
@@ -6229,7 +6544,7 @@ mod tests {
                 source_locations: vec![source_location.clone(), source_location],
             }],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };
@@ -6263,7 +6578,7 @@ mod tests {
                 ],
             }],
             entry_points: vec![0],
-            entry_blob_field_count: 0,
+            entry_blob_cell_count: 0,
             global_frame_size: 0,
             constant_pool: Vec::new(),
         };

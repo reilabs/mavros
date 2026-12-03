@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use num_bigint::BigUint;
 use tracing::{instrument, warn};
@@ -12,10 +12,8 @@ use crate::compiler::{
         symbolic_executor::{self, AssertionFailure, SymbolicExecutor},
         types::TypeInfo,
     },
-    located::synthetic_file_prefix,
-    passes::prepare_entry_point::ENTRY_ORIGIN_PREFIX,
     ssa::{
-        BlockId, FunctionId, SourceLocation,
+        BlockId, FunctionId,
         hlssa::{
             self, ArithGroup, BinaryArithOpKind, CmpKind, HLSSA, Radix, RefCountOp, SliceOpDir,
             Type, TypeExpr,
@@ -469,9 +467,7 @@ pub struct R1CGen<F: MavrosField> {
     tables: Vec<Table<F>>,
     lookups: Vec<LookupConstraint<F>>,
     next_witness: usize,
-    current_entry_origin: Option<Arc<str>>,
-    entry_columns: BTreeMap<Arc<str>, Vec<usize>>,
-    entry_origin_file_prefix: String,
+    entry_region: usize,
     function_names: BTreeMap<FunctionId, String>,
     call_stack: Vec<String>,
     call_stack_ids: Vec<(FlamegraphStackId, FlamegraphStackId)>,
@@ -503,15 +499,7 @@ impl<F: MavrosField> symbolic_executor::Context<Value<F>> for R1CGen<F> {
         None
     }
 
-    fn on_location(&mut self, location: &SourceLocation) {
-        self.current_entry_origin = location
-            .file
-            .starts_with(self.entry_origin_file_prefix.as_str())
-            .then(|| Arc::clone(&location.file));
-    }
-
     fn on_return(&mut self, _returns: &mut [Value<F>], _return_types: &[Type]) {
-        self.current_entry_origin = None;
         if self.profile.is_some() {
             self.pop_profile_frame();
         }
@@ -823,6 +811,11 @@ impl<F: MavrosField> symbolic_executor::Value<R1CGen<F>> for Value<F> {
             .ok_or_else(|| past_the_end(index, data.len()))
     }
 
+    /// R1CS generation runs on a parameterless entry.
+    fn blob_read(&self, _offset: &Self, _out_type: &Type, _ctx: &mut R1CGen<F>) -> Self {
+        ice!("a blob read reached R1CS generation")
+    }
+
     /// As [`Self::array_get`], for a write.
     fn array_set(
         &self,
@@ -1014,9 +1007,29 @@ impl<F: MavrosField> symbolic_executor::Value<R1CGen<F>> for Value<F> {
 
     fn fresh_witness(_result_type: &Type, ctx: &mut R1CGen<F>) -> Self {
         let witness_var = ctx.next_witness();
-        ctx.record_entry_column(witness_var);
         ctx.record_witnesses(1);
         Value::LC(vec![(witness_var, F::from_element(ctx.field().one()))])
+    }
+
+    fn write_witness_at(&self, column: &Self, ctx: &mut R1CGen<F>) -> Self {
+        Self::fresh_witness_at(&Type::field(), column, ctx)
+    }
+
+    fn fresh_witness_at(_result_type: &Type, column: &Self, ctx: &mut R1CGen<F>) -> Self {
+        let witness_var = ctx.entry_column(column);
+        ctx.record_witnesses(1);
+        Value::LC(vec![(witness_var, F::from_element(ctx.field().one()))])
+    }
+
+    fn reserve_witnesses_at(count: usize, ctx: &mut R1CGen<F>) {
+        if ctx.next_witness != 0 {
+            ice!(
+                "the entry region is reserved after {} witness columns",
+                ctx.next_witness
+            );
+        }
+        ctx.next_witness = count;
+        ctx.entry_region = count;
     }
 
     fn mem_op(&self, _kind: RefCountOp, _ctx: &mut R1CGen<F>) {}
@@ -1101,9 +1114,7 @@ impl<F: MavrosField> R1CGen<F> {
             field,
             constraints: vec![],
             next_witness: 0,
-            current_entry_origin: None,
-            entry_columns: BTreeMap::new(),
-            entry_origin_file_prefix: synthetic_file_prefix(ENTRY_ORIGIN_PREFIX),
+            entry_region: 0,
             tables: vec![],
             lookups: vec![],
             function_names: BTreeMap::new(),
@@ -1248,17 +1259,16 @@ impl<F: MavrosField> R1CGen<F> {
         result
     }
 
-    fn record_entry_column(&mut self, column: usize) {
-        if let Some(origin) = &self.current_entry_origin {
-            self.entry_columns
-                .entry(Arc::clone(origin))
-                .or_default()
-                .push(column);
+    /// Check a column of the entry region is in bounds.
+    fn entry_column(&self, column: &Value<F>) -> usize {
+        let column = column.expect_u32() as usize;
+        if column >= self.entry_region {
+            ice!(
+                "a write to column {column} of an entry region of {}",
+                self.entry_region
+            );
         }
-    }
-
-    pub fn entry_columns(&self) -> &BTreeMap<Arc<str>, Vec<usize>> {
-        &self.entry_columns
+        column
     }
 
     /// Whether the program looks anything up, so that sealing emits a LogUp argument.

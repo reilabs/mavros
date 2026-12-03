@@ -182,7 +182,7 @@ mod tests {
                 OpCode::WriteWitness {
                     result: Some(result),
                     value,
-                    pinned: false,
+                    column: None,
                 }
                 .locate(SourceLocation::test()),
             );

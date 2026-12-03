@@ -437,7 +437,21 @@ impl ValueRangeAnalysis {
                 );
             }
 
-            // The witness takes its _hint's_ range, a fact about witness generation, not the
+            // An entry witness takes its type's range.
+            OpCode::WriteWitness {
+                result: Some(result),
+                column: Some(_),
+                ..
+            } => {
+                Self::overwrite(
+                    bounds,
+                    refinements,
+                    *result,
+                    ValueRange::for_type(types.get_value_type(*result), field),
+                    changed,
+                );
+            }
+            // Any other takes its _hint's_ range, a fact about witness generation, not the
             // circuit: `WriteWitness` mints an unconstrained variable. So this is sound only while
             // **every hint is pinned by accompanying constraints**, as `lower_witness_bit_range`
             // (`bit_range.rs`) and `wrap_shifted_product` (`witness_bitwise.rs`) pin theirs. An
@@ -446,16 +460,25 @@ impl ValueRangeAnalysis {
             OpCode::WriteWitness {
                 result: Some(r),
                 value,
-                ..
+                column: None,
             } => {
                 let in_r = range(bounds, *value);
                 Self::set(bounds, refinements, *r, types, field, in_r, changed);
             }
             OpCode::WriteWitness { result: None, .. } => {}
+            OpCode::WriteWitnesses {
+                results, values, ..
+            } => {
+                for (r, value) in results.iter().zip(values) {
+                    let in_r = range(bounds, *value);
+                    Self::set(bounds, refinements, *r, types, field, in_r, changed);
+                }
+            }
 
             OpCode::FreshWitness {
                 result,
                 result_type,
+                column: _,
             } => {
                 Self::overwrite(
                     bounds,

@@ -257,11 +257,11 @@ pub(crate) fn run_single_vm<F: MavrosField>(
                 return None;
             }
         };
-        match interpreter::run(
+        match interpreter::run::<F>(
             &artifact.binary,
             r1cs.witness_layout,
             r1cs.constraints_layout,
-            &interpreter::flatten_param_vec(params),
+            &interpreter::InputValueOrdered::as_cells(params),
             artifact.debug_info.clone(),
         ) {
             Ok(result) => {
@@ -468,16 +468,16 @@ pub(crate) fn run_single_wasm<F: MavrosField>(run: SingleRun<F>) {
             }
         };
 
-        let entry_blob_field_count = driver.entry_blob_field_count();
-        if interpreter::flattened_param_count(params) != entry_blob_field_count {
+        let entry_blob_cells = driver.entry_blob_cells();
+        if interpreter::InputValueOrdered::as_cells(params).len() != entry_blob_cells {
             eprintln!("WASM run error: Unexpected number of inputs supplied");
             emit("END:WITGEN_WASM_RUN:error");
             return None;
         }
 
-        match load(wasm_path).and_then(|loaded| {
-            wasm_host::run_witgen_loaded(loaded, r1cs, params, entry_blob_field_count)
-        }) {
+        match load(wasm_path)
+            .and_then(|loaded| wasm_host::run_witgen_loaded(loaded, r1cs, params, entry_blob_cells))
+        {
             Ok(result) => {
                 if let Some(reason) =
                     declared_return_mismatch(&manifest, &inputs, &result.out_wit_pre_comm)
@@ -596,9 +596,7 @@ pub(crate) fn check_parameter_columns<F: MavrosField>(
     manifest
         .as_ref()
         .map_err(Clone::clone)
-        .and_then(|manifest| {
-            abi_helpers::check_witness_manifest(manifest, params, None, wit_pre_comm)
-        })
+        .and_then(|manifest| manifest.check_witness(params, None, wit_pre_comm))
         .inspect_err(|reason| eprintln!("witness manifest check failed: {reason}"))
         .is_ok()
 }
@@ -612,9 +610,9 @@ pub(crate) fn declared_return_mismatch<F: MavrosField>(
         return None;
     };
     match manifest {
-        Some(Ok(manifest)) => {
-            abi_helpers::check_declared_return(manifest, declared_return, wit_pre_comm).err()
-        }
+        Some(Ok(manifest)) => manifest
+            .check_declared_return(declared_return, wit_pre_comm)
+            .err(),
         Some(Err(reason)) => Some(reason.clone()),
         None => Some("no witness manifest: R1CS generation did not succeed".to_string()),
     }

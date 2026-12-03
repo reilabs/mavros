@@ -5,10 +5,7 @@ use crate::compiler::{
     analysis::{flow_analysis::FlowAnalysis, types::TypeInfo},
     pass_manager::{Analysis, AnalysisId, AnalysisStore, Pass, PassResult},
     passes::wide_witness_ints::rewriter::lowers_a_gadget,
-    ssa::{
-        BlockId, FunctionId,
-        hlssa::{HLSSA, OpCode},
-    },
+    ssa::{BlockId, FunctionId, hlssa::HLSSA},
 };
 pub struct WideWitnessInts {
     /// The widest limb a value may be cut at.
@@ -35,6 +32,7 @@ impl Pass for WideWitnessInts {
         let type_info = store.get::<TypeInfo>();
         let cfg = store.get::<FlowAnalysis>();
         let limb_config = &LimbConfig::of(ssa, type_info, cfg, self.max_limb_bits);
+        ssa.set_witness_limb_bits(limb_config.limb_bits());
         let field = limb_config.field();
         let globals = Globals::split(ssa, limb_config);
 
@@ -57,17 +55,14 @@ impl Pass for WideWitnessInts {
             let value_map = plan_function(ssa, fid, &reachable, type_info, limb_config);
             // A function with no limbs can still hold an operation whose operands each fit an
             // element but whose sum or product does not; the chain, product and division lower
-            // those too, and every pure integer spelled by its limbs is recombined here.
+            // those too.
             let fti = type_info.get_function(fid);
             let lowers_here = || {
                 reachable.iter().any(|bid| {
                     ssa.get_function(fid)
                         .get_block(*bid)
                         .get_instructions()
-                        .any(|op| {
-                            matches!(op, OpCode::IntFromLimbs { .. })
-                                || lowers_a_gadget(op, fti, field)
-                        })
+                        .any(|op| lowers_a_gadget(op, fti, field))
                 })
             };
             let reads_a_moved_global = || {

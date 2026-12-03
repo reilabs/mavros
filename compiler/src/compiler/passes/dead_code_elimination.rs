@@ -437,8 +437,16 @@ impl DCE {
             | OpCode::Todo { .. }
             | OpCode::InitGlobal { .. }
             | OpCode::DropGlobal { .. } => true,
-            OpCode::WriteWitness { pinned, .. } => self.config.witness_shape_frozen || *pinned,
-            OpCode::FreshWitness { .. } => self.config.witness_shape_frozen,
+            OpCode::WriteWitness {
+                column: Some(_), ..
+            }
+            | OpCode::FreshWitness {
+                column: Some(_), ..
+            }
+            | OpCode::ReserveEntryColumns { .. } => true,
+            OpCode::WriteWitnesses { pinned, .. } => self.config.witness_shape_frozen || *pinned,
+            OpCode::WriteWitness { column: None, .. }
+            | OpCode::FreshWitness { column: None, .. } => self.config.witness_shape_frozen,
             OpCode::ToBits { .. } | OpCode::ToRadix { .. } => !self.config.witness_shape_frozen,
             OpCode::Load { .. }
             | OpCode::BinaryArithOp { .. }
@@ -447,6 +455,7 @@ impl DCE {
             | OpCode::Select { .. }
             | OpCode::ArrayGet { .. }
             | OpCode::ArraySet { .. }
+            | OpCode::BlobRead { .. }
             | OpCode::SlicePush { .. }
             | OpCode::SlicePop { .. }
             | OpCode::SliceInsert { .. }
@@ -455,7 +464,6 @@ impl DCE {
             | OpCode::MkSeq { .. }
             | OpCode::MkSeqOfBlob { .. }
             | OpCode::MkRepeated { .. }
-            | OpCode::IntFromLimbs { .. }
             | OpCode::Cast { .. }
             | OpCode::SExt { .. }
             | OpCode::BitRange { .. }

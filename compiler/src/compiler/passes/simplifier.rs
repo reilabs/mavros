@@ -450,7 +450,7 @@ impl Simplifier {
                         target: *value,
                     });
                 }
-                // ValueOf(WriteWitness(_, hint, _)) → hint (the slot's hint value IS what ValueOf
+                // ValueOf(WriteWitness(_, hint)) → hint (the slot's hint value IS what ValueOf
                 // strips back to). Sound by witgen's semantics.
                 if matches!(target, CastTarget::ValueOf)
                     && let Some(ValueDefinition::Instruction(
@@ -459,13 +459,28 @@ impl Simplifier {
                         OpCode::WriteWitness {
                             result: _,
                             value: hint,
-                            pinned: _,
+                            column: None,
                         },
                     )) = defs.get_definition(*value)
                 {
                     return Some(Rewrite::Alias {
                         result: *result,
                         target: *hint,
+                    });
+                }
+                if matches!(target, CastTarget::ValueOf)
+                    && let Some(ValueDefinition::Instruction(
+                        _,
+                        _,
+                        OpCode::WriteWitnesses {
+                            results, values, ..
+                        },
+                    )) = defs.get_definition(*value)
+                    && let Some(index) = results.iter().position(|r| r == value)
+                {
+                    return Some(Rewrite::Alias {
+                        result: *result,
+                        target: values[index],
                     });
                 }
                 None
@@ -525,7 +540,7 @@ impl Simplifier {
             OpCode::WriteWitness {
                 result: Some(result),
                 value,
-                pinned: false,
+                column: None,
             } => {
                 // WriteWitness(ValueOf(x)) → x. The new slot's hint is x's
                 // value, so honest prover fills both identically; merging is

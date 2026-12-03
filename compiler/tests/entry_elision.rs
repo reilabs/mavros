@@ -8,6 +8,7 @@ use mavros_compiler::{
     api,
     compiler::ssa::hlssa::{Type, builder::HLEmitter as _},
 };
+use mavros_int_semantics::IntBits;
 
 /// An unread private parameter gets no column, and the private parameters after it follow the
 /// public one. An unread integer keeps its column, as its range check reads it.
@@ -30,9 +31,12 @@ fn an_unread_private_parameter_gets_no_column() {
             F::ID
         );
 
-        let params: Vec<InputValueOrdered<F>> = [5u64, 9, 6, 7]
-            .map(|value| InputValueOrdered::Field(F::from(value)))
-            .to_vec();
+        let params: Vec<InputValueOrdered<F>> = vec![
+            InputValueOrdered::Field(F::from(5u64)),
+            InputValueOrdered::Int(IntBits::from_u128(8, 9)),
+            InputValueOrdered::Field(F::from(6u64)),
+            InputValueOrdered::Field(F::from(7u64)),
+        ];
         let result = api::run_witgen_from_binary(&mut built.binary, &built.r1cs, &params, None)
             .unwrap_or_else(|error| panic!("{:?}: {error:?}", F::ID));
         assert!(api::check_witgen(&built.r1cs, &result), "{:?}", F::ID);

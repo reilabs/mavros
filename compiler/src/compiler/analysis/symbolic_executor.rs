@@ -18,10 +18,7 @@ use crate::{
                 SequenceTargetType, SliceOpDir, Type, TypeExpr,
             },
         },
-        util::{
-            ice_int_from_limbs_after_wide_witness_ints, ice_non_elided_tuple,
-            ice_unvalidated_assert_constant,
-        },
+        util::{ice_non_elided_tuple, ice_unvalidated_assert_constant},
     },
 };
 
@@ -137,6 +134,7 @@ where
         out_type: &Type,
         ctx: &mut Context,
     ) -> Result<Self, AssertionFailure>;
+    fn blob_read(&self, offset: &Self, out_type: &Type, ctx: &mut Context) -> Self;
     fn sext(&self, from: usize, to: usize, out_type: &Type, ctx: &mut Context) -> Self;
     fn bit_range(&self, offset: usize, width: usize, out_type: &Type, ctx: &mut Context) -> Self;
     fn cast(&self, cast_target: &CastTarget, out_type: &Type, ctx: &mut Context) -> Self;
@@ -175,6 +173,9 @@ where
     fn select(&self, if_t: &Self, if_f: &Self, out_type: &Type, ctx: &mut Context) -> Self;
     fn write_witness(&self, tp: Option<&Type>, ctx: &mut Context) -> Self;
     fn fresh_witness(result_type: &Type, ctx: &mut Context) -> Self;
+    fn write_witness_at(&self, column: &Self, ctx: &mut Context) -> Self;
+    fn fresh_witness_at(result_type: &Type, column: &Self, ctx: &mut Context) -> Self;
+    fn reserve_witnesses_at(count: usize, ctx: &mut Context);
     fn mem_op(&self, kind: RefCountOp, ctx: &mut Context);
     fn rangecheck(&self, max_bits: usize, ctx: &mut Context) -> Result<(), AssertionFailure>;
     fn spread(&self, value_bits: usize, ctx: &mut Context) -> Self;
@@ -494,6 +495,15 @@ impl SymbolicExecutor {
                             .map_err(|error| error.at(location))?;
                         scope.insert(*r, element);
                     }
+                    OpCode::BlobRead {
+                        result,
+                        blob,
+                        offset,
+                        result_type,
+                    } => {
+                        let leaf = scope[blob].blob_read(&scope[offset], result_type, ctx);
+                        scope.insert(*result, leaf);
+                    }
                     OpCode::ArraySet {
                         result: r,
                         array: arr,
@@ -584,9 +594,19 @@ impl SymbolicExecutor {
                         );
                     }
                     OpCode::WriteWitness {
+                        result,
+                        value,
+                        column: Some(column),
+                    } => {
+                        let written = scope[value].write_witness_at(&scope[column], ctx);
+                        if let Some(result) = result {
+                            scope.insert(*result, written);
+                        }
+                    }
+                    OpCode::WriteWitness {
                         result: r,
                         value: a,
-                        ..
+                        column: None,
                     } => {
                         let a = &scope[a];
                         if let Some(r) = r {
@@ -598,11 +618,33 @@ impl SymbolicExecutor {
                             a.write_witness(None, ctx);
                         }
                     }
+                    OpCode::WriteWitnesses {
+                        results, values, ..
+                    } => {
+                        for (r, a) in results.iter().zip(values) {
+                            let a = &scope[a];
+                            let written =
+                                a.write_witness(Some(fn_type_info.get_value_type(*r)), ctx);
+                            scope.insert(*r, written);
+                        }
+                    }
+                    OpCode::FreshWitness {
+                        result,
+                        result_type,
+                        column: Some(column),
+                    } => {
+                        let fresh = V::fresh_witness_at(result_type, &scope[column], ctx);
+                        scope.insert(*result, fresh);
+                    }
                     OpCode::FreshWitness {
                         result: r,
                         result_type,
+                        column: None,
                     } => {
                         scope.insert(*r, V::fresh_witness(result_type, ctx));
+                    }
+                    OpCode::ReserveEntryColumns { count, fresh: _ } => {
+                        V::reserve_witnesses_at(*count, ctx);
                     }
                     OpCode::Constrain { a, b, c } => {
                         let a = &scope[a];
@@ -700,7 +742,6 @@ impl SymbolicExecutor {
                     OpCode::TupleProj { .. }
                     | OpCode::TupleRefProj { .. }
                     | OpCode::MkTuple { .. } => ice_non_elided_tuple(),
-                    OpCode::IntFromLimbs { .. } => ice_int_from_limbs_after_wide_witness_ints(),
                     OpCode::Todo {
                         payload,
                         results,
