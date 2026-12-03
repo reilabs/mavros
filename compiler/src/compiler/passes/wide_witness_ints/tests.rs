@@ -442,9 +442,14 @@ fn the_field_image_of_a_pure_read_is_cast_from_the_limbs_it_was_read_as() {
     );
 }
 
-/// `main(x: int(bits))`, witnessed or pure, writing `x`'s value in a pinned group, as the entry
-/// point writes a parameter or its return.
-fn pinned_group_write_of(field: FieldConfig, bits: usize, witnessed: bool) -> HLSSA {
+/// `main(x: int(bits))`, witnessed or pure, writing `x`'s value in a pinned group for `slot`, as
+/// the entry point writes a parameter or its return.
+fn pinned_group_write_of(
+    field: FieldConfig,
+    bits: usize,
+    witnessed: bool,
+    slot: EntrySlot,
+) -> HLSSA {
     let mut ssa = HLSSA::with_main(field, "main".to_string());
     let main = ssa.get_unique_entrypoint_id();
     let (param, pure, written) = (ssa.fresh_value(), ssa.fresh_value(), ssa.fresh_value());
@@ -473,7 +478,7 @@ fn pinned_group_write_of(field: FieldConfig, bits: usize, witnessed: bool) -> HL
             values: vec![value],
             layout: vec![Type::int(bits)],
             pinned: true,
-            slot: EntrySlot::Return,
+            slot,
         });
         block.terminate_return(vec![]);
     });
@@ -511,7 +516,7 @@ fn a_group_write_of_a_stripped_witness_writes_the_limbs_it_was_stripped_from() {
     for field in fields() {
         let id = field.id();
         let bits = limbed_widths(field)[0];
-        let mut ssa = pinned_group_write_of(field, bits, true);
+        let mut ssa = pinned_group_write_of(field, bits, true, EntrySlot::Return);
         run_pass(&mut ssa);
         let ops = emitted(&ssa);
 
@@ -549,13 +554,26 @@ fn a_group_write_of_a_stripped_witness_writes_the_limbs_it_was_stripped_from() {
     }
 }
 
+/// A parameter's group writes a wide value as its limbs, each bounded where it is written: the
+/// prover chooses them. A return's group bounds none, as its equality with the value bounds it.
 #[test]
 fn a_group_writes_a_wide_value_as_limbs_bounded_where_they_are_written() {
     for field in fields() {
         let id = field.id();
         let bits = limbed_widths(field)[0];
         let widths = limb_widths(bits, witness_limb_bits(field));
-        let mut ssa = pinned_group_write_of(field, bits, false);
+
+        let mut ssa = pinned_group_write_of(field, bits, false, EntrySlot::Return);
+        run_pass(&mut ssa);
+        lay_out_entry_columns(&mut ssa);
+        assert!(
+            !emitted(&ssa)
+                .iter()
+                .any(|op| matches!(op, OpCode::Rangecheck { .. })),
+            "{id:?}: a return's limbs take no range check"
+        );
+
+        let mut ssa = pinned_group_write_of(field, bits, false, EntrySlot::Param(0));
         run_pass(&mut ssa);
         let ops = emitted(&ssa);
         let (_, results, _, layout) = the_group(&ops);

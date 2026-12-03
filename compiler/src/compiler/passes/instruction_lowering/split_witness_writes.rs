@@ -4,7 +4,7 @@ use crate::compiler::{
     ssa::{
         ValueId,
         hlssa::{
-            CastTarget, OpCode, SequenceTargetType, Type, TypeExpr,
+            CastTarget, EntrySlot, OpCode, SequenceTargetType, Type, TypeExpr,
             builder::{HLBlockEmitter, HLEmitter},
         },
     },
@@ -52,9 +52,10 @@ impl InstructionLoweringRule for SplitWitnessWrites {
             base: None,
             offset: columns.start,
         };
+        let bounded = !matches!(slot, EntrySlot::Return);
         for typ in layout {
             let (these, others) = rest.split_at(typ.leaf_count());
-            written.extend(write(b, typ, these, column));
+            written.extend(write(b, typ, these, column, bounded));
             rest = others;
             column.offset += typ.column_count();
         }
@@ -111,6 +112,7 @@ fn write(
     typ: &Type,
     leaves: &[ValueId],
     column: Column,
+    bounded: bool,
 ) -> Vec<ValueId> {
     match &typ.expr {
         TypeExpr::Tuple(fields) => {
@@ -119,13 +121,13 @@ fn write(
             let mut written = Vec::with_capacity(leaves.len());
             for field in fields {
                 let (these, others) = rest.split_at(field.leaf_count());
-                written.extend(write(b, field, these, column));
+                written.extend(write(b, field, these, column, bounded));
                 rest = others;
                 column = column.plus(field.column_count());
             }
             written
         }
-        TypeExpr::WitnessOf(inner) => write(b, inner, leaves, column),
+        TypeExpr::WitnessOf(inner) => write(b, inner, leaves, column, bounded),
         TypeExpr::Array(inner, size) => {
             let initial: Vec<(ValueId, Type)> = inner
                 .witness_leaf_types()
@@ -150,7 +152,7 @@ fn write(
                     base: Some(b.uadd(start, scaled)),
                     offset: 0,
                 };
-                let written = write(b, inner, &elements, element);
+                let written = write(b, inner, &elements, element, bounded);
                 accumulators
                     .iter()
                     .zip(written)
@@ -174,7 +176,9 @@ fn write(
             let written = b.write_witness_at(value, column);
             let written = match width {
                 Some(width) => {
-                    b.rangecheck(written, width);
+                    if bounded {
+                        b.rangecheck(written, width);
+                    }
                     b.cast_to(CastTarget::IntUnchecked(width), written)
                 }
                 None => written,
@@ -219,7 +223,11 @@ mod tests {
     use mavros_artifacts::FieldConfig;
 
     /// `main(a: Field, b: u8)` writes both witnesses in one `WriteWitnesses` instruction.
-    fn grouped_write(use_first_parameter: bool, pinned: bool) -> (HLSSA, Vec<ValueId>) {
+    fn grouped_write(
+        use_first_parameter: bool,
+        pinned: bool,
+        slot: EntrySlot,
+    ) -> (HLSSA, Vec<ValueId>) {
         let mut ssa = HLSSA::with_main(FieldConfig::bn254(), "main".to_string());
         let main = ssa.get_unique_entrypoint_id();
         let mut results = Vec::new();
@@ -232,7 +240,7 @@ mod tests {
                 vec![a, byte],
                 vec![Type::field(), Type::int(8)],
                 pinned,
-                EntrySlot::Param(0),
+                slot,
             );
             if use_first_parameter {
                 e.constrain(results[0], results[0], results[0]);
@@ -316,7 +324,7 @@ mod tests {
 
     #[test]
     fn a_group_of_scalars_splits_into_writes_to_its_columns() {
-        let (mut ssa, _) = grouped_write(false, true);
+        let (mut ssa, _) = grouped_write(false, true, EntrySlot::Param(0));
         let OpCode::WriteWitnesses { values, .. } = &entry_ops(&ssa)[0] else {
             panic!("grouped write should come first");
         };
