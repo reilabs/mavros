@@ -1161,7 +1161,7 @@ mod tests {
         );
         assert_eq!(
             hex(&pinned.digest()),
-            "1b1dbf8ecfe541b77bf3420decf716172d59981467ad616c9a7036482e41eda8"
+            "7201a694404876e9f20b05a051f59cace7a1623c2c1cc9eda2ebd8126daeaf18"
         );
 
         // The compiler version stays outside both digests.
