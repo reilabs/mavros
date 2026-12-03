@@ -21,7 +21,7 @@
 //!
 //! # Witness Layout
 //!
-//! The constant one, each input parameter and the return are each written by one `WriteWitnesses` group
+//! The constant one, each input parameter and the return are each written by one `WriteWitnesses` group;
 //! public parameters and the return are pinned.
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
@@ -29,10 +29,7 @@ use crate::{
     collections::HashMap,
     compiler::{
         pass_manager::{AnalysisStore, Pass, PassResult},
-        passes::{
-            shared::MIN_LOOPED_RUN,
-            wide_witness_ints::{int_limb_widths, multi_cell_int_bits},
-        },
+        passes::{shared::MIN_LOOPED_RUN, wide_witness_ints::multi_cell_int_bits},
         ssa::{
             BlockId, FunctionId, Located, SourceLocation, ValueId,
             hlssa::{
@@ -106,7 +103,7 @@ impl Param for Input {
     }
 }
 
-/// The circuit's reeturn value.
+/// The circuit's return value.
 struct Return;
 
 impl Param for Return {
@@ -750,29 +747,6 @@ impl PrepareEntryPoint {
         e.uadd(base, scaled)
     }
 
-    /// How many field elements a value of `typ` flattens to on `field`, a wide integer cut into
-    /// limbs at the field's default width.
-    ///
-    /// An integer up to [`multi_cell_int_bits`] takes one; a wider one takes one per limb. This is
-    /// a value's elements at the default cut, not its witness columns: those follow the cut
-    /// `WideWitnessInts` chose, and `lay_out_entry_columns` takes them from the program.
-    pub fn flattened_field_count(typ: &Type, field: FieldConfig) -> usize {
-        match &typ.expr {
-            TypeExpr::Field => 1,
-            TypeExpr::Int(size) if *size > multi_cell_int_bits(field) => {
-                int_limb_widths(*size, field).len()
-            }
-            TypeExpr::Int(_) => 1,
-            TypeExpr::Array(inner, size) => Self::flattened_field_count(inner, field) * size,
-            TypeExpr::Tuple(element_types) => element_types
-                .iter()
-                .map(|typ| Self::flattened_field_count(typ, field))
-                .sum(),
-            TypeExpr::WitnessOf(inner) => Self::flattened_field_count(inner, field),
-            _ => todo!("Not implemented yet"),
-        }
-    }
-
     fn get_or_create_prepare_fn(
         typ: &Type,
         ssa: &mut HLSSA,
@@ -944,6 +918,7 @@ mod tests {
     use crate::{
         compiler::{
             Field,
+            passes::wide_witness_ints::int_limb_widths,
             ssa::{DefaultSSAAnnotator, Terminator, hlssa::Constant},
         },
         driver::Driver,

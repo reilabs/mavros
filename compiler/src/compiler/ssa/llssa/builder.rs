@@ -330,7 +330,7 @@ pub trait LLEmitter {
         self.write_field_cursor(LLStruct::WITGEN_VM_WITNESS, value);
     }
 
-    /// Moves the witness cursor past columns `0..count`
+    /// Moves the witness cursor past columns `0..count`.
     fn reserve_entry_columns_after(&mut self, count: usize) {
         let base_slot = self.witgen_vm_field_ptr(LLStruct::WITGEN_VM_WITNESS_BASE);
         let base = self.ll_load(base_slot, Type::Ptr);

@@ -1718,7 +1718,7 @@ mod def {
     }
 
     /// Returns the first cell of a blob element of `width` at cell `offset`,
-    /// or `None` the element would not fit in `len`.
+    /// or `None` if the element would not fit in `len`.
     fn check_element_offset(offset: u64, width: usize, len: usize) -> Option<usize> {
         let offset = usize::try_from(offset).ok()?;
         (width <= len && offset <= len - width).then_some(offset)
@@ -1764,7 +1764,7 @@ mod def {
         (pc, frame)
     }
 
-    /// Set aside the entry region's witness columns `0..count`,
+    /// Set aside the entry region's witness columns `0..count`.
     #[opcode]
     #[field_opcode]
     fn reserve_entry_columns<F: mavros_artifacts::MavrosField>(count: usize, vm: &mut VM) {
@@ -1773,7 +1773,7 @@ mod def {
     }
 
     /// Writes `val` to a specified `column`.
-    /// Only used to write witnesses in the entry region
+    /// Only used to write witnesses in the entry region.
     #[opcode]
     #[field_opcode]
     fn write_witness_at<F: mavros_artifacts::MavrosField>(
@@ -2616,7 +2616,7 @@ mod def {
     }
 
     /// Decode an `int(bits)` out of a blob of `len` cells, stored inline in the frame starting
-    /// at `source`, from  cell `offset`.
+    /// at `source`, from cell `offset`.
     ///
     /// Raw so a failed check can halt dispatch before accessing the frame.
     #[raw_opcode]
@@ -2853,13 +2853,13 @@ mod def {
         ad_witness_at(res, index, vm);
     }
 
-    /// The AD form of `reserve_entry_witnesses`
+    /// The AD form of `reserve_entry_columns`.
     #[opcode]
     fn ad_reserve_entry_columns(count: usize, vm: &mut VM) {
         vm.data.as_ad.current_wit_off = count;
     }
 
-    /// The AD form of `write_entry_witness`.
+    /// The AD form of `write_witness_at`.
     #[opcode]
     fn fresh_witness_at(#[out] res: *mut BoxedValue, #[frame] column: u64, vm: &mut VM) {
         ad_witness_at(res, column, vm);
@@ -3709,13 +3709,13 @@ mod def {
             std::ptr::copy_nonoverlapping(vm.constants.as_ptr().add(pool_offset), res, size);
         }
     }
-    /// The verifier's form of `reserve_entry_witnesses`.
+    /// The verifier's form of `reserve_entry_columns`.
     #[opcode]
     fn verifier_reserve_entry_columns(count: usize, vm: &mut VM) {
         vm.data.as_verifier.witness_cursor = count;
     }
 
-    /// The verifier's form of `write_entry_witness`.
+    /// The verifier's form of `write_witness_at`.
     #[opcode]
     #[field_opcode]
     fn verifier_read_witness_at<F: mavros_artifacts::MavrosField>(

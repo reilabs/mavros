@@ -202,7 +202,7 @@ impl WitnessManifest {
 }
 
 /// The witness columns `value` is written to.
-fn column_values<F: MavrosField>(
+pub fn column_values<F: MavrosField>(
     value: &InputValueOrdered<F>,
     limb_bits: Option<usize>,
 ) -> Result<Vec<F>, String> {

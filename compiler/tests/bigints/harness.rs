@@ -27,7 +27,9 @@ use std::{
     sync::OnceLock,
 };
 
-use mavros_artifacts::{Bn254, FieldConfig, Goldilocks, InputValueOrdered, MavrosField};
+use mavros_artifacts::{
+    Bn254, FieldConfig, Goldilocks, InputValueOrdered, MavrosField, manifest::column_values,
+};
 use mavros_int_semantics::{IntBits, IntOp, Outcome, residue};
 use num_bigint::BigUint;
 use rand::{SeedableRng as _, rngs::StdRng};
@@ -43,19 +45,16 @@ use mavros_compiler::{
             hlssa_to_r1cs::{R1CS, SealedR1CS},
             llssa_to_llvm::WasmCompileOpts,
         },
-        passes::{
-            prepare_entry_point::PrepareEntryPoint,
-            wide_witness_ints::{int_limb_widths, multi_cell_int_bits},
-        },
+        passes::entry_columns::EntryColumnLayout,
         ssa::{
             SourceLocation, ValueId,
             hlssa::{
-                BinaryArithOpKind, HLSSA, Type, TypeExpr,
+                BinaryArithOpKind, EntrySlot, HLSSA, Type, TypeExpr,
                 builder::{HLBlockEmitter, HLEmitter as _, HLSSABuilder},
             },
         },
     },
-    driver::{Driver, EntryColumns, Error as DriverError},
+    driver::{Driver, Error as DriverError},
     vm::{
         bytecode::{DebugInfo, parse_program_header},
         interpreter,
@@ -146,13 +145,38 @@ pub fn input_element<F: HarnessField>(value: &IntBits) -> F {
 }
 
 /// The positional input block in `F`: the entry point's parameters followed by its declared return
-/// values, in declaration order, each flattened by [`input_element`].
+/// values, in declaration order, one element per leaf. An integer is stated whole, however wide:
+/// how a program cuts it into columns is the program's to say.
 #[must_use]
 pub fn input_block<F: HarnessField>(values: &[&IntBits]) -> Vec<InputValueOrdered<F>> {
     values
         .iter()
-        .map(|v| InputValueOrdered::Field(input_element(v)))
+        .map(|value| InputValueOrdered::Int((*value).clone()))
         .collect()
+}
+
+/// The leaves of a `typ` value, each one element of an input block.
+fn leaf_count(typ: &Type) -> usize {
+    match &typ.expr {
+        TypeExpr::Field | TypeExpr::Int(_) => 1,
+        TypeExpr::Array(inner, size) => leaf_count(inner) * size,
+        TypeExpr::Tuple(elements) => elements.iter().map(leaf_count).sum(),
+        TypeExpr::WitnessOf(inner) => leaf_count(inner),
+        _ => panic!("no entry parameter or return is a {typ}"),
+    }
+}
+
+/// The integer an element of an input block states.
+fn block_value<F: HarnessField>(value: &InputValueOrdered<F>) -> BigUint {
+    match value {
+        InputValueOrdered::Field(element) => IntBits::from_field_limbs(
+            element.to_canonical_limbs().as_ref(),
+            F::CONFIG.field_bit_size() as usize,
+        )
+        .into(),
+        InputValueOrdered::Int(pattern) => BigUint::from(pattern),
+        other => panic!("an input block states one element per leaf: {other:?}"),
+    }
 }
 
 // EXECUTION VERDICT
@@ -257,17 +281,20 @@ pub struct Compiled<F: HarnessField> {
     /// Each parameter's type, in signature order.
     param_types: Vec<Type>,
 
-    /// Flattened width of each parameter, in signature order.
-    param_widths: Vec<usize>,
+    /// Each return's type, in signature order.
+    return_types: Vec<Type>,
 
-    /// Flattened width of the parameters: the prefix of a test's input block.
+    /// The parameters' leaves: the elements of a test's input block they take.
     param_width: usize,
 
-    /// Flattened width of the return, which follows the parameters in a test's input block.
+    /// The return's leaves, which follow the parameters' in a test's input block.
     return_width: usize,
 
-    /// Where the parameters and the return landed in the witness.
-    entry_columns: EntryColumns,
+    /// Where the parameters and the return landed in the witness, at the program's cut.
+    entry_columns: EntryColumnLayout,
+
+    /// The width the program cut wide integers' limbs at.
+    limb_bits: Option<usize>,
 
     /// The same program compiled to WASM, when the linker produced a module.
     ///
@@ -415,16 +442,9 @@ impl<F: HarnessField> Compiled<F> {
         // test's input block states both, so it is split at the parameter width.
         let entry = ssa.get_unique_entrypoint();
         let param_types = entry.get_param_types();
-        let param_widths: Vec<usize> = param_types
-            .iter()
-            .map(|typ| PrepareEntryPoint::flattened_field_count(typ, ssa.field()))
-            .collect();
-        let param_width = param_widths.iter().sum::<usize>();
-        let return_width = entry
-            .get_returns()
-            .iter()
-            .map(|typ| PrepareEntryPoint::flattened_field_count(typ, ssa.field()))
-            .sum::<usize>();
+        let return_types = entry.get_returns().to_vec();
+        let param_width = param_types.iter().map(leaf_count).sum::<usize>();
+        let return_width = return_types.iter().map(leaf_count).sum::<usize>();
 
         let mut driver = Driver::from_ssa(ssa, debug_output_dir.clone(), false);
         driver.make_struct_access_static()?;
@@ -433,8 +453,10 @@ impl<F: HarnessField> Compiled<F> {
 
         let r1cs = driver.generate_r1cs::<F>()?;
         let entry_columns = driver
-            .entry_columns()
-            .expect("spill_witness lays out the entry columns");
+            .entry_column_layout()
+            .expect("spill_witness lays out the entry columns")
+            .clone();
+        let limb_bits = driver.witness_limb_bits();
         let artifact = driver.compile_bytecode_artifact(CodeGenOptions {
             // The VM checks constraints as it runs, so a disagreement shows up first as a trap
             // rather than later as a wrong witness.
@@ -454,10 +476,11 @@ impl<F: HarnessField> Compiled<F> {
             scratch,
             wasm,
             param_types,
-            param_widths,
+            return_types,
             param_width,
             return_width,
             entry_columns,
+            limb_bits,
         };
         compiled.assert_the_ad_lane_agrees();
         Ok(compiled)
@@ -523,48 +546,39 @@ impl<F: HarnessField> Compiled<F> {
             .then_some(self.debug_output_dir.as_path())
     }
 
-    /// The witness column input `index` of a test's input block is written to. Every parameter
-    /// of a hand-built program is treated as public, so each has columns; the declared returns
-    /// past the parameters name the columns the program's computed return was written to.
+    /// The witness columns a test's input block is written to, the parameters' then the return's:
+    /// one per leaf while no leaf is a wide integer, which takes one per limb of the program's cut.
     #[must_use]
-    pub fn input_column(&self, index: usize) -> usize {
-        if index < self.param_width {
-            self.param_columns()[index]
-        } else {
-            self.entry_columns
-                .returns
-                .expect("a program with a return writes its return columns")
-                + (index - self.param_width)
-        }
+    pub fn input_columns(&self) -> Vec<usize> {
+        self.param_columns()
+            .into_iter()
+            .chain(self.return_columns())
+            .collect()
+    }
+
+    /// The width the program cut wide integers' limbs at.
+    #[must_use]
+    pub fn limb_bits(&self) -> Option<usize> {
+        self.limb_bits
     }
 
     /// The witness columns the program's computed return was written to; empty for a program
     /// without one.
     #[must_use]
     pub fn return_columns(&self) -> std::ops::Range<usize> {
-        if self.return_width == 0 {
-            return 0..0;
-        }
-        let start = self
-            .entry_columns
-            .returns
-            .expect("a program with a return writes its return columns");
-        start..start + self.return_width
+        self.entry_columns
+            .columns(EntrySlot::Return)
+            .unwrap_or(0..0)
     }
 
-    /// The witness column of each parameter field, in blob order.
+    /// The witness column of each parameter element, in blob order, at the program's cut.
     pub fn param_columns(&self) -> Vec<usize> {
-        self.entry_columns
-            .params
-            .iter()
-            .zip(&self.param_widths)
-            .flat_map(|(start, width)| {
-                // A zero-width parameter has no columns and no `column_start`.
-                if *width == 0 {
-                    return 0..0;
-                }
-                let start = start.expect("every parameter of a hand-built program is pinned");
-                start..start + width
+        (0..self.param_types.len())
+            .flat_map(|index| {
+                // A zero-width parameter has no columns.
+                self.entry_columns
+                    .columns(EntrySlot::Param(index))
+                    .unwrap_or(0..0)
             })
             .collect()
     }
@@ -583,78 +597,62 @@ impl<F: HarnessField> Compiled<F> {
         (self.blob_params(params), declared)
     }
 
-    /// The parameters' blob leaves from a test's per-column values: a field element as itself, an
-    /// integer as its pattern, and a wide integer recombined from its limbs' columns.
+    /// The parameters' blob leaves from a test's leaves: a field element as itself and an integer
+    /// as its pattern.
     ///
     /// # Panics
     ///
-    /// If an integer's value does not fit its width: the blob holds every integer whole, at its
-    /// width, so an out-of-range input has no encoding.
-    fn blob_params(&self, columns: &[InputValueOrdered<F>]) -> Vec<InputValueOrdered<F>> {
-        let mut columns = columns.iter().map(|value| match value {
-            InputValueOrdered::Field(element) => IntBits::from_field_limbs(
-                element.to_canonical_limbs().as_ref(),
-                F::CONFIG.field_bit_size() as usize,
-            )
-            .into(),
-            other => panic!("a test's input block states field elements: {other:?}"),
-        });
+    /// If an integer's value does not fit its width: the blob holds every integer at its width, so
+    /// an out-of-range input has no encoding.
+    fn blob_params(&self, leaves: &[InputValueOrdered<F>]) -> Vec<InputValueOrdered<F>> {
+        let mut leaves = leaves.iter().map(block_value);
         self.param_types
             .iter()
-            .map(|typ| Self::blob_leaf(typ, &mut columns))
+            .map(|typ| Self::blob_leaf(typ, &mut leaves))
             .collect()
     }
 
-    fn blob_leaf(typ: &Type, columns: &mut impl Iterator<Item = BigUint>) -> InputValueOrdered<F> {
-        let mut next = || columns.next().expect("the input block states every column");
+    fn blob_leaf(typ: &Type, leaves: &mut impl Iterator<Item = BigUint>) -> InputValueOrdered<F> {
+        let mut next = || leaves.next().expect("the input block states every leaf");
         match &typ.expr {
             TypeExpr::Field => InputValueOrdered::Field(F::of_biguint(&next())),
             TypeExpr::Int(bits) => {
-                let widths = if *bits > multi_cell_int_bits(F::CONFIG) {
-                    int_limb_widths(*bits, F::CONFIG)
-                } else {
-                    vec![*bits]
-                };
-                let (mut pattern, mut low) = (BigUint::ZERO, 0);
-                for width in widths {
-                    let limb = next();
-                    assert!(
-                        limb.bits() <= width as u64,
-                        "the input {limb} does not fit its {width}-bit column of an int{bits}"
-                    );
-                    pattern |= limb << low;
-                    low += width;
-                }
-                InputValueOrdered::Int(IntBits::from_biguint(*bits, &pattern))
+                let value = next();
+                assert!(
+                    value.bits() <= *bits as u64,
+                    "the input {value} does not fit an int{bits}"
+                );
+                InputValueOrdered::Int(IntBits::from_biguint(*bits, &value))
             }
-            TypeExpr::Array(inner, size) => InputValueOrdered::Vec(
-                (0..*size)
-                    .map(|_| Self::blob_leaf(inner, columns))
-                    .collect(),
-            ),
+            TypeExpr::Array(inner, size) => {
+                InputValueOrdered::Vec((0..*size).map(|_| Self::blob_leaf(inner, leaves)).collect())
+            }
             TypeExpr::Tuple(elements) => InputValueOrdered::Struct(
                 elements
                     .iter()
                     .enumerate()
-                    .map(|(index, element)| (index.to_string(), Self::blob_leaf(element, columns)))
+                    .map(|(index, element)| (index.to_string(), Self::blob_leaf(element, leaves)))
                     .collect(),
             ),
-            TypeExpr::WitnessOf(inner) => Self::blob_leaf(inner, columns),
+            TypeExpr::WitnessOf(inner) => Self::blob_leaf(inner, leaves),
             _ => panic!("no entry parameter is a {typ}"),
         }
     }
 
-    /// Accepts `witness` unless the return columns disagree with `declared`.
+    /// Accepts `witness` unless the return columns disagree with `declared`, which are cut into
+    /// columns as the host cuts them.
     fn judge_return(&self, witness: Vec<F>, declared: &[InputValueOrdered<F>]) -> Verdict<F> {
         if self.return_width == 0 {
             return Verdict::Accepted { witness };
         }
         let actual = witness[self.return_columns()].to_vec();
-        let expected: Vec<F> = declared
+        let mut declared = declared.iter().map(block_value);
+        let expected: Vec<F> = self
+            .return_types
             .iter()
-            .map(|value| match value {
-                InputValueOrdered::Field(field) => *field,
-                other => panic!("a declared return field is a field element: {other:?}"),
+            .flat_map(|typ| {
+                column_values(&Self::blob_leaf(typ, &mut declared), self.limb_bits)
+                    .expect("the program records the cut of its wide return")
             })
             .collect();
         if actual == expected {
@@ -672,7 +670,8 @@ impl<F: HarnessField> Compiled<F> {
         self.run_cells(&InputValueOrdered::as_cells(&params), declared)
     }
 
-    // Generates a witness for `inputs` by running the VM on the blob's raw cells, and judges it.
+    /// Generates a witness for `inputs` by running the VM on the blob's raw cells, and judges it.
+    ///
     /// The counterpart of [`Self::run_wasm_cells`], against the same R1CS.
     pub fn run_cells(&self, cells: &[u64], declared: &[InputValueOrdered<F>]) -> Verdict<F> {
         assert_eq!(

@@ -6,12 +6,14 @@ mod harness;
 use harness::{
     BinaryOpOracle, Compiled, HarnessField, Verdict, bytecode_listing, input_block, main_program,
 };
-use mavros_artifacts::{Bn254, FieldConfig, FieldElement, FieldId, InputValueOrdered};
+use mavros_artifacts::{
+    Bn254, FieldConfig, FieldElement, FieldId, InputValueOrdered, field::limbs::limb_widths,
+};
 use mavros_compiler::{
     compiler::{
         passes::{
             shared::limbs::{widest_injective_int_bits, witness_limb_bits},
-            wide_witness_ints::{int_limb_widths, multi_cell_int_bits},
+            wide_witness_ints::multi_cell_int_bits,
         },
         ssa::{
             SourceLocation, Terminator, ValueId,
@@ -102,9 +104,7 @@ fn assert_every_column_is_pinned<F: HarnessField>(
         .witness()
         .unwrap_or_else(|| panic!("{what}: {verdict:?}"))
         .to_vec();
-    let input_columns: Vec<usize> = (0..inputs.len())
-        .map(|index| compiled.input_column(index))
-        .collect();
+    let input_columns = compiled.input_columns();
 
     for column in 1..witness.len() {
         let steps: &[(F, &str)] = if input_columns.contains(&column) {
@@ -142,7 +142,7 @@ fn assert_changing_an_input_breaks_the_witness<F: HarnessField>(
         .witness()
         .unwrap_or_else(|| panic!("{what}: {verdict:?}"))
         .to_vec();
-    let column = compiled.input_column(index);
+    let column = compiled.input_columns()[index];
     assert_eq!(
         witness[column],
         harness::input_element::<F>(inputs[index]),
@@ -6221,20 +6221,6 @@ fn the_widest_injective_width_is_an_entry_point_parameter() {
     }
 }
 
-/// The limbs of `value` as an `int{width}` on `field`, little-endian.
-fn limbs_in(field: FieldConfig, width: usize, value: &BigUint) -> Vec<IntBits> {
-    let pattern = IntBits::from_biguint(width, value);
-    let mut low = 0;
-    int_limb_widths(width, field)
-        .into_iter()
-        .map(|limb_width| {
-            let limb = pattern.bit_range(low, limb_width);
-            low += limb_width;
-            limb
-        })
-        .collect()
-}
-
 /// Where the wide integer a test's `main` returns comes from.
 #[derive(Clone, Copy, Debug)]
 enum ReturnSource {
@@ -6307,8 +6293,9 @@ fn wide_return_program(
     ssa
 }
 
-/// A `main` return wider than one element carries is published as its limbs, one column each,
-/// wherever the integer sits in the type and wherever it comes from.
+/// A `main` return wider than one element carries is published as its limbs at the program's cut,
+/// one column each, wherever the integer sits in the type and wherever it comes from. The declared
+/// return states the integer whole.
 ///
 /// Each column is bound: moving one alone breaks a constraint, and so does moving `2^w` into a limb
 /// from the one above it, which keeps the value the limbs spell. One column holding the whole
@@ -6325,26 +6312,25 @@ fn check_a_wide_main_return<F: HarnessField>() {
         let wide = Type::int(width);
         // The top bit and the low limb are set, every limb between is zero.
         let value = (BigUint::from(1u8) << (width - 1)) + 5u8;
-        let limbs = limbs_in(field, width, &value);
-        let zeros = limbs_in(field, width, &BigUint::ZERO);
-        let count = limbs.len();
+        let whole = IntBits::from_biguint(width, &value);
+        let zero = IntBits::zero(width);
         for source in [
             ReturnSource::Parameter,
             ReturnSource::Constant,
             ReturnSource::Sum,
             ReturnSource::Hint,
         ] {
-            // The return's elements, and where each wide integer's limbs start among them.
-            for (typ, elements, starts) in [
-                (wide.clone(), limbs.clone(), vec![0]),
+            // The return's leaves, and which of them are wide integers.
+            for (typ, leaves, wide_leaves) in [
+                (wide.clone(), vec![whole.clone()], vec![0]),
                 (
                     wide.clone().array_of(2),
-                    [zeros.clone(), limbs.clone()].concat(),
-                    vec![0, count],
+                    vec![zero.clone(), whole.clone()],
+                    vec![0, 1],
                 ),
                 (
                     Type::tuple_of(vec![Type::int(8), wide.clone()]),
-                    [vec![IntBits::from_u128(8, 3)], limbs.clone()].concat(),
+                    vec![IntBits::from_u128(8, 3), whole.clone()],
                     vec![1],
                 ),
             ] {
@@ -6354,10 +6340,10 @@ fn check_a_wide_main_return<F: HarnessField>() {
                     Compiled::<F>::compile(ssa).unwrap_or_else(|error| panic!("{what}: {error}"));
                 let param = match source {
                     ReturnSource::Constant => vec![],
-                    ReturnSource::Sum => limbs_in(field, width, &(&value - 1u8)),
-                    ReturnSource::Parameter | ReturnSource::Hint => limbs.clone(),
+                    ReturnSource::Sum => vec![IntBits::from_biguint(width, &(&value - 1u8))],
+                    ReturnSource::Parameter | ReturnSource::Hint => vec![whole.clone()],
                 };
-                let block: Vec<&IntBits> = param.iter().chain(&elements).collect();
+                let block: Vec<&IntBits> = param.iter().chain(&leaves).collect();
                 let inputs = input_block::<F>(&block);
                 let verdict = compiled.run(&inputs);
                 assert!(verdict.is_accepted(), "{what}: {verdict:?}");
@@ -6366,8 +6352,13 @@ fn check_a_wide_main_return<F: HarnessField>() {
                 }
 
                 let witness = verdict.witness().unwrap();
+                let widths = limb_widths(width, compiled.limb_bits().expect("{what}: a cut"));
                 let columns = compiled.return_columns();
-                assert_eq!(columns.len(), elements.len(), "{what}");
+                assert_eq!(
+                    columns.len(),
+                    leaves.len() + wide_leaves.len() * (widths.len() - 1),
+                    "{what}: one column per limb of the cut"
+                );
                 for column in columns.clone() {
                     let mut moved = witness.to_vec();
                     moved[column] = moved[column] + F::ONE;
@@ -6376,15 +6367,17 @@ fn check_a_wide_main_return<F: HarnessField>() {
                         "{what}: return column {column} moves alone"
                     );
                 }
-                for start in starts {
-                    for (index, limb) in limbs.iter().enumerate().take(count - 1) {
-                        let column = columns.start + start + index;
+                for &leaf in &wide_leaves {
+                    let wide_before = wide_leaves.iter().filter(|&&before| before < leaf).count();
+                    let start = columns.start + leaf + wide_before * (widths.len() - 1);
+                    for (index, limb_width) in widths.iter().enumerate().take(widths.len() - 1) {
+                        let column = start + index;
                         let mut traded = witness.to_vec();
-                        traded[column] = traded[column] + F::from(1u128 << limb.bits());
+                        traded[column] = traded[column] + F::from(1u128 << limb_width);
                         traded[column + 1] = traded[column + 1] - F::ONE;
                         assert!(
                             compiled.first_unsatisfied_constraint(&traded).is_some(),
-                            "{what}: limb {index} at element {start} trades its place value with \
+                            "{what}: limb {index} of leaf {leaf} trades its place value with \
                              the next"
                         );
                     }
@@ -6394,8 +6387,8 @@ fn check_a_wide_main_return<F: HarnessField>() {
     }
 }
 
-/// A `main` parameter wider than one element carries crosses as its limbs, one input element and
-/// one column each, wherever the integer sits in the type.
+/// A `main` parameter wider than one element carries crosses whole in the input and takes one
+/// column per limb of the program's cut, wherever the integer sits in the type.
 #[test]
 fn a_main_parameter_wider_than_an_element_crosses_as_its_limbs() {
     check_a_wide_main_parameter::<Bn254>();
@@ -6408,18 +6401,21 @@ fn check_a_wide_main_parameter<F: HarnessField>() {
         let wide = Type::int(width);
         // The top 32 bits are `2^31`, the low ones `5`: every limb but the low and the top is zero.
         let value = (BigUint::from(1u8) << (width - 1)) + 5u8;
-        let limbs = limbs_in(field, width, &value);
-        let zeros = limbs_in(field, width, &BigUint::ZERO);
+        let whole = IntBits::from_biguint(width, &value);
+        let zero = IntBits::zero(width);
         let byte = IntBits::from_u128(8, 3);
-        for (typ, elements) in [
-            (wide.clone(), limbs.clone()),
+        // The parameter's leaves, and how many of them are wide integers.
+        for (typ, elements, wide_leaves) in [
+            (wide.clone(), vec![whole.clone()], 1),
             (
                 wide.clone().array_of(2),
-                [zeros.clone(), limbs.clone()].concat(),
+                vec![zero.clone(), whole.clone()],
+                2,
             ),
             (
                 Type::tuple_of(vec![Type::int(8), wide.clone()]),
-                [vec![byte.clone()], limbs.clone()].concat(),
+                vec![byte.clone(), whole.clone()],
+                1,
             ),
         ] {
             let ssa = main_program(field, &[typ.clone()], &[Type::int(32)], |e, params| {
@@ -6438,10 +6434,11 @@ fn check_a_wide_main_parameter<F: HarnessField>() {
             let what = format!("{:?}: main({typ:?})", field.id());
             let compiled =
                 Compiled::<F>::compile(ssa).unwrap_or_else(|error| panic!("{what}: {error}"));
+            let limbs = limb_widths(width, compiled.limb_bits().expect("{what}: a cut")).len();
             assert_eq!(
                 compiled.param_columns().len(),
-                elements.len(),
-                "{what}: one column per input element"
+                elements.len() + wide_leaves * (limbs - 1),
+                "{what}: one column per limb of the cut"
             );
             let answer = IntBits::from_u128(32, 1 << 31);
             let block: Vec<&IntBits> = elements.iter().chain([&answer]).collect();
@@ -6455,8 +6452,8 @@ fn check_a_wide_main_parameter<F: HarnessField>() {
     }
 }
 
-/// Check that entry blob holding a wide integer's words with a bit set above its width is refused,
-/// by both the VM and WASM refuse it as they read it the blob.
+/// Check that an entry blob holding a wide integer's words with a bit set above its width is
+/// refused by both the VM and WASM as they read the blob.
 #[test]
 fn a_wide_integer_with_bits_above_its_width_is_refused_at_the_blob() {
     for width in [129usize, 200] {

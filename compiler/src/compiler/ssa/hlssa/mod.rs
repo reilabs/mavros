@@ -245,7 +245,8 @@ pub enum OpCode {
     WriteWitness {
         result: Option<ValueId>,
         value: ValueId,
-        column: Option<ValueId>, // Columns are fixed for entrypoint assigned witnesses
+        /// Columns are fixed for entrypoint assigned witnesses.
+        column: Option<ValueId>,
     },
     WriteWitnesses {
         results: Vec<ValueId>,

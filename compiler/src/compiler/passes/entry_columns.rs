@@ -98,8 +98,8 @@ impl EntryColumnLayout {
     }
 }
 
-/// Reserve the entry regions columns, split the writes to those columns,
-/// and return the layout fo the columns.
+/// Reserve the entry region's columns, split the writes to those columns,
+/// and return the layout of the columns.
 #[tracing::instrument(skip_all)]
 pub fn lay_out_entry_columns(ssa: &mut HLSSA) -> EntryColumnLayout {
     let layout = reserve(ssa);

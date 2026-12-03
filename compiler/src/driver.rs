@@ -273,7 +273,7 @@ impl Driver {
     /// Builds a driver around an already-constructed [`HLSSA`], bypassing the Noir frontend, so a
     /// feature can be prototyped before the frontend supports it.
     ///
-    /// Such a driver has no [`Self::abi`], so [`Self::entry_blob_field_count`],
+    /// Such a driver has no [`Self::abi`], so [`Self::entry_blob_cells`],
     /// [`Self::witness_manifest`], [`Self::artifact`] and the WASM metadata sidecar are
     /// unavailable, and no [`Self::package_root`]: all belong to the Noir package, which an SSA
     /// does not carry.
@@ -1001,6 +1001,13 @@ impl Driver {
         self.entry_column_layout.as_ref()
     }
 
+    /// The width that wide integers' limbs are cut at, once witness spilling has run.
+    pub fn witness_limb_bits(&self) -> Option<usize> {
+        self.witness_spilled_ssa
+            .as_ref()
+            .and_then(HLSSA::witness_limb_bits)
+    }
+
     /// The columns of the parameter at `index`.
     fn param_columns(&self, layout: &EntryColumnLayout, index: usize) -> Range<usize> {
         layout.columns(EntrySlot::Param(index)).unwrap_or_default()
@@ -1166,10 +1173,7 @@ impl Driver {
                 })
                 .collect(),
             returns,
-            limb_bits: self
-                .witness_spilled_ssa
-                .as_ref()
-                .and_then(HLSSA::witness_limb_bits),
+            limb_bits: self.witness_limb_bits(),
         };
         manifest.validate(r1cs).map_err(Error::WitnessManifest)?;
         Ok(manifest)
