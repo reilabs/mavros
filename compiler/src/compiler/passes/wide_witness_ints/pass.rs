@@ -35,6 +35,7 @@ impl Pass for WideWitnessInts {
         let type_info = store.get::<TypeInfo>();
         let cfg = store.get::<FlowAnalysis>();
         let limb_config = &LimbConfig::of(ssa, type_info, cfg, self.max_limb_bits);
+        ssa.set_witness_limb_bits(limb_config.limb_bits());
         let field = limb_config.field();
         let globals = Globals::split(ssa, limb_config);
 

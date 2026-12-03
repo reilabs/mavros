@@ -20,7 +20,7 @@
 //! the body.
 //!
 //! The manifest records only what the R1CS cannot say: each parameter's name, visibility, witness columns
-//! and the return's columns. Witness and constraint counts come from the R1CS layouts, and
+//! and the return's columns, and the limb width the compiler cut wide integers at. Witness and constraint counts come from the R1CS layouts, and
 //! LogUp challenge `i` sits at `witness_layout.challenges_start() + i`, which is offset `i` into
 //! the post-commitment witness. The argument repeats `logup_repetitions` times: repetition `k`
 //! reads challenges `k·c` to `k·c + c − 1`, where `c = challenges_size / logup_repetitions` is 2
@@ -39,7 +39,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    FieldId, InputValueOrdered, LogupStrides, MavrosField, R1CS, SealedR1CS, field_tag,
+    FieldId, InputValueOrdered, LogupStrides, MavrosField, R1CS, SealedR1CS,
+    field::limbs::limb_widths,
+    field_tag,
     program_header::{ENTRY_AD, ENTRY_WITGEN, NO_ENTRY_POINT, ProgramHeader},
 };
 
@@ -87,6 +89,8 @@ pub struct WitnessManifest {
     pub parameters: Vec<ManifestParam>,
     /// Present exactly when the ABI declares a return.
     pub returns: Option<ReturnSlot>,
+    /// `None` when no parameter or return column holds a limb.
+    pub limb_bits: Option<usize>,
 }
 
 impl WitnessManifest {
@@ -162,6 +166,7 @@ impl WitnessManifest {
                 value,
                 param.columns,
                 param.column_start,
+                self.limb_bits,
                 wit_pre_comm,
             )?;
         }
@@ -190,19 +195,27 @@ impl WitnessManifest {
             declared_return,
             ret.len,
             ret.column_start,
+            self.limb_bits,
             wit_pre_comm,
         )
     }
 }
 
 /// The witness columns `value` is written to.
-fn column_values<F: MavrosField>(value: &InputValueOrdered<F>) -> Vec<F> {
+fn column_values<F: MavrosField>(
+    value: &InputValueOrdered<F>,
+    limb_bits: Option<usize>,
+) -> Result<Vec<F>, String> {
     let mut columns = Vec::new();
-    push_column_values(value, &mut columns);
-    columns
+    push_column_values(value, limb_bits, &mut columns)?;
+    Ok(columns)
 }
 
-fn push_column_values<F: MavrosField>(value: &InputValueOrdered<F>, columns: &mut Vec<F>) {
+fn push_column_values<F: MavrosField>(
+    value: &InputValueOrdered<F>,
+    limb_bits: Option<usize>,
+    columns: &mut Vec<F>,
+) -> Result<(), String> {
     let to_element = |pattern: &IntBits| {
         F::try_from_canonical_limbs(pattern.limbs())
             .expect("an injective width is below the modulus")
@@ -210,8 +223,14 @@ fn push_column_values<F: MavrosField>(value: &InputValueOrdered<F>, columns: &mu
     match value {
         InputValueOrdered::Field(element) => columns.push(*element),
         InputValueOrdered::Int(pattern) if pattern.bits() > F::CONFIG.multi_cell_int_bits() => {
+            let limb_bits = limb_bits.ok_or_else(|| {
+                format!(
+                    "an int{} is written as limbs but the manifest records no limb width",
+                    pattern.bits()
+                )
+            })?;
             let mut low = 0;
-            for limb_width in F::CONFIG.int_limb_widths(pattern.bits()) {
+            for limb_width in limb_widths(pattern.bits(), limb_bits) {
                 columns.push(to_element(&pattern.bit_range(low, limb_width)));
                 low += limb_width;
             }
@@ -219,15 +238,16 @@ fn push_column_values<F: MavrosField>(value: &InputValueOrdered<F>, columns: &mu
         InputValueOrdered::Int(pattern) => columns.push(to_element(pattern)),
         InputValueOrdered::Vec(elements) => {
             for element in elements {
-                push_column_values(element, columns);
+                push_column_values(element, limb_bits, columns)?;
             }
         }
         InputValueOrdered::Struct(fields) => {
             for (_, value) in fields {
-                push_column_values(value, columns);
+                push_column_values(value, limb_bits, columns)?;
             }
         }
     }
+    Ok(())
 }
 
 /// Checks that `value` is written to `len` columns from `column_start`, unless it has no columns.
@@ -236,13 +256,14 @@ fn check_columns<F: MavrosField>(
     value: &InputValueOrdered<F>,
     len: usize,
     column_start: Option<usize>,
+    limb_bits: Option<usize>,
     wit_pre_comm: &[F],
 ) -> Result<(), String> {
     // An elided or zero-width value is not in the witness, so there is nothing to check.
     let Some(column_start) = column_start else {
         return Ok(());
     };
-    let expected = column_values(value);
+    let expected = column_values(value, limb_bits).map_err(|error| format!("{what}: {error}"))?;
     if expected.len() != len {
         return Err(format!(
             "{what} is written to {} columns but the manifest gives it {len}",
@@ -682,6 +703,7 @@ mod tests {
                 len: 1,
                 visibility: ParamVisibility::Public,
             }),
+            limb_bits: None,
         }
     }
 
@@ -1135,11 +1157,11 @@ mod tests {
         let pinned = artifact(manifest(), r1cs());
         assert_eq!(
             pinned.circuit_digest_hex(),
-            "226b87acfb7f33ee9ad25355bd33edd02a2ee38b203e0d0ffbd2e3792949de57"
+            "9de7a0f47123136f5fca25fd984ded507450d26e1f5ecd84569ece2b45579feb"
         );
         assert_eq!(
             hex(&pinned.digest()),
-            "b067169c6ac5b2cc6d278ed1ec69b1e325d12afd62a6151d7f23a32be626f199"
+            "1b1dbf8ecfe541b77bf3420decf716172d59981467ad616c9a7036482e41eda8"
         );
 
         // The compiler version stays outside both digests.

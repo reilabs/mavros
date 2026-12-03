@@ -38,6 +38,15 @@ impl HLSSA {
     pub(crate) fn mark_witness_slices_purified(&mut self) {
         self.witness_slices_purified = true;
     }
+
+    /// The width witnessed wide integers' limbs are cut at, or `None` before `WideWitnessInts`.
+    pub fn witness_limb_bits(&self) -> Option<usize> {
+        self.witness_limb_bits
+    }
+
+    pub(crate) fn set_witness_limb_bits(&mut self, bits: usize) {
+        self.witness_limb_bits = Some(bits);
+    }
 }
 
 // CONSTANT STORAGE

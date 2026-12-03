@@ -1166,6 +1166,10 @@ impl Driver {
                 })
                 .collect(),
             returns,
+            limb_bits: self
+                .witness_spilled_ssa
+                .as_ref()
+                .and_then(HLSSA::witness_limb_bits),
         };
         manifest.validate(r1cs).map_err(Error::WitnessManifest)?;
         Ok(manifest)
