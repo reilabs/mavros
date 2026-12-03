@@ -18,33 +18,6 @@ use mavros_int_semantics::IntBits;
 use num_bigint::BigUint;
 
 impl Rewriter<'_> {
-    /// An integer spelled by its limbs. Witnessed, it **is** those limbs, as a value that is limbs
-    /// from the start: their emitter bounds each one, so nothing is constrained here. Pure, they are
-    /// recombined, as the pure lane holds a value whole.
-    fn lower_int_from_limbs(&mut self, result: ValueId, limbs: &[ValueId], bits: usize) {
-        if self.wide_width(result).is_none() {
-            let sum = self.recombine_pure(limbs, bits);
-            self.push(OpCode::Cast {
-                result,
-                value: sum,
-                target: CastTarget::Nop,
-            });
-            return;
-        }
-        for (result, limb) in paired(self.limbs(result), limbs.to_vec()) {
-            let target = if self.is_witness(limb) {
-                CastTarget::Nop
-            } else {
-                CastTarget::WitnessOf
-            };
-            self.push(OpCode::Cast {
-                result,
-                value: limb,
-                target,
-            });
-        }
-    }
-
     /// Rewrite one instruction into the limb-wise instructions that replace it.
     pub(super) fn lower(&mut self, op: &OpCode) {
         if self.lower_global(op) {
@@ -55,15 +28,6 @@ impl Rewriter<'_> {
             || self.lower_division(op)
             || self.lower_shift(op)
         {
-            return;
-        }
-        if let OpCode::IntFromLimbs {
-            result,
-            limbs,
-            bits,
-        } = op
-        {
-            self.lower_int_from_limbs(*result, limbs, *bits);
             return;
         }
 

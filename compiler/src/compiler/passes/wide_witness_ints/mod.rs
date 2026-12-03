@@ -24,15 +24,13 @@
 //! created or modified, by a range check (a boolean constraint at one bit). `2^h` is invertible mod
 //! `p`, so a single unbounded limb would let a prover solve for any value.
 //!
-//! Limbs are created in four shapes:
+//! Limbs are created in three shapes:
 //!
 //! - **A single value becoming limbs** ([`Rewriter::decompose`]): each limb is witnessed from the
 //!   pure shadow and range-checked to its width, and the limbs are constrained to recombine to the
 //!   source value. Without that constraint the limbs would be unrelated to the source.
 //! - **A value that is limbs from the start** (a widening cast, a pure-to-witness injection) has
 //!   no source to agree with, so its limbs are only range-checked.
-//! - **An `IntFromLimbs`** is its limbs, unchanged. Their emitter bounds each one; this pass adds
-//!   nothing.
 //! - **A witness write group** (an entry-point parameter or return) writes a wide value as one
 //!   column per limb within the group, whose layout says which leaves are limbs. Splitting the
 //!   group into its columns of the entry region bounds each limb to its width, so this pass adds

@@ -7,7 +7,7 @@ use crate::compiler::{
     passes::wide_witness_ints::rewriter::lowers_a_gadget,
     ssa::{
         BlockId, FunctionId,
-        hlssa::{HLSSA, OpCode},
+        hlssa::HLSSA,
     },
 };
 pub struct WideWitnessInts {
@@ -58,17 +58,14 @@ impl Pass for WideWitnessInts {
             let value_map = plan_function(ssa, fid, &reachable, type_info, limb_config);
             // A function with no limbs can still hold an operation whose operands each fit an
             // element but whose sum or product does not; the chain, product and division lower
-            // those too, and every pure integer spelled by its limbs is recombined here.
+            // those too.
             let fti = type_info.get_function(fid);
             let lowers_here = || {
                 reachable.iter().any(|bid| {
                     ssa.get_function(fid)
                         .get_block(*bid)
                         .get_instructions()
-                        .any(|op| {
-                            matches!(op, OpCode::IntFromLimbs { .. })
-                                || lowers_a_gadget(op, fti, field)
-                        })
+                        .any(|op| lowers_a_gadget(op, fti, field))
                 })
             };
             let reads_a_moved_global = || {
