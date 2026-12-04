@@ -1924,3 +1924,144 @@ fn skipped_wasm_stages_read_not_applicable() {
         "{report}"
     );
 }
+
+// ── The compile benchmark ─────────────────────────────────────────────
+
+/// A child's lines for a run in which each phase took `micros`, up to but not including `stop`.
+fn bench_lines(micros: u128, stop: Option<&str>) -> Vec<String> {
+    let mut lines: Vec<String> = BENCH_PHASES
+        .iter()
+        .take_while(|phase| Some(**phase) != stop)
+        .map(|phase| format!("BENCH:t_{phase}={micros}"))
+        .collect();
+    if stop.is_none() {
+        lines.extend(["BENCH:rows=7", "BENCH:nnz_a=9", "BENCH:done=1"].map(str::to_string));
+        lines.push(format!("BENCH:t_witgen={micros}"));
+        lines.push("BENCH:witgen=ok".to_string());
+    }
+    lines
+}
+
+/// A row has the header's columns, and holds each phase's shortest time among the runs.
+#[test]
+fn a_benchmark_row_holds_the_shortest_time_of_each_phase() {
+    let header = bench_header();
+    let cell = |row: &[String], column: &str| {
+        row[header.iter().position(|name| name == column).unwrap()].clone()
+    };
+    let runs = [
+        BenchRun::parse(&bench_lines(30, None), false),
+        BenchRun::parse(&bench_lines(10, None), false),
+        BenchRun::parse(&bench_lines(20, None), false),
+    ];
+    let row = bench_row("suite/case", FieldId::Goldilocks, &runs);
+    assert_eq!(row.len(), header.len());
+    for (column, value) in [
+        ("test", "suite/case"),
+        ("field", "goldilocks"),
+        ("status", "ok"),
+        ("failed_phase", ""),
+        ("runs", "3"),
+        ("t_frontend_us", "10"),
+        ("t_total_us", "70"),
+        ("witgen", "ok"),
+        ("t_witgen_us", "10"),
+        ("rows", "7"),
+        ("nnz_a", "9"),
+        ("cols", ""),
+    ] {
+        assert_eq!(cell(&row, column), value, "{column}");
+    }
+}
+
+/// A run that did not finish names the phase it stopped in, and keeps the times before it.
+#[test]
+fn a_benchmark_row_names_the_phase_that_did_not_finish() {
+    let header = bench_header();
+    let cell = |row: &[String], column: &str| {
+        row[header.iter().position(|name| name == column).unwrap()].clone()
+    };
+    let mut failed = bench_lines(5, Some("r1cs"));
+    failed.extend(["BENCH:failed=r1cs", "BENCH:error=UnsatisfiableProgram"].map(str::to_string));
+    let crashed = bench_lines(5, Some("monomorphize"));
+    for (lines, timed_out, status, phase, error) in [
+        (&failed, false, "fail", "r1cs", "UnsatisfiableProgram"),
+        (&crashed, false, "crash", "monomorphize", ""),
+        (&crashed, true, "timeout", "monomorphize", ""),
+    ] {
+        let row = bench_row(
+            "suite/case",
+            FieldId::Bn254,
+            &[BenchRun::parse(lines, timed_out)],
+        );
+        assert_eq!(row.len(), header.len());
+        assert_eq!(cell(&row, "status"), status);
+        assert_eq!(cell(&row, "failed_phase"), phase, "{status}");
+        assert_eq!(cell(&row, "error"), error, "{status}");
+        assert_eq!(cell(&row, "t_project_us"), "5", "{status}");
+        assert_eq!(cell(&row, "t_total_us"), "", "{status}");
+        assert_eq!(cell(&row, "witgen"), "", "{status}");
+    }
+}
+
+/// Witness generation has an outcome of its own, which leaves the compilation `ok`.
+#[test]
+fn a_benchmark_row_tells_witness_generation_from_the_compilation() {
+    let header = bench_header();
+    let cell = |row: &[String], column: &str| {
+        row[header.iter().position(|name| name == column).unwrap()].clone()
+    };
+    let compiled: Vec<String> = bench_lines(5, None)
+        .into_iter()
+        .filter(|line| !line.contains("witgen"))
+        .collect();
+    let with = |line: &str| {
+        let mut lines = compiled.clone();
+        lines.push(line.to_string());
+        lines
+    };
+    for (lines, timed_out, witgen) in [
+        (with("BENCH:witgen=fail"), false, "fail"),
+        (with("BENCH:witgen=no_inputs"), false, "no_inputs"),
+        (compiled.clone(), false, "crash"),
+        (compiled.clone(), true, "timeout"),
+    ] {
+        let row = bench_row(
+            "suite/case",
+            FieldId::Bn254,
+            &[BenchRun::parse(&lines, timed_out)],
+        );
+        assert_eq!(cell(&row, "status"), "ok", "{witgen}");
+        assert_eq!(cell(&row, "t_total_us"), "35", "{witgen}");
+        assert_eq!(cell(&row, "witgen"), witgen);
+        assert_eq!(cell(&row, "t_witgen_us"), "", "{witgen}");
+    }
+}
+
+#[test]
+fn the_benchmark_takes_its_flags() {
+    let args = lines(&[
+        "test-runner",
+        "--bench",
+        "table.csv",
+        "--field",
+        "goldilocks",
+        "--only",
+        "sha256",
+        "--runs",
+        "5",
+    ]);
+    assert_eq!(
+        BenchArgs::parse(&args),
+        BenchArgs {
+            output: PathBuf::from("table.csv"),
+            fields: vec![FieldId::Goldilocks],
+            only: vec!["sha256".to_string()],
+            runs: 5,
+            timeout: std::time::Duration::from_secs(1800),
+        }
+    );
+    let defaults = BenchArgs::parse(&lines(&["test-runner", "--bench", "table.csv"]));
+    assert_eq!(defaults.fields, FieldId::ALL);
+    assert_eq!(defaults.runs, 3);
+}

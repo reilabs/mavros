@@ -28,6 +28,7 @@ use mavros_compiler::{
 };
 use rand::SeedableRng;
 
+mod bench;
 mod child;
 mod determinism;
 mod expectations;
@@ -38,6 +39,7 @@ mod temp_dirs;
 #[cfg(test)]
 mod tests;
 
+use bench::*;
 use child::*;
 use determinism::*;
 use expectations::*;
@@ -59,6 +61,21 @@ fn main() {
             child.options,
             child.field,
         );
+        return;
+    }
+
+    // Benchmark child mode: --bench-single <path> --field F.
+    if args.len() >= 3 && args[1] == "--bench-single" {
+        let field = parse_field_arg(&args).expect("--bench-single requires --field");
+        bench_single(PathBuf::from(&args[2]), field);
+        return;
+    }
+
+    // Benchmark mode: --bench <output.csv> [--field F] [--only TEST]... [--runs N]
+    // [--timeout SECONDS]. Compiles every test on each field, one at a time, and appends each
+    // test's phase times and matrix sizes to the table. It writes no STATUS report.
+    if args.len() >= 3 && args[1] == "--bench" {
+        run_bench(&BenchArgs::parse(&args));
         return;
     }
 
@@ -415,18 +432,12 @@ fn collect_test_dirs(base: &Path, prefix: &str, expectation: TestExpectation) ->
     dirs
 }
 
-fn run_parent(
-    output_path: &Path,
-    jobs: usize,
-    ignored_tests: &[&str],
-    only: &[String],
-    options: ChildOptions,
-    fields: &[FieldId],
-    only_failing: Option<&Path>,
-) {
-    // Free the space earlier nix shells left behind before the tests need it.
-    sweep_nix_temp_dirs();
-
+/// Every test of the corpus with its expectation, and the tests listed as expected to fail.
+///
+/// # Panics
+///
+/// If no test is found, or an expectation override or an expected failure is refused.
+fn discover_tests() -> (Vec<TestEntry>, Vec<ExpectedFailure>) {
     let mut entries: Vec<TestEntry> = Vec::new();
 
     // 1. Local noir_tests/ directory
@@ -487,6 +498,22 @@ fn run_parent(
     // TEMPORARY: the tests listed as expected to fail are reported without being run.
     let expected_failures = load_expected_failures(Path::new(EXPECTED_FAILURES_FILE));
     validate_expected_failures(&entries, &expected_failures, noir_test_programs.is_some());
+    (entries, expected_failures)
+}
+
+fn run_parent(
+    output_path: &Path,
+    jobs: usize,
+    ignored_tests: &[&str],
+    only: &[String],
+    options: ChildOptions,
+    fields: &[FieldId],
+    only_failing: Option<&Path>,
+) {
+    // Free the space earlier nix shells left behind before the tests need it.
+    sweep_nix_temp_dirs();
+
+    let (mut entries, expected_failures) = discover_tests();
     select_tests(&mut entries, only);
 
     if let Some(baseline_path) = only_failing {
