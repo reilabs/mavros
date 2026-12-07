@@ -81,6 +81,30 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
         FieldId::Goldilocks,
         TestExpectation::ReturnMismatch,
     ),
+    // These return a constant sized to the field, as a `u128` or as bytes, and each fixture's
+    // `return` holds bn254's value.
+    (
+        "noir/test_programs/execution_success/regression_10180",
+        FieldId::Goldilocks,
+        TestExpectation::ReturnMismatch,
+    ),
+    (
+        "noir/test_programs/execution_success/regression_8755",
+        FieldId::Goldilocks,
+        TestExpectation::ReturnMismatch,
+    ),
+    // These return the bytes of `-1`, which depend on the field, and each fixture's `return` holds
+    // bn254's value.
+    (
+        "noir/test_programs/execution_success/regression_9208",
+        FieldId::Goldilocks,
+        TestExpectation::ReturnMismatch,
+    ),
+    (
+        "noir/test_programs/execution_success/regression_9303",
+        FieldId::Goldilocks,
+        TestExpectation::ReturnMismatch,
+    ),
     // This asserts bn254's modulus: its 254 bits, and its bytes and bits as inputs. R1CS generation
     // proves the assertion on the bit count unsatisfiable.
     (
