@@ -13,14 +13,15 @@ mavros-wasm-layout.workspace = true
 
 # The Noir crates that the compiler depends on (worldfnd/noir provekit-v2).
 # Keep every crate pinned to the same revision for wide-integer frontend support.
-acvm = { path = "../../noir/acvm-repo/acvm" }
-fm = { path = "../../noir/compiler/fm" }
-nargo = { path = "../../noir/tooling/nargo" }
-nargo_toml = { path = "../../noir/tooling/nargo_toml" }
-noirc_abi = { path = "../../noir/tooling/noirc_abi" }
-noirc_driver = { path = "../../noir/compiler/noirc_driver" }
-noirc_errors = { path = "../../noir/compiler/noirc_errors" }
-noirc_frontend = { path = "../../noir/compiler/noirc_frontend" }
+# FIXME: Retarget to `worldfnd/noir` once the upsteam merges before merging this PR!
+acvm = { git = "https://github.com/frozenspider/noir.git", branch = "fs/field-agnostic" }
+fm = { git = "https://github.com/frozenspider/noir.git", branch = "fs/field-agnostic" }
+nargo = { git = "https://github.com/frozenspider/noir.git", branch = "fs/field-agnostic" }
+nargo_toml = { git = "https://github.com/frozenspider/noir.git", branch = "fs/field-agnostic" }
+noirc_abi = { git = "https://github.com/frozenspider/noir.git", branch = "fs/field-agnostic" }
+noirc_driver = { git = "https://github.com/frozenspider/noir.git", branch = "fs/field-agnostic" }
+noirc_errors = { git = "https://github.com/frozenspider/noir.git", branch = "fs/field-agnostic" }
+noirc_frontend = { git = "https://github.com/frozenspider/noir.git", branch = "fs/field-agnostic" }
 
 # The rest of the dependencies
 ark-ff.workspace = true
