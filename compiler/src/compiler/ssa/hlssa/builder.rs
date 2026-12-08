@@ -569,8 +569,7 @@ pub trait HLEmitter {
             let zero = self.field_const(self.field().constant(0));
             let one = self.field_const(self.field().constant(1));
             let value_sub_1 = self.usub(value, one);
-            let product = self.umul(value, value_sub_1);
-            self.assert_eq(product, zero);
+            self.constrain(value, value_sub_1, zero);
         } else {
             self.rangecheck(value, bits);
         }
