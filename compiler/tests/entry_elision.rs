@@ -10,8 +10,8 @@ use mavros_compiler::{
 use mavros_int_semantics::IntBits;
 
 /// An unread private parameter gets no column, and the private parameters after it follow the
-/// public one. An integer is bounded where its column is written, so one with
-/// no column takes no range check.
+/// public one. An unread integer keeps its column, so its range check still rejects an
+/// out-of-range input.
 #[test]
 fn an_unread_private_parameter_gets_no_column() {
     fn check<F: MavrosField>() {
@@ -26,7 +26,7 @@ fn an_unread_private_parameter_gets_no_column() {
         let columns = built.driver.entry_columns().unwrap().clone();
         assert_eq!(
             columns.params,
-            [None, None, Some(1), Some(2)],
+            [None, Some(2), Some(1), Some(3)],
             "{:?}",
             F::ID
         );
@@ -42,8 +42,8 @@ fn an_unread_private_parameter_gets_no_column() {
         assert!(api::check_witgen(&built.r1cs, &result), "{:?}", F::ID);
         let witness = &result.out_wit_pre_comm;
         assert_eq!(
-            [witness[1], witness[2]],
-            [6u64, 7].map(F::from),
+            [witness[1], witness[2], witness[3]],
+            [6u64, 9, 7].map(F::from),
             "{:?}",
             F::ID
         );

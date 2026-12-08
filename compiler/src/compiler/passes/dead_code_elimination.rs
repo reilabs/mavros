@@ -32,8 +32,8 @@ use crate::{
         ssa::{
             BlockId, FunctionId, Instruction, SourceLocation, Terminator, ValueId,
             hlssa::{
-                ArithGroup, BinaryArithOpKind, CallTarget, CastTarget, Constant, HLFunction, HLSSA,
-                LocatedOpCode, OpCode, Type, TypeExpr, builder::HLEmitter,
+                ArithGroup, BinaryArithOpKind, CallTarget, CastTarget, Constant, EntrySlot,
+                HLFunction, HLSSA, LocatedOpCode, OpCode, Type, TypeExpr, builder::HLEmitter,
             },
         },
         util::ice_non_elided_tuple,
@@ -444,7 +444,18 @@ impl DCE {
                 column: Some(_), ..
             }
             | OpCode::ReserveEntryColumns { .. } => true,
-            OpCode::WriteWitnesses { pinned, .. } => self.config.witness_shape_frozen || *pinned,
+            OpCode::WriteWitnesses {
+                pinned,
+                slot,
+                layout,
+                ..
+            } => {
+                // Private integers should keep their slot
+                self.config.witness_shape_frozen
+                    || *pinned
+                    || (matches!(slot, EntrySlot::Param(_))
+                        && layout.iter().any(Type::has_int_leaf))
+            }
             OpCode::WriteWitness { column: None, .. }
             | OpCode::FreshWitness { column: None, .. } => self.config.witness_shape_frozen,
             OpCode::ToBits { .. } | OpCode::ToRadix { .. } => !self.config.witness_shape_frozen,

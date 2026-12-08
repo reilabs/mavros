@@ -364,6 +364,16 @@ impl Type {
         }
     }
 
+    /// Whether the type holds an integer.
+    pub fn has_int_leaf(&self) -> bool {
+        match &self.expr {
+            TypeExpr::Tuple(fields) => fields.iter().any(Type::has_int_leaf),
+            TypeExpr::Array(inner, _) | TypeExpr::WitnessOf(inner) => inner.has_int_leaf(),
+            TypeExpr::Int(_) => true,
+            _ => false,
+        }
+    }
+
     // --- WitnessOf helpers ---
 
     /// Returns the inner type if this is WitnessOf, panics otherwise.
