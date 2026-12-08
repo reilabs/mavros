@@ -708,11 +708,10 @@ impl PrepareEntryPoint {
         }
     }
 
-    /// `element` read as an `int(size)`, bounded here: by a boolean constraint at one bit, by a
-    /// range check otherwise.
+    /// `element` read as an `int(size)`, bounded here by a range check.
     fn emit_bounded_int(e: &mut HLBlockEmitter<'_>, element: ValueId, size: usize) -> ValueId {
-        e.int_bound(element, size);
-        // Unchecked: the range check (or boolean constraint) above bounds the element.
+        e.rangecheck(element, size);
+        // Unchecked: the range check above bounds the element.
         e.cast_to(CastTarget::IntUnchecked(size), element)
     }
 

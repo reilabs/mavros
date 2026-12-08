@@ -191,7 +191,7 @@ fn write(
                     let value = b.cast_to_field(*leaf);
                     let written = b.write_witness_at(value, column);
                     if bounded {
-                        b.int_bound(written, width);
+                        b.rangecheck(written, width);
                     }
                     b.cast_to(CastTarget::IntUnchecked(width), written)
                 }
