@@ -1,6 +1,6 @@
 //! Splits every `WriteWitnesses` group into one entry `WriteWitness` per scalar.
 use crate::compiler::{
-    passes::entry_columns::EntryColumnLayout,
+    passes::{entry_columns::EntryColumnLayout, shared::MIN_LOOPED_RUN},
     ssa::{
         ValueId,
         hlssa::{
@@ -128,6 +128,27 @@ fn write(
             written
         }
         TypeExpr::WitnessOf(inner) => write(b, inner, leaves, column, bounded),
+        TypeExpr::Array(inner, size) if *size < MIN_LOOPED_RUN => {
+            let element_types = inner.witness_leaf_types();
+            let mut written_elements = vec![Vec::with_capacity(*size); element_types.len()];
+            for index in 0..*size {
+                let at = b.int_const(IntBits::from_u128(32, index as u128));
+                let elements: Vec<ValueId> =
+                    leaves.iter().map(|leaf| b.array_get(*leaf, at)).collect();
+                let element = column.plus(index * inner.column_count());
+                let written = write(b, inner, &elements, element, bounded);
+                for (per_leaf, written) in written_elements.iter_mut().zip(written) {
+                    per_leaf.push(written);
+                }
+            }
+            written_elements
+                .into_iter()
+                .zip(element_types)
+                .map(|(elements, element_type)| {
+                    b.mk_seq(elements, SequenceTargetType::Array(*size), element_type)
+                })
+                .collect()
+        }
         TypeExpr::Array(inner, size) => {
             let initial: Vec<(ValueId, Type)> = inner
                 .witness_leaf_types()
@@ -137,9 +158,6 @@ fn write(
                     (default_value(b, &typ), typ)
                 })
                 .collect();
-            if *size == 0 {
-                return initial.into_iter().map(|(value, _)| value).collect();
-            }
             let start = column.emit(b);
             let stride = b.int_const(IntBits::from_u128(32, inner.column_count() as u128));
             b.build_counted_loop(*size, initial, |b, index, accumulators| {
@@ -167,21 +185,17 @@ fn write(
                     leaves.len()
                 );
             };
-            let width = typ.int_width();
-            let value = match width {
-                Some(_) => b.cast_to_field(*leaf),
-                None => *leaf,
-            };
             let column = column.emit(b);
-            let written = b.write_witness_at(value, column);
-            let written = match width {
+            let written = match typ.int_width() {
                 Some(width) => {
+                    let value = b.cast_to_field(*leaf);
+                    let written = b.write_witness_at(value, column);
                     if bounded {
-                        b.rangecheck(written, width);
+                        b.int_bound(written, width);
                     }
                     b.cast_to(CastTarget::IntUnchecked(width), written)
                 }
-                None => written,
+                None => b.write_witness_at(*leaf, column),
             };
             vec![written]
         }

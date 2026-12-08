@@ -364,23 +364,6 @@ impl Type {
         }
     }
 
-    /// The type an entry parameter of this type is written as.
-    pub fn hint_type(&self, field: FieldConfig) -> Type {
-        match &self.expr {
-            TypeExpr::Int(bits) if *bits <= field.multi_cell_int_bits() => Type::field(),
-            TypeExpr::Field | TypeExpr::Int(_) => self.clone(),
-            TypeExpr::Array(inner, size) => inner.hint_type(field).array_of(*size),
-            TypeExpr::Tuple(element_types) => Type::tuple_of(
-                element_types
-                    .iter()
-                    .map(|typ| typ.hint_type(field))
-                    .collect(),
-            ),
-            TypeExpr::WitnessOf(inner) => inner.hint_type(field),
-            _ => todo!("Not implemented yet"),
-        }
-    }
-
     // --- WitnessOf helpers ---
 
     /// Returns the inner type if this is WitnessOf, panics otherwise.

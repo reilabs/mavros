@@ -423,22 +423,40 @@ impl Simplifier {
                         target: *value,
                     });
                 }
-                // cast(cast(x, T), T) → cast(x, T)
                 if let Some(ValueDefinition::Instruction(
                     _,
                     _,
                     OpCode::Cast {
                         result: _,
-                        value: _,
+                        value: inner,
                         target: inner_target,
                     },
                 )) = defs.get_definition(*value)
                 {
-                    if inner_target == target {
-                        return Some(Rewrite::Alias {
-                            result: *result,
-                            target: *value,
-                        });
+                    match (inner_target, target) {
+                        // cast(cast(x, T), T) → cast(x, T)
+                        (inner_target, target) if inner_target == target => {
+                            return Some(Rewrite::Alias {
+                                result: *result,
+                                target: *value,
+                            });
+                        }
+                        // Remove Int(w) -> Field -> Int(w) roundtrips when Field holds Int(w) injectively.
+                        (
+                            CastTarget::Field,
+                            CastTarget::Int(bits) | CastTarget::IntUnchecked(bits),
+                        ) if *bits <= widest_injective_int_bits(fb.field())
+                            && matches!(
+                                types.get_value_type(*inner).peel_witness().expr,
+                                TypeExpr::Int(inner_bits) if inner_bits == *bits
+                            ) =>
+                        {
+                            return Some(Rewrite::Alias {
+                                result: *result,
+                                target: *inner,
+                            });
+                        }
+                        _ => {}
                     }
                 }
                 // ValueOf(x) → x for a pure x, which an earlier fold here can produce.

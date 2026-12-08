@@ -76,50 +76,6 @@ struct PrepareFnEntry {
     fn_id: FunctionId,
 }
 
-/// A variable in the input or output of the circuit.
-trait Param {
-    /// The type a parameter value takes once converted.
-    fn output_type(typ: &Type, field: FieldConfig) -> Type;
-    /// Emit a narrow integer value
-    fn emit_narrow_int(e: &mut HLBlockEmitter<'_>, value: ValueId, bits: usize) -> ValueId;
-    /// Emit `WitnessOf` value
-    fn emit_witness_of(e: &mut HLBlockEmitter<'_>, value: ValueId) -> ValueId;
-}
-
-/// An input parameter
-struct Input;
-
-impl Param for Input {
-    fn output_type(typ: &Type, _field: FieldConfig) -> Type {
-        typ.clone()
-    }
-
-    fn emit_narrow_int(e: &mut HLBlockEmitter<'_>, value: ValueId, bits: usize) -> ValueId {
-        PrepareEntryPoint::emit_bounded_int(e, value, bits)
-    }
-
-    fn emit_witness_of(e: &mut HLBlockEmitter<'_>, value: ValueId) -> ValueId {
-        e.cast_to_witness_of(value)
-    }
-}
-
-/// The circuit's return value.
-struct Return;
-
-impl Param for Return {
-    fn output_type(typ: &Type, field: FieldConfig) -> Type {
-        typ.hint_type(field)
-    }
-
-    fn emit_narrow_int(e: &mut HLBlockEmitter<'_>, value: ValueId, _bits: usize) -> ValueId {
-        e.cast_to_field(value)
-    }
-
-    fn emit_witness_of(_e: &mut HLBlockEmitter<'_>, value: ValueId) -> ValueId {
-        value
-    }
-}
-
 struct ReferenceArgumentWrapper {
     function: FunctionId,
     ref_params: Vec<bool>,
@@ -305,7 +261,7 @@ impl PrepareEntryPoint {
             let mut arg_values = Vec::new();
             for (typ, written) in param_types.iter().zip(&written_inputs) {
                 let value = match written {
-                    Some(written) => Self::emit_narrow_ints::<Input>(&mut e, *written, typ),
+                    Some(written) => *written,
                     None => Self::emit_default_witness_value(&mut e, typ),
                 };
                 arg_values.push(value);
@@ -336,73 +292,24 @@ impl PrepareEntryPoint {
 
     /// Writes the whole return in one group, then constrains each write equal to the value it was written from.
     fn bind_return(e: &mut HLBlockEmitter<'_>, results: &[ValueId], types: &[Type]) {
-        let field = e.field();
-        let return_hints: Vec<ValueId> = results
-            .iter()
-            .zip(types)
-            .map(|(result, typ)| Self::emit_narrow_ints::<Return>(e, *result, typ))
-            .collect();
         let written_returns =
-            Self::emit_write_group(e, return_hints.clone(), types, true, EntrySlot::Return);
-        for ((hint, written), typ) in return_hints.iter().zip(written_returns).zip(types) {
-            Self::emit_assert_deep(e, *hint, written, &typ.hint_type(field));
+            Self::emit_write_group(e, results.to_vec(), types, true, EntrySlot::Return);
+        for ((result, written), typ) in results.iter().zip(written_returns).zip(types) {
+            Self::emit_assert_deep(e, *result, written, typ);
         }
     }
 
-    /// Writes `hints`, the [`Type::hint_type`] values of `types` values, as one group for `slot`.
+    /// Writes `values`, of `types`, as one group for `slot`. The split of the group converts each
+    /// integer narrow enough for one column to and from the field element it writes.
     fn emit_write_group(
         e: &mut HLBlockEmitter<'_>,
-        hints: Vec<ValueId>,
+        values: Vec<ValueId>,
         types: &[Type],
         pinned: bool,
         slot: EntrySlot,
     ) -> Vec<ValueId> {
-        let field = e.field();
-        let layout = types.iter().map(|typ| typ.hint_type(field)).collect();
-        e.write_witnesses(hints, layout, pinned, slot)
-    }
-
-    /// `value`, a `typ` value seen from `P`, with each narrow integer converted as `P` says.
-    /// Returns `value` itself where `typ` holds none.
-    fn emit_narrow_ints<P: Param>(
-        e: &mut HLBlockEmitter<'_>,
-        value: ValueId,
-        typ: &Type,
-    ) -> ValueId {
-        let field = e.field();
-        if !Self::has_narrow_int(typ, field) {
-            return value;
-        }
-        match &typ.expr {
-            TypeExpr::Int(bits) => P::emit_narrow_int(e, value, *bits),
-            TypeExpr::Array(inner, size) => Self::emit_mapped_array(
-                e,
-                value,
-                *size,
-                &P::output_type(inner, field),
-                |e, element| Self::emit_narrow_ints::<P>(e, element, inner),
-            ),
-            TypeExpr::Tuple(element_types) => {
-                let elements = element_types
-                    .iter()
-                    .enumerate()
-                    .map(|(index, element_type)| {
-                        let element = e.tuple_proj(value, index);
-                        Self::emit_narrow_ints::<P>(e, element, element_type)
-                    })
-                    .collect();
-                let output_types = element_types
-                    .iter()
-                    .map(|typ| P::output_type(typ, field))
-                    .collect();
-                e.mk_tuple(elements, output_types)
-            }
-            TypeExpr::WitnessOf(inner) => {
-                let value = Self::emit_narrow_ints::<P>(e, value, inner);
-                P::emit_witness_of(e, value)
-            }
-            _ => todo!("Not implemented yet"),
-        }
+        let layout = types.iter().map(Type::strip_all_witness).collect();
+        e.write_witnesses(values, layout, pinned, slot)
     }
 
     /// `lhs == rhs` for two `typ` values, leaf by leaf, in a counted loop over a long array.
@@ -433,30 +340,6 @@ impl PrepareEntryPoint {
             }
             _ => e.assert_eq(lhs, rhs),
         }
-    }
-
-    /// The `size`-element array of `element(array[i])`, an `element_type` each, built in a counted
-    /// loop over an accumulator witness-typed from the start.
-    fn emit_mapped_array(
-        e: &mut HLBlockEmitter<'_>,
-        array: ValueId,
-        size: usize,
-        element_type: &Type,
-        element: impl FnOnce(&mut HLBlockEmitter<'_>, ValueId) -> ValueId,
-    ) -> ValueId {
-        let initial = Self::emit_default_witness_array(e, element_type, size);
-        if size == 0 {
-            return initial;
-        }
-        e.build_counted_loop(
-            size,
-            vec![(initial, element_type.clone().array_of(size))],
-            |e, index, accumulators| {
-                let value = e.array_get(array, index);
-                let value = element(e, value);
-                vec![e.array_set(accumulators[0], index, value)]
-            },
-        )[0]
     }
 
     /// Lower reference arguments and prepare witness results in one call-site sweep.
@@ -657,7 +540,7 @@ impl PrepareEntryPoint {
         }
     }
 
-    /// The [`Type::hint_type`] value of a `typ` parameter stored in `blob` from `cell`.
+    /// The value of a `typ` parameter stored in `blob` from `cell`.
     fn emit_read_hint(
         e: &mut HLBlockEmitter<'_>,
         blob: ValueId,
@@ -667,16 +550,10 @@ impl PrepareEntryPoint {
         let field = e.field();
         match &typ.expr {
             TypeExpr::Field => e.blob_read(blob, cell, Type::field()),
-            TypeExpr::Int(bits) if *bits > multi_cell_int_bits(field) => {
-                e.blob_read(blob, cell, Type::int(*bits))
-            }
-            TypeExpr::Int(bits) => {
-                let value = e.blob_read(blob, cell, Type::int(*bits));
-                e.cast_to_field(value)
-            }
+            TypeExpr::Int(bits) => e.blob_read(blob, cell, Type::int(*bits)),
             TypeExpr::Array(inner, size) => {
                 let inner_cells = inner.blob_cells(field);
-                let elem_type = inner.hint_type(field);
+                let elem_type = inner.strip_all_witness();
                 let read_at = |e: &mut HLBlockEmitter<'_>, index: ValueId| {
                     let cell = Self::emit_strided_index(e, cell, index, inner_cells);
                     Self::emit_read_hint(e, blob, inner, cell)
@@ -701,28 +578,11 @@ impl PrepareEntryPoint {
                     elements.push(Self::emit_read_hint(e, blob, element_type, element_cell));
                     cells += element_type.blob_cells(field);
                 }
-                let hint_types = element_types
-                    .iter()
-                    .map(|typ| typ.hint_type(field))
-                    .collect();
-                e.mk_tuple(elements, hint_types)
+                let element_types = element_types.iter().map(Type::strip_all_witness).collect();
+                e.mk_tuple(elements, element_types)
             }
             TypeExpr::WitnessOf(inner) => Self::emit_read_hint(e, blob, inner, cell),
             _ => todo!("Not implemented yet"),
-        }
-    }
-
-    /// Whether a `typ` value holds an integer [`Type::hint_type`] writes as a field element.
-    fn has_narrow_int(typ: &Type, field: FieldConfig) -> bool {
-        match &typ.expr {
-            TypeExpr::Int(bits) => *bits <= multi_cell_int_bits(field),
-            TypeExpr::Array(inner, _) | TypeExpr::WitnessOf(inner) => {
-                Self::has_narrow_int(inner, field)
-            }
-            TypeExpr::Tuple(element_types) => element_types
-                .iter()
-                .any(|typ| Self::has_narrow_int(typ, field)),
-            _ => false,
         }
     }
 
@@ -851,16 +711,7 @@ impl PrepareEntryPoint {
     /// `element` read as an `int(size)`, bounded here: by a boolean constraint at one bit, by a
     /// range check otherwise.
     fn emit_bounded_int(e: &mut HLBlockEmitter<'_>, element: ValueId, size: usize) -> ValueId {
-        if size == 1 {
-            let zero = e.field_const(e.field().constant(0));
-            let one = e.field_const(e.field().constant(1));
-            let x_sub_1 = e.usub(element, one);
-            let x_times_x_sub_1 = e.umul(element, x_sub_1);
-            e.assert_eq(x_times_x_sub_1, zero);
-        } else {
-            e.rangecheck(element, size);
-        }
-
+        e.int_bound(element, size);
         // Unchecked: the range check (or boolean constraint) above bounds the element.
         e.cast_to(CastTarget::IntUnchecked(size), element)
     }

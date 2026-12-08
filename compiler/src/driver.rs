@@ -1238,6 +1238,7 @@ impl Driver {
                 Box::new(InstructionLowering::guards()),
                 Box::new(WitnessWriteToVoid::new()),
                 Box::new(StripWitnessOf::new()),
+                Box::new(Simplifier::new()),
                 Box::new(DCE::new(dead_code_elimination::Config::post_r1c())),
             ],
         );

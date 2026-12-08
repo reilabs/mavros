@@ -1134,7 +1134,7 @@ mod tests {
         }
     }
 
-    /// Covers LogUp slots and parameters read only by their entry range checks.
+    /// Covers LogUp slots and an unread private parameter, which gets no columns.
     #[test]
     fn compile_writes_one_artifact() {
         use mavros_artifacts::{Artifact, ArtifactPreamble, ParamVisibility};
@@ -1179,12 +1179,12 @@ mod tests {
             .iter()
             .map(|p| (p.name.as_str(), p.visibility, p.column_start, p.columns))
             .collect();
-        // The range checks read every parameter, the unused one included, so each keeps columns.
         assert_eq!(
             columns,
             vec![
-                ("unused_u8", ParamVisibility::Private, Some(4), 1),
-                ("x", ParamVisibility::Private, Some(5), 3),
+                // Unread integer parameters are not allocated a column.
+                ("unused_u8", ParamVisibility::Private, None, 0),
+                ("x", ParamVisibility::Private, Some(4), 3),
                 ("y", ParamVisibility::Public, Some(1), 3)
             ]
         );
@@ -1193,7 +1193,7 @@ mod tests {
         let start = ret.column_start.unwrap();
         assert_eq!(ret.len, 2);
         assert!(
-            start >= 8 && start + ret.len <= layout.algebraic_size,
+            start >= 7 && start + ret.len <= layout.algebraic_size,
             "the computed return sits after the parameters: {ret:?} in {layout:?}"
         );
         assert_eq!(ret.visibility, ParamVisibility::Public);

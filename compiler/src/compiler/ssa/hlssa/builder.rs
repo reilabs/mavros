@@ -563,6 +563,19 @@ pub trait HLEmitter {
         self.emit(OpCode::Rangecheck { value, max_bits });
     }
 
+    /// Bounds `value`, a field element read as an `int(bits)`.
+    fn int_bound(&mut self, value: ValueId, bits: usize) {
+        if bits == 1 {
+            let zero = self.field_const(self.field().constant(0));
+            let one = self.field_const(self.field().constant(1));
+            let value_sub_1 = self.usub(value, one);
+            let product = self.umul(value, value_sub_1);
+            self.assert_eq(product, zero);
+        } else {
+            self.rangecheck(value, bits);
+        }
+    }
+
     fn mem_op(&mut self, value: ValueId, kind: RefCountOp) {
         self.emit(OpCode::MemOp { kind, value });
     }
