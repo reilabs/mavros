@@ -25,11 +25,82 @@ use crate::{
     },
 };
 
-pub struct Simplifier {
+pub struct Simplifier<R: PipelineSimplifier = R1csRules> {
     max_iterations: usize,
+    rules: R,
 }
 
-impl Pass for Simplifier {
+/// Rules a pipeline adds to the simplifier's shared ones.
+pub trait PipelineSimplifier {
+    fn try_rewrite(
+        &self,
+        instruction: &OpCode,
+        defs: &FunctionValueDefinitions,
+        types: &FunctionTypeInfo,
+        fb: &mut HLFunctionBuilder<'_>,
+    ) -> Option<Rewrite>;
+}
+
+pub struct R1csRules;
+
+impl PipelineSimplifier for R1csRules {
+    // R1CS adds nothing specific (yet).
+    fn try_rewrite(
+        &self,
+        _instruction: &OpCode,
+        _defs: &FunctionValueDefinitions,
+        _types: &FunctionTypeInfo,
+        _fb: &mut HLFunctionBuilder<'_>,
+    ) -> Option<Rewrite> {
+        None
+    }
+}
+
+/// The rules of the witgen program
+pub struct WitgenRules;
+
+impl PipelineSimplifier for WitgenRules {
+    /// Remove Int(w) -> Field -> Int(w) roundtrips when Field holds Int(w) injectively.
+    fn try_rewrite(
+        &self,
+        instruction: &OpCode,
+        defs: &FunctionValueDefinitions,
+        types: &FunctionTypeInfo,
+        fb: &mut HLFunctionBuilder<'_>,
+    ) -> Option<Rewrite> {
+        let OpCode::Cast {
+            result,
+            value,
+            target: CastTarget::Int(bits) | CastTarget::IntUnchecked(bits),
+        } = instruction
+        else {
+            return None;
+        };
+        let Some(ValueDefinition::Instruction(
+            _,
+            _,
+            OpCode::Cast {
+                result: _,
+                value: inner,
+                target: CastTarget::Field,
+            },
+        )) = defs.get_definition(*value)
+        else {
+            return None;
+        };
+        let held = *bits <= widest_injective_int_bits(fb.field())
+            && matches!(
+                types.get_value_type(*inner).peel_witness().expr,
+                TypeExpr::Int(inner_bits) if inner_bits == *bits
+            );
+        held.then_some(Rewrite::Alias {
+            result: *result,
+            target: *inner,
+        })
+    }
+}
+
+impl<R: PipelineSimplifier> Pass for Simplifier<R> {
     fn name(&self) -> &'static str {
         "simplifier"
     }
@@ -49,7 +120,7 @@ impl Pass for Simplifier {
 }
 
 /// What to do with a single instruction during simplification.
-enum Rewrite {
+pub enum Rewrite {
     /// Drop the instruction; its result becomes an alias of `target`.
     Alias { result: ValueId, target: ValueId },
 
@@ -58,15 +129,30 @@ enum Rewrite {
     Replace(Vec<OpCode>),
 }
 
-impl Simplifier {
+impl Simplifier<R1csRules> {
     pub fn new() -> Self {
         Self::with_max_iterations(16)
     }
 
     pub fn with_max_iterations(max_iterations: usize) -> Self {
-        Self { max_iterations }
+        Self {
+            max_iterations,
+            rules: R1csRules,
+        }
     }
+}
 
+impl Simplifier<WitgenRules> {
+    /// The simplifier for the witgen program, with [`WitgenRules`].
+    pub fn witgen() -> Self {
+        Self {
+            max_iterations: 16,
+            rules: WitgenRules,
+        }
+    }
+}
+
+impl<R: PipelineSimplifier> Simplifier<R> {
     pub fn do_run(&self, ssa: &mut HLSSA, flow: &FlowAnalysis) {
         // Function signatures don't change here; build the global signature
         // map once and reuse it for per-function type inference. Owned so
@@ -125,8 +211,12 @@ impl Simplifier {
                 // see up-to-date operands.
                 aliases.replace_inputs(&mut *instruction);
 
-                let rewrite =
-                    self.try_algebraic(&instruction, &definitions, function_type_info, fb);
+                let rewrite = self
+                    .try_algebraic(&instruction, &definitions, function_type_info, fb)
+                    .or_else(|| {
+                        self.rules
+                            .try_rewrite(&instruction, &definitions, function_type_info, fb)
+                    });
 
                 match rewrite {
                     Some(Rewrite::Alias { result, target }) => {
@@ -423,40 +513,22 @@ impl Simplifier {
                         target: *value,
                     });
                 }
+                // cast(cast(x, T), T) → cast(x, T)
                 if let Some(ValueDefinition::Instruction(
                     _,
                     _,
                     OpCode::Cast {
                         result: _,
-                        value: inner,
+                        value: _,
                         target: inner_target,
                     },
                 )) = defs.get_definition(*value)
                 {
-                    match (inner_target, target) {
-                        // cast(cast(x, T), T) → cast(x, T)
-                        (inner_target, target) if inner_target == target => {
-                            return Some(Rewrite::Alias {
-                                result: *result,
-                                target: *value,
-                            });
-                        }
-                        // Remove Int(w) -> Field -> Int(w) roundtrips when Field holds Int(w) injectively.
-                        (
-                            CastTarget::Field,
-                            CastTarget::Int(bits) | CastTarget::IntUnchecked(bits),
-                        ) if *bits <= widest_injective_int_bits(fb.field())
-                            && matches!(
-                                types.get_value_type(*inner).peel_witness().expr,
-                                TypeExpr::Int(inner_bits) if inner_bits == *bits
-                            ) =>
-                        {
-                            return Some(Rewrite::Alias {
-                                result: *result,
-                                target: *inner,
-                            });
-                        }
-                        _ => {}
+                    if inner_target == target {
+                        return Some(Rewrite::Alias {
+                            result: *result,
+                            target: *value,
+                        });
                     }
                 }
                 // ValueOf(x) → x for a pure x, which an earlier fold here can produce.
