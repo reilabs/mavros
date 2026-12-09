@@ -78,9 +78,8 @@ Freiwire programs live in `freiwire_tests/` (expected to run) and `freiwire_fail
 (expected to fail), one directory per test holding `program.sexp` and `Prover.toml`; the runner
 treats them as it does Noir packages. Each `program.sexp` is printed by Freigen, and its first line
 names the Freigen commit and the Lean definition it came from. A failure test links to the program
-it runs with a wrong input or `return`. `make freiwire-stats` writes a table of their circuit and
-binary sizes, next to `noir_tests/blake2s`, which CI posts to the summary of its `Freiwire Stats`
-job.
+it runs with a wrong input or `return`. Their circuit and binary sizes are in `STATUS.md` with the
+Noir tests'.
 
 To investigate one package and field, run
 `cargo run --bin test-runner -- --run-single <package-path> --field <field>` inside the devshell.

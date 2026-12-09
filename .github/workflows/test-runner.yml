@@ -233,53 +233,6 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  freiwire-stats:
-    name: Freiwire Stats
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-
-      - name: Install Nix
-        uses: cachix/install-nix-action@v27
-        with:
-          nix_path: nixpkgs=channel:nixos-unstable
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-
-      - name: Download Nix Dependencies
-        run: nix develop
-
-      - name: Cache Cargo Dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            target/release
-            target/wasm32-unknown-unknown/release
-          key: ${{ runner.os }}-cargo-release-${{ hashFiles('flake.lock') }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-release-${{ hashFiles('flake.lock') }}-
-
-      - name: Build Test Runner
-        run: make build-test-runner
-
-      - name: Collect Stats
-        run: make freiwire-stats FREIWIRE_STATS=freiwire-stats.md
-
-      - name: Write Job Summary
-        run: cat freiwire-stats.md >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload Stats
-        uses: actions/upload-artifact@v4
-        with:
-          name: freiwire-stats-${{ github.event.pull_request.head.sha || github.sha }}
-          path: freiwire-stats.md
-          if-no-files-found: error
-          retention-days: 90
-
   regression-test:
     name: Run Regression Tests
     needs: corpus-field
