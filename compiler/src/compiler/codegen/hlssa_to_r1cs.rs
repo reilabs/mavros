@@ -353,6 +353,14 @@ impl<F: MavrosField> Value<F> {
         }
     }
 
+    /// As for [`Self::expect_array`], taking the array instead of a reference.
+    fn into_array(self) -> Rc<RefCell<ArrayData<F>>> {
+        match self {
+            Value::Array(array) => array,
+            _ => ice!("expected array"),
+        }
+    }
+
     pub fn expect_blob(&self) -> Vec<Value<F>> {
         match self {
             Value::Blob(elements) => elements.clone(),
@@ -823,23 +831,26 @@ impl<F: MavrosField> symbolic_executor::Value<R1CGen<F>> for Value<F> {
             .ok_or_else(|| past_the_end(index, data.len()))
     }
 
-    /// As [`Self::array_get`], for a write.
+    /// As [`Self::array_get`] but a write, performed in place if nothing else references the array.
+    ///
+    /// Clears `table_id`, as the cached lookup table has the old array contents.
     fn array_set(
-        &self,
+        self,
         index: &Self,
         value: &Self,
         _out_type: &Type,
         _ctx: &mut R1CGen<F>,
     ) -> Result<Self, AssertionFailure> {
-        let array = self.expect_array();
+        let mut array = self.into_array();
         let index = index.expect_u32() as usize;
-        let mut new_array = array.borrow().data.clone();
-        let length = new_array.len();
-        let slot = new_array
+        let contents = Rc::make_mut(&mut array).get_mut();
+        let length = contents.data.len();
+        *contents
+            .data
             .get_mut(index)
-            .ok_or_else(|| past_the_end(index, length))?;
-        *slot = value.clone();
-        Ok(Value::mk_array(new_array))
+            .ok_or_else(|| past_the_end(index, length))? = value.clone();
+        contents.table_id = None;
+        Ok(Value::Array(array))
     }
 
     /// The `width` bits starting at `offset`, as an element again where one holds them.
@@ -2179,6 +2190,50 @@ mod tests {
         let field = FieldConfig::bn254();
         let product = Value::LC(vec![(1, field.one().to_ark())]).mul(&Value::Const(field.zero()));
         assert!(matches!(product, Value::Const(c) if c == field.zero()));
+    }
+
+    /// A write to an unshared array happens in place and clears its cached lookup table. A write to
+    /// a shared array copies it first, so the other holders see no change.
+    #[test]
+    fn an_array_write_copies_only_shared_elements() {
+        let mut generator = R1CGen::new(bn254());
+        let array_type = Type::field().array_of(2);
+        let cell = |array: &Value| match array {
+            Value::Array(cell) => Rc::clone(cell),
+            _ => panic!("not an array: {array:?}"),
+        };
+        let at = |array: &Value, slot: usize| cell(array).borrow().data[slot].expect_constant();
+
+        let array = Value::mk_array(vec![bn254_value(1), bn254_value(2)]);
+        cell(&array).borrow_mut().table_id = Some(0);
+        let unshared = Rc::as_ptr(&cell(&array));
+        let written = array
+            .array_set(
+                &bn254_value(1),
+                &bn254_value(7),
+                &array_type,
+                &mut generator,
+            )
+            .unwrap();
+        assert_eq!(Rc::as_ptr(&cell(&written)), unshared);
+        assert_eq!(at(&written, 1), bn254().constant(7u64));
+        assert_eq!(cell(&written).borrow().table_id, None);
+
+        let shared = written.clone();
+        let rewritten = written
+            .array_set(
+                &bn254_value(0),
+                &bn254_value(9),
+                &array_type,
+                &mut generator,
+            )
+            .unwrap();
+        assert_eq!(at(&rewritten, 0), bn254().constant(9u64));
+        assert_eq!(
+            at(&shared, 0),
+            bn254().constant(1u64),
+            "a write reached another holder of the array"
+        );
     }
 
     /// A select by a constant condition is the arm it names, over elements and wide patterns alike.
