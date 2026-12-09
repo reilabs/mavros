@@ -1,6 +1,8 @@
 //! Performs both peephole optimization and algebraic simplification on the SSA IR, running until it
 //! reaches an iteration limit or a fixed point.
 
+use num_bigint::BigUint;
+
 use crate::{
     collections::HashMap,
     compiler::{
@@ -19,7 +21,7 @@ use crate::{
             hlssa::{
                 ArithGroup, BinaryArithOpKind, CastTarget, CmpKind, Constant, HLSSA, OpCode, Type,
                 TypeExpr,
-                builder::{HLFunctionBuilder, HLSSABuilder},
+                builder::{HLBlockEmitter, HLFunctionBuilder, HLSSABuilder},
             },
         },
     },
@@ -213,6 +215,9 @@ impl<R: PipelineSimplifier> Simplifier<R> {
 
                 let rewrite = self
                     .try_algebraic(&instruction, &definitions, function_type_info, fb)
+                    .or_else(|| {
+                        fuse_modular_product(&instruction, &definitions, function_type_info, fb)
+                    })
                     .or_else(|| {
                         self.rules
                             .try_rewrite(&instruction, &definitions, function_type_info, fb)
@@ -654,6 +659,113 @@ impl<R: PipelineSimplifier> Simplifier<R> {
             }
             _ => None,
         }
+    }
+}
+
+/// Catch the pattern:
+///     cast (a, b, m): (Int(N), Int(N), Int(N)) -> (Int(2N), Int(2N), Int(2N))
+///     product: Int(2N) := a * b
+///     r: Int(2N) := product % m  
+///     cast r: Int(2N) -> Int(N)          
+/// Replaces this patten with r = MulMod_m(a, b)
+fn fuse_modular_product(
+    instruction: &OpCode,
+    defs: &FunctionValueDefinitions,
+    types: &FunctionTypeInfo,
+    fb: &mut HLFunctionBuilder<'_>,
+) -> Option<Rewrite> {
+    let (guard, remainder) = HLBlockEmitter::unwrap_guard(instruction);
+    let OpCode::BinaryArithOp {
+        kind: BinaryArithOpKind::URem,
+        result,
+        lhs: product,
+        rhs: modulus,
+    } = *remainder
+    else {
+        return None;
+    };
+    let wide_bits = types.get_value_type(result).int_width()?;
+    if wide_bits % 2 != 0 {
+        return None;
+    }
+    let bits = wide_bits / 2;
+    let (_, product) = defs.defined_by_instruction(product)?;
+    let OpCode::BinaryArithOp {
+        kind: BinaryArithOpKind::UMul,
+        lhs,
+        rhs,
+        ..
+    } = *product
+    else {
+        return None;
+    };
+    let operands = [lhs, rhs, modulus];
+    if !operands
+        .iter()
+        .any(|operand| types.get_value_type(*operand).is_witness_of())
+    {
+        return None;
+    }
+
+    let [lhs, rhs, modulus] = operands.map(|operand| {
+        widened_from(defs, types, operand)
+            .filter(|narrow| types.get_value_type(*narrow).int_width() == Some(bits))
+            .map(Ok)
+            .or_else(|| match fb.ssa.get_const(operand).as_deref() {
+                Some(Constant::Int(pattern)) if BigUint::from(pattern).bits() <= bits as u64 => {
+                    Some(Err(pattern.cast(bits)))
+                }
+                _ => None,
+            })
+    });
+    let [lhs, rhs, modulus] = [lhs?, rhs?, modulus?]
+        .map(|narrow| narrow.unwrap_or_else(|pattern| fb.ssa.add_const(Constant::Int(pattern))));
+    let narrow = fb.ssa.fresh_value();
+    let fused = OpCode::MulMod {
+        result: narrow,
+        lhs,
+        rhs,
+        modulus,
+    };
+    Some(Rewrite::Replace(vec![
+        match guard {
+            Some(condition) => OpCode::Guard {
+                condition,
+                inner: Box::new(fused),
+            },
+            None => fused,
+        },
+        OpCode::Cast {
+            result,
+            value: narrow,
+            target: CastTarget::Int(wide_bits),
+        },
+    ]))
+}
+
+/// Returns the narrow value that `wide_value` was widened from,
+/// if `wide_value` is defined by a widening integer cast.
+fn widened_from(
+    defs: &FunctionValueDefinitions,
+    types: &FunctionTypeInfo,
+    wide_value: ValueId,
+) -> Option<ValueId> {
+    match defs.defined_by_instruction(wide_value)? {
+        (
+            _,
+            OpCode::Cast {
+                value: narrow_value,
+                target: CastTarget::Int(width),
+                ..
+            },
+        ) if types
+            .get_value_type(*narrow_value)
+            .int_width()
+            .is_some_and(|bits| *width > bits) =>
+        {
+            Some(*narrow_value)
+        }
+        _ => None,
     }
 }
 

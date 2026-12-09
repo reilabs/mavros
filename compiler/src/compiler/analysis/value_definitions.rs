@@ -13,7 +13,7 @@ use crate::{
     collections::HashMap,
     compiler::ssa::{
         BlockId, Instruction, ValueId,
-        hlssa::{HLFunction, OpCode, Type},
+        hlssa::{HLFunction, OpCode, Type, builder::HLBlockEmitter},
     },
 };
 
@@ -37,6 +37,15 @@ impl FunctionValueDefinitions {
     /// or a value minted after this snapshot was taken).
     pub fn get_definition(&self, value_id: ValueId) -> Option<&ValueDefinition> {
         self.definitions.get(&value_id)
+    }
+
+    /// Returns the instruction defining `value`.
+    /// `None` if the value was not defined by an instruction.
+    pub fn defined_by_instruction(&self, value: ValueId) -> Option<(Option<ValueId>, &OpCode)> {
+        match self.get_definition(value)? {
+            ValueDefinition::Instruction(_, _, op) => Some(HLBlockEmitter::unwrap_guard(op)),
+            ValueDefinition::Param(..) => None,
+        }
     }
 
     pub fn insert(&mut self, value_id: ValueId, definition: ValueDefinition) {

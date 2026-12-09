@@ -166,7 +166,7 @@ fn quotient_and_remainder_max(a: &Factor, b: &Factor, m: &Factor) -> (BigUint, B
 
 /// The width of the modular product the representation lowers, if `op` is one: guarded or not,
 /// with a witnessed operand, at a width each of its factors spans more than one limb of.
-pub(in super::super) fn modular_multiplied(
+pub(super) fn modular_multiplied(
     op: &OpCode,
     types: &FunctionTypeInfo,
     field: FieldConfig,
