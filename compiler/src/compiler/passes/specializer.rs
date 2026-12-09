@@ -5,6 +5,9 @@
 //! in defunctionalization wherever needed. In some cases, we can call the specialized version
 //! directly instead.
 
+use std::collections::BTreeMap;
+
+use itertools::Itertools;
 use tracing::{info, instrument};
 
 use mavros_artifacts::FieldConfig;
@@ -425,7 +428,7 @@ impl symbolic_executor::Value<SpecializationState<'_>> for Val {
     }
 
     fn array_set(
-        &self,
+        self,
         _index: &Self,
         _value: &Self,
         _out_type: &Type,
@@ -846,28 +849,11 @@ impl Pass for Specializer {
     }
 
     fn run(&self, ssa: &mut HLSSA, store: &AnalysisStore) -> PassResult {
-        let summary = store.get::<Summary>();
-        let mut speculative_ids: HashSet<FunctionId> = HashSet::default();
-        let mut accepted_ids: HashSet<FunctionId> = HashSet::default();
-
-        for (sig, summary) in summary.functions.iter() {
-            if summary.specialization_total_savings > 0 {
-                self.try_spec(
-                    ssa,
-                    store.get::<TypeInfo>(),
-                    summary,
-                    sig.clone(),
-                    &mut speculative_ids,
-                    &mut accepted_ids,
-                );
-            }
-        }
-
-        // Drop any speculative candidate (and its `#unspecialized` clone, if it had one)
-        // that wasn't accepted. Constants the rejected candidates left behind become
-        // unreferenced and are cleaned up by the DCE pass that runs immediately after the
-        // specializer.
-        ssa.retain_functions(|id, _| !speculative_ids.contains(&id) || accepted_ids.contains(&id));
+        self.specialize(
+            ssa,
+            store.get::<TypeInfo>(),
+            store.get::<Summary>().functions.iter(),
+        );
         Ok(())
     }
 }
@@ -879,16 +865,68 @@ impl Specializer {
         }
     }
 
+    /// Tries every signature in `summaries` that is expected to save constraints, then gives each
+    /// function with an accepted specialization a dispatcher.
+    ///
+    /// Every candidate runs on the bodies the pass started with, so acceptance order is independent
+    /// of other specializations being accepted. Candidates are tried in signature order, which
+    /// ensures deterministic compilation.
+    fn specialize<'a>(
+        &self,
+        ssa: &mut HLSSA,
+        type_info: &TypeInfo,
+        summaries: impl IntoIterator<Item = (&'a FunctionSignature, &'a SpecializationSummary)>,
+    ) {
+        // Shared by every candidate, so each function's last uses are found once.
+        let executor = SymbolicExecutor::new();
+        let mut speculative_ids: HashSet<FunctionId> = HashSet::default();
+        let mut accepted: BTreeMap<FunctionId, Vec<(FunctionSignature, FunctionId)>> =
+            BTreeMap::new();
+        for (signature, summary) in summaries.into_iter().sorted_by(|(a, _), (b, _)| a.cmp(b)) {
+            if summary.specialization_total_savings > 0
+                && let Some(candidate_id) = self.try_spec(
+                    ssa,
+                    &executor,
+                    type_info,
+                    summary,
+                    signature,
+                    &mut speculative_ids,
+                )
+            {
+                accepted
+                    .entry(signature.get_fun_id())
+                    .or_default()
+                    .push((signature.clone(), candidate_id));
+            }
+        }
+
+        let mut accepted_ids: HashSet<FunctionId> = HashSet::default();
+        for (function_id, specializations) in &accepted {
+            accepted_ids.extend(
+                specializations
+                    .iter()
+                    .map(|(_, candidate_id)| *candidate_id),
+            );
+            self.install_dispatcher(ssa, *function_id, specializations);
+        }
+
+        // Drop every candidate that was not accepted. Constants the rejected candidates left
+        // behind become unreferenced and are cleaned up by the DCE pass that runs immediately
+        // after the specializer.
+        ssa.retain_functions(|id, _| !speculative_ids.contains(&id) || accepted_ids.contains(&id));
+    }
+
+    /// Builds a candidate for `signature` and returns its id if it saves enough to keep.
     #[instrument(skip_all, name = "Specializer::try_spec", fields(function = %signature.pretty_print(ssa, true), expected_savings = summary.specialization_total_savings))]
     fn try_spec(
         &self,
         ssa: &mut HLSSA,
+        executor: &SymbolicExecutor,
         type_info: &TypeInfo,
         summary: &SpecializationSummary,
-        signature: FunctionSignature,
+        signature: &FunctionSignature,
         speculative_ids: &mut HashSet<FunctionId>,
-        accepted_ids: &mut HashSet<FunctionId>,
-    ) {
+    ) -> Option<FunctionId> {
         let name = signature.pretty_print(ssa, true);
 
         if summary.specialization_total_savings as f64 / self.savings_to_code_ratio < 10.0 {
@@ -898,19 +936,16 @@ impl Specializer {
                 saved_constraints = summary.specialization_total_savings,
                 savings_to_code_ratio = self.savings_to_code_ratio
             );
-            return;
+            return None;
         }
 
-        // Snapshot what we need from the original before any mutation: param types, return
-        // types, and its name (for the #specialized / #unspecialized derived names).
+        // Snapshot the original's parameter and return types before any mutation.
         let original_param_types: Vec<Type>;
         let original_return_types: Vec<Type>;
-        let original_name: String;
         {
             let original_fn = ssa.get_function(signature.get_fun_id());
             original_param_types = original_fn.get_param_types();
             original_return_types = original_fn.get_returns().to_vec();
-            original_name = original_fn.get_name().to_string();
         }
 
         // Mint the candidate's FunctionId up-front. The empty body lives in the SSA at this
@@ -937,15 +972,15 @@ impl Specializer {
             match sig {
                 ValueSignature::PointerTo(_) => {
                     info!("TODO: Aborting specialization on a pointer value");
-                    return;
+                    return None;
                 }
                 ValueSignature::Array(_) => {
                     info!("TODO: Aborting specialization on an array value");
-                    return;
+                    return None;
                 }
                 ValueSignature::Blob(_) => {
                     info!("TODO: Aborting specialization on a blob value");
-                    return;
+                    return None;
                 }
                 ValueSignature::Unknown(_)
                 | ValueSignature::UnknownSlice
@@ -987,7 +1022,7 @@ impl Specializer {
             // cleaned up by the end-of-pass `retain_functions`) and leave the unspecialized
             // function in place; if the assertion is genuinely unreachable-free, R1CS
             // generation will rediscover and report it.
-            if let Err(failure) = SymbolicExecutor::new().run(
+            if let Err(failure) = executor.run(
                 &*ssa,
                 type_info,
                 signature.get_fun_id(),
@@ -999,7 +1034,7 @@ impl Specializer {
                     specialization = %name,
                     failure = %failure
                 );
-                return;
+                return None;
             }
 
             state.body
@@ -1014,30 +1049,41 @@ impl Specializer {
 
         if savings_to_code_ratio > self.savings_to_code_ratio {
             info!(message = %"Specialization accepted", code_bloat = code_bloat,  savings_to_code_ratio = savings_to_code_ratio, threshold_ratio = self.savings_to_code_ratio);
-
-            // Clone the original via the SSA helper. The clone has fresh `ValueId`s and
-            // becomes the dispatcher's fallback target; the original's slot is then
-            // overwritten with the dispatcher itself.
-            let unspecialized_id = ssa.duplicate_function(signature.get_fun_id());
-            ssa.get_function_mut(unspecialized_id)
-                .set_name(format!("{}#unspecialized", original_name));
-
-            let dispatcher = self.build_dispatcher_for(
-                ssa,
-                original_param_types,
-                original_return_types,
-                &signature,
-                format!("{}#specialized", original_name),
-                candidate_id,
-                unspecialized_id,
-            );
-            *ssa.get_function_mut(signature.get_fun_id()) = dispatcher;
-
-            accepted_ids.insert(candidate_id);
-            accepted_ids.insert(unspecialized_id);
+            Some(candidate_id)
         } else {
             info!(message = %"Specialization rejected", code_bloat = code_bloat,  savings_to_code_ratio = savings_to_code_ratio, threshold_ratio = self.savings_to_code_ratio);
+            None
         }
+    }
+
+    /// Replaces the function `function_id` with a dispatcher. The dispatcher calls the first of
+    /// `specializations` whose signature its arguments match, or a copy of the original body if
+    /// they match none.
+    fn install_dispatcher(
+        &self,
+        ssa: &mut HLSSA,
+        function_id: FunctionId,
+        specializations: &[(FunctionSignature, FunctionId)],
+    ) {
+        let original = ssa.get_function(function_id);
+        let original_name = original.get_name().to_string();
+        let param_types = original.get_param_types();
+        let return_types = original.get_returns().to_vec();
+
+        // The copy has fresh `ValueId`s, as the original's are about to be replaced.
+        let unspecialized_id = ssa.duplicate_function(function_id);
+        ssa.get_function_mut(unspecialized_id)
+            .set_name(format!("{original_name}#unspecialized"));
+
+        let dispatcher = self.build_dispatcher_for(
+            ssa,
+            param_types,
+            return_types,
+            specializations,
+            format!("{original_name}#specialized"),
+            unspecialized_id,
+        );
+        *ssa.get_function_mut(function_id) = dispatcher;
     }
 
     fn build_dispatcher_for(
@@ -1045,9 +1091,8 @@ impl Specializer {
         ssa: &mut HLSSA,
         params: Vec<Type>,
         returns: Vec<Type>,
-        signature: &FunctionSignature,
+        specializations: &[(FunctionSignature, FunctionId)],
         fn_name: String,
-        specialized_id: FunctionId,
         unspecialized_id: FunctionId,
     ) -> HLFunction {
         let location = SourceLocation::synthetic(&fn_name);
@@ -1068,51 +1113,61 @@ impl Specializer {
             b.function().add_return_type(return_type.clone());
         }
 
-        let mut specialized_params = vec![];
-        let should_call_spec;
-        {
-            let mut entry = b.block(entry_block).with_source_location(location.clone());
-            let mut cond = entry.int_const(IntBits::one(1));
+        // Each test block checks one signature, then branches to the call of its specialization
+        // or on to the next test. The calls are emitted once the return block exists.
+        let mut specialized_calls = vec![];
+        let mut test_block = entry_block;
+        for (signature, specialized_id) in specializations {
+            let mut specialized_params = vec![];
+            let matches;
+            {
+                let mut test = b.block(test_block).with_source_location(location.clone());
+                let mut cond = test.int_const(IntBits::one(1));
 
-            for (pval, psig) in dispatcher_params.iter().zip(signature.get_params().iter()) {
-                match psig {
-                    ValueSignature::PointerTo(_) => {
-                        ice_unreachable!(
-                            "pointer specializations are rejected before dispatcher generation"
-                        );
-                    }
-                    ValueSignature::Array(_) => {
-                        ice_unreachable!(
-                            "array specializations are rejected before dispatcher generation"
-                        );
-                    }
-                    ValueSignature::Blob(_) => {
-                        ice_unreachable!(
-                            "blob specializations are rejected before dispatcher generation"
-                        );
-                    }
-                    ValueSignature::Unknown(_)
-                    | ValueSignature::UnknownSlice
-                    | ValueSignature::WitnessOf(_) => {
-                        specialized_params.push(*pval);
-                    }
-                    ValueSignature::Field(v) => {
-                        let cst = entry.field_const(*v);
-                        let is_eq = entry.eq(*pval, cst);
-                        cond = entry.and(cond, is_eq);
-                    }
-                    ValueSignature::Int(pattern) => {
-                        let cst = entry.emit_constant(Constant::Int(pattern.clone()));
-                        let is_eq = entry.eq(*pval, cst);
-                        cond = entry.and(cond, is_eq);
+                for (pval, psig) in dispatcher_params.iter().zip(signature.get_params().iter()) {
+                    match psig {
+                        ValueSignature::PointerTo(_) => {
+                            ice_unreachable!(
+                                "pointer specializations are rejected before dispatcher generation"
+                            );
+                        }
+                        ValueSignature::Array(_) => {
+                            ice_unreachable!(
+                                "array specializations are rejected before dispatcher generation"
+                            );
+                        }
+                        ValueSignature::Blob(_) => {
+                            ice_unreachable!(
+                                "blob specializations are rejected before dispatcher generation"
+                            );
+                        }
+                        ValueSignature::Unknown(_)
+                        | ValueSignature::UnknownSlice
+                        | ValueSignature::WitnessOf(_) => {
+                            specialized_params.push(*pval);
+                        }
+                        ValueSignature::Field(v) => {
+                            let cst = test.field_const(*v);
+                            let is_eq = test.eq(*pval, cst);
+                            cond = test.and(cond, is_eq);
+                        }
+                        ValueSignature::Int(pattern) => {
+                            let cst = test.emit_constant(Constant::Int(pattern.clone()));
+                            let is_eq = test.eq(*pval, cst);
+                            cond = test.and(cond, is_eq);
+                        }
                     }
                 }
+                matches = cond;
             }
-            should_call_spec = cond;
-        }
 
-        let specialized_caller = b.add_block(|_| {});
-        let unspecialized_caller = b.add_block(|_| {});
+            let specialized_caller = b.add_block(|_| {});
+            let next_test = b.add_block(|_| {});
+            b.block(test_block)
+                .terminate_jmp_if(matches, specialized_caller, next_test);
+            specialized_calls.push((specialized_caller, *specialized_id, specialized_params));
+            test_block = next_test;
+        }
 
         let mut return_values = vec![];
         let return_block = b.add_block(|ret| {
@@ -1122,27 +1177,22 @@ impl Specializer {
             ret.terminate_return(return_values.clone());
         });
 
+        // The arguments match no specialization.
         {
-            let mut cb = b
-                .block(unspecialized_caller)
-                .with_source_location(location.clone());
+            let mut cb = b.block(test_block).with_source_location(location.clone());
             let unspecialized_returns =
                 cb.call(unspecialized_id, dispatcher_params, return_values.len());
             cb.terminate_jmp(return_block, unspecialized_returns);
         }
 
-        {
-            let mut cb = b.block(specialized_caller).with_source_location(location);
+        for (specialized_caller, specialized_id, specialized_params) in specialized_calls {
+            let mut cb = b
+                .block(specialized_caller)
+                .with_source_location(location.clone());
             let specialized_returns =
                 cb.call(specialized_id, specialized_params, return_values.len());
             cb.terminate_jmp(return_block, specialized_returns);
         }
-
-        b.block(entry_block).terminate_jmp_if(
-            should_call_spec,
-            specialized_caller,
-            unspecialized_caller,
-        );
 
         dispatcher
     }
@@ -1152,8 +1202,148 @@ impl Specializer {
 mod tests {
     use super::*;
     use crate::compiler::{
-        analysis::symbolic_executor::Value as _, located::SourceLocation, util::host_word,
+        analysis::{
+            flow_analysis::FlowAnalysis, instrumenter::ScalarKind, symbolic_executor::Value as _,
+            types::Types,
+        },
+        located::SourceLocation,
+        ssa::{
+            DefaultSSAAnnotator,
+            hlssa::{CallTarget, builder::HLSSABuilder},
+        },
+        util::host_word,
     };
+
+    /// Builds `g(w, v) = w * v` and `f(w, v) = g(w, v)` over 32-bit integers. Returns the program,
+    /// `g` and `f`.
+    fn multiply_through_a_call() -> (HLSSA, FunctionId, FunctionId) {
+        let mut ssa = HLSSA::with_main(FieldConfig::bn254(), "main".to_string());
+        let mut builder = HLSSABuilder::new(&mut ssa);
+        let (g, ()) = builder.add_function("g".to_string(), |b| {
+            b.function.add_return_type(Type::int(32));
+            let entry = b.function.get_entry_id();
+            let mut e = b.block(entry).with_source_location(SourceLocation::test());
+            let w = e.add_parameter(Type::int(32));
+            let v = e.add_parameter(Type::int(32));
+            let product = e.umul(w, v);
+            e.terminate_return(vec![product]);
+        });
+        let (f, ()) = builder.add_function("f".to_string(), |b| {
+            b.function.add_return_type(Type::int(32));
+            let entry = b.function.get_entry_id();
+            let mut e = b.block(entry).with_source_location(SourceLocation::test());
+            let w = e.add_parameter(Type::int(32));
+            let v = e.add_parameter(Type::int(32));
+            let product = e.call(g, vec![w, v], 1);
+            e.terminate_return(product);
+        });
+        (ssa, g, f)
+    }
+
+    /// `function` with its second argument fixed to `v`.
+    fn with_v(function: FunctionId, v: u128) -> FunctionSignature {
+        FunctionSignature::new(
+            function,
+            vec![
+                ValueSignature::Unknown(ScalarKind::Int(32)),
+                ValueSignature::Int(IntBits::from_u128(32, v)),
+            ],
+        )
+    }
+
+    /// Runs the specializer on `signatures`, in the order given, each saving far more than its
+    /// code costs.
+    fn run_specializer(ssa: &mut HLSSA, signatures: &[FunctionSignature]) {
+        let types = Types::new().run(ssa, &FlowAnalysis::run(ssa));
+        let summary = SpecializationSummary {
+            calls: 1,
+            raw_constraints: 1000,
+            specialized_constraints: 0,
+            specialization_total_savings: 1000,
+        };
+        Specializer::new(1.0).specialize(
+            ssa,
+            &types,
+            signatures.iter().map(|signature| (signature, &summary)),
+        );
+    }
+
+    fn function_named(ssa: &HLSSA, name: &str) -> FunctionId {
+        ssa.iter_functions()
+            .find(|(_, function)| function.get_name() == name)
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("no function named `{name}`"))
+    }
+
+    /// The functions `function` calls, in block order.
+    fn callees(ssa: &HLSSA, function: FunctionId) -> Vec<FunctionId> {
+        ssa.get_function(function)
+            .get_blocks()
+            .sorted_by_key(|(id, _)| **id)
+            .flat_map(|(_, block)| block.get_instructions())
+            .filter_map(|instruction| match instruction {
+                OpCode::Call {
+                    function: CallTarget::Static(callee),
+                    ..
+                } => Some(*callee),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A candidate runs on the bodies the pass started with, so a caller is specialized even when
+    /// its callee was accepted first. Running `g`'s dispatcher instead would branch on whether an
+    /// unknown `v` is 3, which aborts the candidate.
+    #[test]
+    fn a_caller_is_specialized_after_its_callee() {
+        let (mut ssa, g, f) = multiply_through_a_call();
+        let unknown = ValueSignature::Unknown(ScalarKind::Int(32));
+        run_specializer(
+            &mut ssa,
+            &[
+                with_v(g, 3),
+                FunctionSignature::new(f, vec![unknown.clone(), unknown]),
+            ],
+        );
+        assert_eq!(
+            callees(&ssa, f),
+            [
+                function_named(&ssa, "f#[?, ?]"),
+                function_named(&ssa, "f#unspecialized")
+            ]
+        );
+        assert_eq!(
+            callees(&ssa, g),
+            [
+                function_named(&ssa, "g#[?, 3]"),
+                function_named(&ssa, "g#unspecialized")
+            ]
+        );
+    }
+
+    /// A function specialized under two signatures has one dispatcher, which tests them in
+    /// signature order whatever order they arrive in.
+    #[test]
+    fn one_dispatcher_tests_every_specialization_in_signature_order() {
+        let specialized = |order: [u128; 2]| {
+            let (mut ssa, g, _) = multiply_through_a_call();
+            run_specializer(&mut ssa, &order.map(|v| with_v(g, v)));
+            (ssa, g)
+        };
+        let (ssa, g) = specialized([3, 4]);
+        assert_eq!(
+            callees(&ssa, g),
+            [
+                function_named(&ssa, "g#[?, 3]"),
+                function_named(&ssa, "g#[?, 4]"),
+                function_named(&ssa, "g#unspecialized")
+            ]
+        );
+        assert_eq!(
+            ssa.to_string(&DefaultSSAAnnotator),
+            specialized([4, 3]).0.to_string(&DefaultSSAAnnotator)
+        );
+    }
 
     #[test]
     fn an_unknown_branch_declines_speculation() {
