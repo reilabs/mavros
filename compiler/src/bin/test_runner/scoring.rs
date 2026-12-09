@@ -55,8 +55,6 @@ pub(crate) enum Status {
     /// assertion that can never hold). For an execution_failure test this is the expected outcome;
     /// for an execution_success test it is a genuine failure.
     Rejected,
-    /// TEMPORARY: the test is listed as expected to fail for this reason, and was not run.
-    ExpectedFailure(&'static str),
 }
 
 impl Status {
@@ -70,7 +68,6 @@ impl Status {
             // Only surfaces in the table if it escapes `expected_step_status` unmapped, which
             // would itself be a bug; render it distinctly rather than hide it.
             Status::Rejected => "🚫",
-            Status::ExpectedFailure(reason) => reason,
         }
     }
 }
@@ -276,25 +273,6 @@ pub(crate) fn expected_step_status(
                 other => other,
             },
         },
-    }
-}
-
-/// The stages `--skip-wasm` leaves out.
-pub(crate) const WASM_STEP_KEYS: &[&str] = &[
-    "WASM_COMPILE",
-    "WITGEN_WASM_RUN",
-    "WITGEN_WASM_CORRECT",
-    "WITGEN_WASM_NOLEAK",
-    "AD_WASM_RUN",
-    "AD_WASM_CORRECT",
-    "AD_WASM_NOLEAK",
-];
-
-/// Marks the WASM stages of a test run under `--skip-wasm` as not applicable: nothing ran them, so
-/// they are neither passed nor failed.
-pub(crate) fn mark_wasm_skipped(result: &mut TestResult) {
-    for &key in WASM_STEP_KEYS {
-        result.steps.insert(key.to_string(), Status::NotApplicable);
     }
 }
 
