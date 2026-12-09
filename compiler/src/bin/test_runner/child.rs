@@ -123,22 +123,41 @@ pub(crate) fn run_single_vm<F: MavrosField>(
 
     // 1. Compile
     emit("START:COMPILED");
-    let project = match Project::new(root.clone()) {
-        Ok(project) => project,
-        Err(error) => {
-            eprintln!("Project error: {error}");
-            emit("END:COMPILED:fail");
-            return None;
-        }
+    let freiwire_program = root.join(freiwire::PROGRAM_FILE);
+    let (mut driver, compile_result) = if freiwire_program.is_file() {
+        let mut driver = match Driver::from_freiwire(&freiwire_program, F::CONFIG, false) {
+            Ok(driver) => driver,
+            Err(error) => {
+                eprintln!("Freiwire error: {error}");
+                emit("END:COMPILED:fail");
+                return None;
+            }
+        };
+        let compile_result = (|| -> Result<(), DriverError> {
+            driver.lower_freiwire()?;
+            driver.spill_witness()?;
+            Ok(())
+        })();
+        (driver, compile_result)
+    } else {
+        let project = match Project::new(root.clone()) {
+            Ok(project) => project,
+            Err(error) => {
+                eprintln!("Project error: {error}");
+                emit("END:COMPILED:fail");
+                return None;
+            }
+        };
+        let mut driver = Driver::new(project, false);
+        let compile_result = (|| -> Result<(), DriverError> {
+            driver.run_noir_compiler(F::CONFIG)?;
+            driver.make_struct_access_static()?;
+            driver.monomorphize()?;
+            driver.spill_witness()?;
+            Ok(())
+        })();
+        (driver, compile_result)
     };
-    let mut driver = Driver::new(project, false);
-    let compile_result = (|| -> Result<(), DriverError> {
-        driver.run_noir_compiler(F::CONFIG)?;
-        driver.make_struct_access_static()?;
-        driver.monomorphize()?;
-        driver.spill_witness()?;
-        Ok(())
-    })();
     let outcome = compile_outcome(F::ID, &compile_result, expected_error);
     emit(&format!("END:COMPILED:{outcome}"));
     if outcome != "ok" {

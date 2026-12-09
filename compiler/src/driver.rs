@@ -111,6 +111,9 @@ pub struct Driver {
     /// [`HLSSA`] (see [`Driver::from_ssa`]). Only the frontend stage and the source-path
     /// normalization of the debug dumps need it.
     project: Option<Project>,
+    /// The directory of the freiwire program being compiled (see [`Driver::from_freiwire`]), which
+    /// holds its `Prover.toml` as a Noir package's root does.
+    freiwire_root: Option<PathBuf>,
     /// Where the per-stage debug dumps go. Derived from the package root for a project-backed
     /// driver; supplied by the caller for a seeded one.
     debug_output_dir: PathBuf,
@@ -189,6 +192,9 @@ pub enum Error {
     /// refuses every such ABI first, the codec's 2^32-byte limit included, so this is a backstop.
     AbiUnencodable(noirc_abi::bytes::Error),
 
+    /// A freiwire program that cannot be read, or holds a construct the frontend does not lower.
+    Freiwire(crate::freiwire::Error),
+
     Toolchain(ToolchainError),
 }
 
@@ -227,6 +233,7 @@ impl std::fmt::Display for Error {
             Error::AbiUnencodable(error) => {
                 write!(f, "unencodable entry-point ABI: {error}")
             }
+            Error::Freiwire(error) => write!(f, "{error}"),
             Error::Toolchain(error) => write!(f, "{error}"),
         }
     }
@@ -246,6 +253,7 @@ impl Driver {
         Self::fresh_debug_dir(&dir);
         Self {
             project: Some(project),
+            freiwire_root: None,
             debug_output_dir: dir,
             initial_ssa: None,
             static_struct_access_ssa: None,
@@ -281,6 +289,7 @@ impl Driver {
         Self::fresh_debug_dir(&debug_output_dir);
         Self {
             project: None,
+            freiwire_root: None,
             debug_output_dir,
             initial_ssa: Some(ssa),
             static_struct_access_ssa: None,
@@ -300,6 +309,32 @@ impl Driver {
             logup_soundness: DEFAULT_LOGUP_SOUNDNESS_BITS,
             max_limb_bits: None,
         }
+    }
+
+    /// Builds a driver for the freiwire program at `path` (see [`crate::freiwire`]), lowered over
+    /// `field`. Its package root, where `Prover.toml` is read from and the debug dumps go, is the
+    /// program's directory, and its ABI takes the one private `input` the convention gives `main`.
+    ///
+    /// Compile it with [`Self::lower_freiwire`] in place of [`Self::make_struct_access_static`] and
+    /// [`Self::monomorphize`].
+    pub fn from_freiwire(path: &Path, field: FieldConfig, draw_cfg: bool) -> Result<Self, Error> {
+        let lowered = crate::freiwire::load(path, field).map_err(Error::Freiwire)?;
+        noirc_abi::bytes::check_abi(&lowered.abi).map_err(Error::AbiUnencodable)?;
+        let root = path
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        let mut driver = Self::from_ssa(lowered.ssa, root.join("mavros_debug"), draw_cfg);
+        driver.freiwire_root = Some(root);
+        driver.abi = Some(lowered.abi);
+        driver.write_debug_text(
+            driver.get_debug_output_dir().join("initial_ssa.txt"),
+            driver
+                .initial_ssa
+                .as_ref()
+                .unwrap()
+                .to_string(&DefaultSSAAnnotator),
+        );
+        Ok(driver)
     }
 
     /// Create the debug dump directory, discarding anything a previous run left in it.
@@ -363,7 +398,10 @@ impl Driver {
     ///
     /// Panics on a driver seeded with [`Self::from_ssa`], which has no package.
     pub fn package_root(&self) -> &std::path::Path {
-        self.project().package_root()
+        match &self.freiwire_root {
+            Some(root) => root,
+            None => self.project().package_root(),
+        }
     }
 
     /// The Noir package being compiled. Panics on a driver seeded with [`Self::from_ssa`].
@@ -477,6 +515,61 @@ impl Driver {
     }
 
     #[tracing::instrument(skip_all)]
+    /// The pipeline of a freiwire program, from [`Self::from_freiwire`] to where it joins the Noir
+    /// path at [`Self::spill_witness`].
+    ///
+    /// A freiwire program arrives with its witness types in place and never branches on a
+    /// witness, so it takes no witness inference and no untainting. Nor does it hold references,
+    /// slices of unit, function values or code that cannot return, which the Noir pipeline's other
+    /// passes before spilling exist for; the optimizations among them run again in spilling. What
+    /// is left is the entry point, the operand shapes and the tuples.
+    pub fn lower_freiwire(&mut self) -> Result<(), Error> {
+        let mut ssa = self
+            .initial_ssa
+            .clone()
+            .expect("a freiwire driver holds its lowered program");
+        let abi = self
+            .abi
+            .as_ref()
+            .expect("a freiwire driver holds its entry point's ABI");
+        let entry_blob_layout = Rc::new(RefCell::new(None));
+        let prepare_entry_point = PrepareEntryPoint::new(false)
+            .witness_typed()
+            .with_layout_sink(Rc::clone(&entry_blob_layout))
+            .with_abi_return(abi.return_type.is_some())
+            .with_param_visibility(Self::abi_param_is_public(abi));
+        let mut pass_manager = PassManager::new(
+            "lower_freiwire".to_string(),
+            self.draw_cfg,
+            vec![
+                // As on the Noir path: first, so that nothing later meets a bit window, a
+                // decomposition or a range check wider than the field carries.
+                Box::new(InstructionLowering::operand_shapes()),
+                Box::new(prepare_entry_point),
+                // Freiwire passes every argument as nested pairs; nothing past here sees one.
+                Box::new(ElideTuples::new()),
+                // The wrapper leaves the readers it did not need behind.
+                Box::new(RemoveUnreachableFunctions::new()),
+            ],
+        );
+        pass_manager.set_debug_output_dir(self.get_debug_output_dir().clone());
+        pass_manager
+            .run(&mut ssa)
+            .map_err(|failures| self.pass_failed(failures))?;
+        self.entry_blob_layout = Some(
+            entry_blob_layout
+                .borrow_mut()
+                .take()
+                .expect("prepare_entry_point records the entry blob layout it used"),
+        );
+        self.write_debug_text(
+            self.get_debug_output_dir().join("freiwire_ssa.txt"),
+            ssa.to_string(&DefaultSSAAnnotator),
+        );
+        self.monomorphized_ssa = Some(ssa);
+        Ok(())
+    }
+
     pub fn make_struct_access_static(&mut self) -> Result<(), Error> {
         let mut ssa = self.initial_ssa.clone().unwrap();
 

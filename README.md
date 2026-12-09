@@ -165,6 +165,24 @@ directory to compile just that package with the usual output-path behavior.
 The functional test runner reports each selected binary workspace member as a separate test, with
 its own checks, circuit size, and artifact sizes. Libraries are not separate executable tests.
 
+### Freiwire Programs
+
+Mavros also compiles freiwire programs: circuits written and certified in Lean with
+[Freigen](https://github.com/reilabs/freigen), in the S-expression form Freigen prints. Pass the
+program file instead of a Noir project:
+
+```bash
+mavros --freiwire path/to/program.sexp
+mavros compile --freiwire path/to/program.sexp --output program.mavros
+```
+
+The first reads `Prover.toml` from the program's directory, with the single parameter `input` and an
+optional `return`. `main` takes one private input and its return is public. The input is made of
+witness integers (`wint`) in tuples and vectors, as it must be a witness; the return may also hold
+pure integers and booleans. A `wire` or `field` at the entry point is refused for now, as a `Field`
+is in a Noir `main`, since the input format has no field encoding yet. Inside the program every
+construct is supported except local functions (`Lam`), which Freigen removes before printing.
+
 ### Usage Example
 
 ```bash

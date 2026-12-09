@@ -54,6 +54,13 @@ func-test: ## Run the functional test harness (override with STATUS=<path> JOBS=
 determinism-check: ## Check that compilation output is byte-identical across repeated runs.
 	$(SHELL_WRAPPER) cargo run --release --bin test-runner -- --check-determinism --jobs 4
 
+# Where `freiwire-stats` writes its report.
+FREIWIRE_STATS ?= freiwire-stats.md
+
+.PHONY: freiwire-stats
+freiwire-stats: ## Report the R1CS and binary sizes of the freiwire tests (override with FREIWIRE_STATS=<path> JOBS=<n>)
+	$(SHELL_WRAPPER) bash scripts/freiwire-stats.sh $(FREIWIRE_STATS) $(JOBS)
+
 .PHONY: test
 test: unit-test func-test ## Run all the tests
 
