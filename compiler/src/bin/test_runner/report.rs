@@ -145,13 +145,6 @@ pub(crate) fn merge_status_reports(reports: &[String]) -> Result<String, String>
                         "💥" => Status::Crash,
                         "➖" => Status::Skip,
                         "N/A" => Status::NotApplicable,
-                        // TEMPORARY: an expected failure states its reason here.
-                        reason
-                            if column == EXPECTED_FAILURE_COLUMN
-                                && cell_is_expected_failure(reason) =>
-                        {
-                            expected_failure_status(reason)
-                        }
                         other => return Err(format!("invalid status {other:?} for {column}")),
                     };
                     Ok((key.to_string(), status))
@@ -222,10 +215,8 @@ pub(crate) fn validate_layout(table: &StatusTable, path: &Path) {
 /// so counting N/A as handled cannot mask a regression. Treating the two alike lets a
 /// correctly-rejected expected-failure test score 100% with its full weight instead of a single
 /// green cell among thousands.
-///
-/// TEMPORARY: so does the reason of a test listed as expected to fail.
 pub(crate) fn cell_is_handled(cell: &str) -> bool {
-    cell == "✅" || cell == "N/A" || cell_is_expected_failure(cell)
+    cell == "✅" || cell == "N/A"
 }
 
 /// Ignored tests are rendered with every stage set to `➖`. A real failure always records at least
@@ -234,23 +225,6 @@ pub(crate) fn row_is_ignored(table: &StatusTable, row: &ParsedRow) -> bool {
     REGRESSION_COLS
         .iter()
         .all(|column| table.cell(row, column) == Some("➖"))
-}
-
-/// The tests with a stage `table` reports as unhandled on one of `fields`. A test that fails on one
-/// field is selected for every field, so each field's report keeps the same test list.
-pub(crate) fn failing_tests(table: &StatusTable, fields: &[FieldId]) -> HashSet<String> {
-    table
-        .rows
-        .iter()
-        .filter(|row| fields.iter().any(|field| field.name() == row.field))
-        .filter(|row| !row_is_ignored(table, row))
-        .filter(|row| {
-            REGRESSION_COLS
-                .iter()
-                .any(|column| !table.cell(row, column).is_some_and(cell_is_handled))
-        })
-        .map(|row| row.name.clone())
-        .collect()
 }
 
 pub(crate) fn check_regression(baseline_path: &Path, current_path: &Path) -> i32 {
@@ -842,7 +816,7 @@ pub(crate) fn success_counts(results: &[TestResult], field: FieldId) -> (usize, 
             total += 1;
             if matches!(
                 result.steps.get(key),
-                Some(Status::Pass | Status::NotApplicable | Status::ExpectedFailure(_))
+                Some(Status::Pass | Status::NotApplicable)
             ) {
                 handled += 1;
             }

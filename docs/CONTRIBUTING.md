@@ -74,35 +74,6 @@ mark with a file, such as one of Noir's programs, takes its expectation from the
 tests. To run a few tests into a partial report, pass `--only <test>` (repeatable) with
 `--output <path>`.
 
-Pass `--only-failing <status-file>` to run only the tests that report names as failing on a selected
-field, for example `--field goldilocks --only-failing STATUS.md --output STATUS-goldilocks.md`. The
-report written holds only those tests, so it needs `--output` too, away from the baseline.
-
-TEMPORARY: `expected_failures.txt`, in the directory the runner starts in, lists tests expected to
-fail on a field, one per line as `<test> [<field>]: <reason>`. The runner does not run a listed test
-on that field: its row counts as a success, stating the reason in the `Compiled` cell and N/A in the
-other stages. The reason is never checked.
-
-Pass `--skip-wasm` to leave the WASM stages out of every test. They take most of the memory and
-about half the time of a large program, so the option lets several large tests run side by side. The
-WASM cells then read N/A, which says nothing of WASM, so the report needs `--output` too.
-`--run-single` takes the option as well.
-
-`test-runner --bench <table.csv>` compiles every test on each field as the `mavros` CLI does, one at
-a time, then generates its witness, and appends a row per test and field to the table: the time of
-each compilation phase and of witness generation in microseconds, and the rows, columns and
-non-zeros of the R1CS. A test that takes under 30 seconds is run `--runs` times (3 by default) and
-each time is its shortest; the times of every run go to `<table>-runs.csv` and the children's errors
-to `<table>.log`. It takes `--field` and `--only` as a full run does and writes no status report. A
-test and field the table already has is skipped, so a stopped run resumes when started again.
-`scripts/bench-summary.py <table.csv>` summarises the table.
-
-Each `nix develop` leaves a `nix-shell.*` and a `nix-develop-*` directory in `/tmp`, along with
-whatever ran in the shell and did not clean up. A full run removes the `/tmp/nix-*` directories that
-no live process uses, before the tests and again after them: a directory stays while a process has
-its temporary directory in it, as the shell the run is in does. The run's own temporary files go
-with the run, and a `--run-single` child removes only its own.
-
 To investigate one package and field, run
 `cargo run --bin test-runner -- --run-single <package-path> --field <field>` inside the devshell.
 `--check-determinism` takes `--field` too, and checks every field without it. Library callers name

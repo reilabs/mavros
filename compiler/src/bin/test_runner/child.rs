@@ -13,13 +13,13 @@ pub(crate) fn run_single(
     root: PathBuf,
     expect_failure: bool,
     expected_error: Option<&str>,
-    options: ChildOptions,
+    analyze: bool,
     field: FieldId,
 ) {
     match field {
-        FieldId::Bn254 => run_single_in::<Bn254>(root, expect_failure, expected_error, options),
+        FieldId::Bn254 => run_single_in::<Bn254>(root, expect_failure, expected_error, analyze),
         FieldId::Goldilocks => {
-            run_single_in::<Goldilocks>(root, expect_failure, expected_error, options)
+            run_single_in::<Goldilocks>(root, expect_failure, expected_error, analyze)
         }
     }
 }
@@ -28,12 +28,9 @@ pub(crate) fn run_single_in<F: MavrosField>(
     root: PathBuf,
     expect_failure: bool,
     expected_error: Option<&str>,
-    options: ChildOptions,
+    analyze: bool,
 ) {
-    let run = run_single_vm::<F>(root, expect_failure, expected_error, options.analyze);
-    if let Some(run) = run
-        && !options.skip_wasm
-    {
+    if let Some(run) = run_single_vm::<F>(root, expect_failure, expected_error, analyze) {
         run_single_wasm(run);
     }
 }
@@ -396,14 +393,11 @@ pub(crate) fn run_single_wasm<F: MavrosField>(run: SingleRun<F>) {
     let ordered_params = inputs.as_ref().map(|(params, _)| params.clone());
 
     // 10. Compile WASM: a single module exporting both the witgen and AD entry
-    //     points (depends on R1CS). Its directory is removed when this function returns.
-    let mut wasm_dir = None;
+    //     points (depends on R1CS).
     let wasm_path = r1cs.as_ref().and_then(|r1cs| {
         emit("START:WASM_COMPILE");
-        let wasm_path = wasm_dir
-            .insert(tempfile::tempdir().ok()?)
-            .path()
-            .join("program.wasm");
+        let tmpdir = tempfile::tempdir().ok()?;
+        let wasm_path = tmpdir.keep().join("program.wasm");
         let wasm_opts = WasmCompileOpts::fast(
             wasm_runtime::locate_or_build().unwrap_or_else(|error| panic!("{error}")),
         )
