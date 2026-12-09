@@ -78,9 +78,9 @@ fn the_manifest_gives_a_wide_integer_one_column_per_limb() {
     assert_eq!(widths::<Goldilocks>(), (vec![16, 16, 1], 17));
 }
 
-/// An unused wide parameter is elided
+/// An unused wide parameter keeps its limb columns for its range check
 #[test]
-fn an_elided_wide_parameter_has_no_columns() {
+fn an_unused_wide_parameter_keeps_its_columns() {
     let main = "fn main(x: u256, y: u8) -> pub u8 { y }";
     fn columns<F: MavrosField>(main: &str) -> Vec<(usize, Option<usize>)> {
         let compiled = common::compile::<F>(main);
@@ -91,8 +91,8 @@ fn an_elided_wide_parameter_has_no_columns() {
             .map(|param| (param.columns, param.column_start))
             .collect()
     }
-    assert_eq!(columns::<Bn254>(main), [(0, None), (1, Some(1))]);
-    assert_eq!(columns::<Goldilocks>(main), [(0, None), (1, Some(1))]);
+    assert_eq!(columns::<Bn254>(main), [(4, Some(1)), (1, Some(5))]);
+    assert_eq!(columns::<Goldilocks>(main), [(16, Some(1)), (1, Some(17))]);
     common::check_both_fields(
         main,
         &format!("x = '{}'\ny = 7\nreturn = 7", pow2(256) - 1u8),
