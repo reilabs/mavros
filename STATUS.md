@@ -358,6 +358,8 @@
 | noir_tests/sparse_array_merge_inactive_oob | ✅ | ✅ | 603 | 613 | 189096 | 16895 | 233937 | 483262 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | goldilocks |
 | noir_tests/specialized_shl_wrap | ✅ | ✅ | 140 | 129 | 14104 | 12243 | 41735 | 284338 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | bn254 |
 | noir_tests/specialized_shl_wrap | ✅ | ✅ | 140 | 129 | 13768 | 12241 | 25918 | 268447 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | goldilocks |
+| noir_tests/specialized_twice | ✅ | ✅ | 284 | 261 | 19448 | 17340 | 50253 | 293588 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | bn254 |
+| noir_tests/specialized_twice | ✅ | ✅ | 284 | 261 | 19032 | 17337 | 30020 | 273242 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | goldilocks |
 | noir_tests/spread_and_cast | ✅ | ✅ | 644 | 1195 | 59952 | 21739 | 134310 | 382037 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | bn254 |
 | noir_tests/spread_and_cast | ✅ | ✅ | 1492 | 1862 | 61384 | 28906 | 81071 | 329153 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | goldilocks |
 | noir_tests/sroa_const_index | ✅ | ✅ | 22 | 42 | 5184 | 4950 | 38571 | 280105 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | bn254 |
@@ -1777,5 +1779,5 @@
 
 Success rates count passed or not-applicable stages; ignored tests are excluded.
 
-- **bn254 success rate: 100.0%** (14160/14160 stages)
-- **goldilocks success rate: 91.9%** (13010/14160 stages)
+- **bn254 success rate: 100.0%** (14176/14176 stages)
+- **goldilocks success rate: 91.9%** (13026/14176 stages)
