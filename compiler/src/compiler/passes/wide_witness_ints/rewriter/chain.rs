@@ -434,6 +434,13 @@ impl Rewriter<'_> {
         let mut answer = Vec::with_capacity(widths.len());
         for (index, width) in widths.iter().enumerate() {
             let top = index + 1 == widths.len();
+            if carry.is_none()
+                && (!top || out == CarryOut::Zero)
+                && let Some(limb) = self.passed_through(subtract, lhs[index], rhs[index])
+            {
+                answer.push(self.cast(limb, CastTarget::Field));
+                continue;
+            }
             let a = self.cast(lhs[index].0, CastTarget::Field);
             let b = self.cast(rhs[index].0, CastTarget::Field);
             let mut limb = self.bin(fold, a, b);
@@ -491,6 +498,27 @@ impl Rewriter<'_> {
             widths,
             carry_out: carry.map(|(_, column)| column),
         }
+    }
+
+    /// A limb which the sum is identically equal to.
+    ///
+    /// Limb must have been range-checked or be constant to be sound.
+    fn passed_through(
+        &self,
+        subtract: bool,
+        lhs: (ValueId, bool),
+        rhs: (ValueId, bool),
+    ) -> Option<ValueId> {
+        let is_zero = |(limb, _): (ValueId, bool)| self.known(limb).is_some_and(|p| p.is_zero());
+        let side = if is_zero(rhs) {
+            lhs // a + 0 ≡ a,  a - 0 ≡ a
+        } else if !subtract && is_zero(lhs) {
+            rhs // 0 + b ≡ b
+        } else {
+            return None;
+        };
+        let (limb, witnessed) = side;
+        (witnessed || self.known(limb).is_some()).then_some(limb)
     }
 
     /// The honest carry out of one limb, computed on the pure side at one bit past the limb.
