@@ -125,8 +125,9 @@ pub mod bignum {
                     sum
                 }
 
-                // The integer whose residue `evaluate_quadratic_expression` holds to zero. `u544`
-                // holds up to 2^30 products of two sums.
+                // The integer whose residue `evaluate_quadratic_expression` holds to zero. A term
+                // is below 2^257, so `u544` holds it while `NUM_PRODUCTS * LHS_N * RHS_N` stays
+                // below 2^30.
                 fn quadratic_expression<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
                     lhs_terms: [[u256; LHS_N]; NUM_PRODUCTS],
                     lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],

@@ -1417,6 +1417,7 @@ pub mod bignum {
         unconstrained fn __invmod(self) -> Self;
         unconstrained fn __batch_invert<let M: u32>(x: [Self; M]) -> [Self; M];
         // The quotient and remainder of the expression `evaluate_quadratic_expression` constrains.
+        // ONLY THE REMAINDER IS SPECIFIED! Quotient currently has no consumers.
         unconstrained fn __compute_quadratic_expression<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
             lhs_terms: [[Self; LHS_N]; NUM_PRODUCTS],
             lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
