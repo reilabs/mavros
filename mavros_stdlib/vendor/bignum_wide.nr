@@ -104,16 +104,23 @@ pub mod bignum {
                     (((lhs as u512) * (rhs as u512)) % ($modulus as u512)) as u256
                 }
 
-                // A sum of elements and of negated elements, each negated one entering as
-                // `2p - x`. `u272` holds up to 2^15 terms.
+                // One term of a sum: an element, or a negated one, which enters as `2p - x`.
+                fn signed_term(term: u256, negated: bool) -> u272 {
+                    if negated {
+                        2 * ($modulus as u272) - (term as u272)
+                    } else {
+                        term as u272
+                    }
+                }
+
+                // A sum of elements and of negated elements. `u272` holds up to 2^15 terms. The
+                // first term starts the sum: the zero is carried by the loop, so the lowering does
+                // not see it, and adding the term to it would cost a whole addition.
                 fn signed_sum<let M: u32>(terms: [u256; M], flags: [bool; M]) -> u272 {
                     let mut sum: u272 = 0;
                     for i in 0..M {
-                        if flags[i] {
-                            sum += 2 * ($modulus as u272) - (terms[i] as u272);
-                        } else {
-                            sum += terms[i] as u272;
-                        }
+                        let term = Self::signed_term(terms[i], flags[i]);
+                        sum = if i == 0 { term } else { sum + term };
                     }
                     sum
                 }
