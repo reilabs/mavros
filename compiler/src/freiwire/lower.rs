@@ -1,15 +1,19 @@
 //! Freiwire to HLSSA, one construct at a time, with the program's own witness types.
 //!
-//! | freiwire | HLSSA |
-//! |---|---|
-//! | `wire`, `(wint n)` | `WitnessOf(Field)`, `WitnessOf(Int(n))` |
-//! | `field`, `(int n)`, `bool`, `unit` | `Field`, `Int(n)`, `Int(1)`, the empty tuple |
-//! | `(prod a b)`, `(vec n t)`, `(array t)` | a pair, `Array<t, n>`, `Slice<t>` |
-//! | `define`, `main` | a function of one parameter and one result |
-//! | `app` | a constrained call |
-//! | `if` | a `JmpIf` to two blocks joining in a block with one parameter |
-//! | `loop` | a body block taking the state, ending in a `JmpIf` back to itself or out |
-//! | `hint` | an unconstrained function, called on the inputs' values, its results written to the witness |
+//! | freiwire                   | HLSSA                                                         |
+//! | -------------------------- | ------------------------------------------------------------- |
+//! | `wire`                     | `WitnessOf(Field)`                                            |
+//! | `(wint n)`                 | `WitnessOf(Int(n))`                                           |
+//! | `field`, `(int n)`, `bool` | `Field`, `Int(n)`, `Int(1)`                                   |
+//! | `unit`                     | the empty tuple                                               |
+//! | `(prod a b)`               | a pair                                                        |
+//! | `(vec n t)`                | `Array<t, n>`                                                 |
+//! | `(array t)`                | `Slice<t>`                                                    |
+//! | `define`, `main`           | a function of one parameter and one result                    |
+//! | `app`                      | a constrained call                                            |
+//! | `if`                       | `JmpIf` to two blocks, joined in a block with one parameter   |
+//! | `loop`                     | a body block on the state, `JmpIf` to a back edge or the exit |
+//! | `hint`                     | an unconstrained call, its results written as fresh witnesses |
 //!
 //! Lean's total `bv…` operations are lowered exactly, out of checked operations that never reject
 //! where they are used. Every other operation maps to the HLSSA operation of the same meaning.
