@@ -276,6 +276,7 @@ impl<'a> Rewriter<'a> {
             let pattern = match target {
                 CastTarget::WitnessOf | CastTarget::ValueOf | CastTarget::Nop => Some(pattern),
                 CastTarget::Int(bits) | CastTarget::IntUnchecked(bits) => Some(pattern.cast(*bits)),
+                CastTarget::Field => field_constant(self.field(), &pattern).map(|_| pattern),
                 _ => None,
             };
             if let Some(pattern) = pattern {
