@@ -68,6 +68,8 @@ pub struct ManifestParam {
     pub columns: usize,
     /// `None` for an elided private or zero-width parameter.
     pub column_start: Option<usize>,
+    /// The parameter's `u64` cells in the entry blob.
+    pub num_cells: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,9 +96,19 @@ pub struct WitnessManifest {
 }
 
 impl WitnessManifest {
+    /// The number of entry blob's `u64` cells, or `None` on overflow.
+    pub fn entry_blob_cells(&self) -> Option<usize> {
+        self.parameters
+            .iter()
+            .try_fold(0usize, |total, param| total.checked_add(param.num_cells))
+    }
+
     /// Checks the parameter and return columns against `r1cs`'s witness layout.
     pub fn validate<F: MavrosField>(&self, r1cs: &R1CS<F>) -> Result<(), String> {
         let layout = r1cs.witness_layout;
+        if self.entry_blob_cells().is_none() {
+            return Err("witness manifest entry blob cells overflow".to_string());
+        }
         let check = |ok: bool, what: &str| {
             ok.then_some(())
                 .ok_or_else(|| format!("witness manifest disagrees with the R1CS: {what}"))
@@ -488,7 +500,7 @@ impl<F: MavrosField> Artifact<F> {
         manifest.validate(r1cs).map_err(ArtifactError::Invalid)?;
         LogupStrides::try_new(&r1cs.witness_layout, &r1cs.constraints_layout)
             .map_err(ArtifactError::Invalid)?;
-        check_bytecode::<F>(bytecode, r1cs).map_err(ArtifactError::Bytecode)
+        check_bytecode::<F>(bytecode, r1cs, manifest).map_err(ArtifactError::Bytecode)
     }
 
     pub fn field(&self) -> FieldId {
@@ -617,8 +629,13 @@ impl<F: MavrosField> Artifact<F> {
     }
 }
 
-/// Checks the bytecode's header against the R1CS. The opcode stream is not validated.
-fn check_bytecode<F: MavrosField>(bytecode: &[u64], r1cs: &R1CS<F>) -> Result<(), String> {
+/// Checks the bytecode's header against the R1CS and the manifest. The opcode stream is not
+/// validated.
+fn check_bytecode<F: MavrosField>(
+    bytecode: &[u64],
+    r1cs: &R1CS<F>,
+    manifest: &WitnessManifest,
+) -> Result<(), String> {
     let header = ProgramHeader::parse(bytecode)?;
     if header.field != F::ID {
         return Err(format!(
@@ -629,6 +646,15 @@ fn check_bytecode<F: MavrosField>(bytecode: &[u64], r1cs: &R1CS<F>) -> Result<()
     }
     if !header.has_layouts(r1cs.witness_layout, r1cs.constraints_layout) {
         return Err("the bytecode's constraint layouts disagree with the R1CS".to_string());
+    }
+    let num_entry_cells = manifest
+        .entry_blob_cells()
+        .ok_or("the manifest's entry blob cells overflow")?;
+    if num_entry_cells != header.entry_blob_cell_count {
+        return Err(format!(
+            "the bytecode's entry blob has {} cells but the manifest's parameters have {num_entry_cells}",
+            header.entry_blob_cell_count
+        ));
     }
     for (entry, name) in [(ENTRY_WITGEN, "witgen"), (ENTRY_AD, "AD")] {
         if header
@@ -690,12 +716,14 @@ mod tests {
                     visibility: ParamVisibility::Private,
                     columns: 1,
                     column_start: Some(2),
+                    num_cells: 4,
                 },
                 ManifestParam {
                     name: "y".into(),
                     visibility: ParamVisibility::Public,
                     columns: 1,
                     column_start: Some(1),
+                    num_cells: 4,
                 },
             ],
             returns: Some(ReturnSlot {
@@ -1028,7 +1056,7 @@ mod tests {
     /// 20 frame size, 21 opcode.
     #[test]
     fn artifact_rejects_bytecode_that_disagrees_with_the_circuit() {
-        let cases: [(&str, fn(&mut Vec<u64>), &str); 21] = [
+        let cases: [(&str, fn(&mut Vec<u64>), &str); 22] = [
             ("empty", |b| b.clear(), "not a mavros VM program binary"),
             ("no magic", |b| b[0] = 0, "not a mavros VM program binary"),
             (
@@ -1063,6 +1091,7 @@ mod tests {
                 |b| b[13] = u64::MAX,
                 "ends inside its header",
             ),
+            ("another entry blob", |b| b[15] += 1, "entry blob has"),
             (
                 "entry table past the end",
                 |b| b[16] = u64::MAX,

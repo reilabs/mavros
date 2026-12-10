@@ -1169,6 +1169,7 @@ impl Driver {
                         visibility: abi_visibility(param.visibility),
                         columns: columns.len(),
                         column_start: start(&columns),
+                        num_cells: blob.params[index].len,
                     }
                 })
                 .collect(),
