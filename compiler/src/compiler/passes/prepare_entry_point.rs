@@ -92,6 +92,9 @@ pub struct PrepareEntryPoint {
     /// `None` treats every parameter as public, which keeps hand-built SSA on fixed columns.
     param_is_public: Option<Vec<bool>>,
     layout_sink: Option<Rc<RefCell<Option<EntryBlobLayout>>>>,
+    /// Whether the program arrives with its witness types already in place, as a freiwire program
+    /// does. See [`Self::witness_typed`].
+    witness_typed: bool,
 }
 
 struct PrepareFnEntry {
@@ -161,12 +164,29 @@ impl Pass for PrepareEntryPoint {
             self.main_is_unconstrained,
             self.abi_has_return,
             self.param_is_public.as_deref(),
+            self.witness_typed,
         );
         if let Some(sink) = &self.layout_sink {
             *sink.borrow_mut() = Some(layout);
         }
-        Self::process_unconstrained_calls(ssa);
+        // A witness-typed program already reads its unconstrained calls' arguments as values and
+        // writes their results to the witness itself.
+        if !self.witness_typed {
+            Self::process_unconstrained_calls(ssa);
+        }
         Ok(())
+    }
+}
+
+/// The type of one element of the entry blob once the wrapper has written it to the witness.
+///
+/// A program whose witness types are inferred later types it `Field`, and inference makes it a
+/// witness. A witness-typed program gets no inference, so the wrapper has to say so itself.
+fn written_cell_type(witness_typed: bool) -> Type {
+    if witness_typed {
+        Type::witness_of(Type::field())
+    } else {
+        Type::field()
     }
 }
 
@@ -180,7 +200,23 @@ impl PrepareEntryPoint {
             abi_has_return: None,
             param_is_public: None,
             layout_sink: None,
+            witness_typed: false,
         }
+    }
+
+    /// For a program that arrives with its witness types in place and is compiled without witness
+    /// inference and untainting, as a freiwire program is.
+    ///
+    /// Every leaf of every parameter must then be a witness (`WitnessOf(Field)` or
+    /// `WitnessOf(Int)`): the wrapper reconstructs them from witness columns, so a pure leaf would
+    /// claim a compile-time value it does not have. The wrapper's own values are typed as witnesses
+    /// where inference would have made them so. A computed return that is a witness is read with
+    /// `ValueOf` before it is written to its pinned column, as untainting does for the Noir path,
+    /// and unconstrained calls are left as they are: the program reads their arguments' values and
+    /// writes their results to the witness itself.
+    pub fn witness_typed(mut self) -> Self {
+        self.witness_typed = true;
+        self
     }
 
     /// The Noir ABI distinguishes unit (no public return) from an empty struct even
@@ -205,6 +241,7 @@ impl PrepareEntryPoint {
         main_is_unconstrained: bool,
         abi_has_return: Option<bool>,
         param_is_public: Option<&[bool]>,
+        witness_typed: bool,
     ) -> EntryBlobLayout {
         let original_main_id = ssa.get_unique_entrypoint_id();
         let original_main = ssa.get_unique_entrypoint();
@@ -234,9 +271,15 @@ impl PrepareEntryPoint {
             }
             None => vec![true; param_types.len()],
         };
+        let cell = written_cell_type(witness_typed);
+        if witness_typed
+            && let Some(typ) = param_types.iter().find(|typ| !Self::is_witness_leaved(typ))
+        {
+            ice!("a witness-typed entry point takes witnesses only, not {typ}");
+        }
         let mut reconstruct_fns = Vec::new();
         for typ in &param_types {
-            Self::get_or_create_reconstruct_fn(typ, ssa, &mut reconstruct_fns);
+            Self::get_or_create_reconstruct_fn(typ, ssa, &mut reconstruct_fns, &cell);
         }
 
         let field = ssa.field();
@@ -266,7 +309,7 @@ impl PrepareEntryPoint {
             // The per-parameter array keeps private writes live or dead together under DCE.
             let emit_param_writes = |e: &mut HLBlockEmitter<'_>, slot: BlobSlot, pinned: bool| {
                 let BlobSlot { offset, width, .. } = slot;
-                let initial_array = Self::emit_default_witness_array(e, &Type::field(), width);
+                let initial_array = Self::emit_default_witness_array(e, &cell, width);
                 if width == 0 {
                     return initial_array;
                 }
@@ -287,7 +330,7 @@ impl PrepareEntryPoint {
                 }
                 let copied = e.build_counted_loop(
                     width,
-                    vec![(initial_array, Type::field().array_of(width))],
+                    vec![(initial_array, cell.clone().array_of(width))],
                     |e, i, accumulators| {
                         let source = if offset == 0 {
                             i
@@ -333,7 +376,14 @@ impl PrepareEntryPoint {
                             let zero = e.int_const(IntBits::zero(32));
                             e.array_get(witness_array, zero)
                         }
-                        TypeExpr::Int(_) | TypeExpr::Array(_, _) | TypeExpr::Tuple(_) => {
+                        TypeExpr::WitnessOf(inner) if witness_typed && inner.is_field() => {
+                            let zero = e.int_const(IntBits::zero(32));
+                            e.array_get(witness_array, zero)
+                        }
+                        TypeExpr::Int(_)
+                        | TypeExpr::Array(_, _)
+                        | TypeExpr::Tuple(_)
+                        | TypeExpr::WitnessOf(_) => {
                             let fn_id = Self::find_reconstruct_fn(typ, &reconstruct_fns);
                             e.call(fn_id, vec![witness_array], 1)[0]
                         }
@@ -355,7 +405,7 @@ impl PrepareEntryPoint {
             if has_return {
                 e.emit_with_location(SourceLocation::synthetic(ENTRY_RETURN_ORIGIN), |e| {
                     for (result, return_type) in results.iter().zip(return_types.iter()) {
-                        Self::bind_return_deep(e, *result, return_type);
+                        Self::bind_return_deep(e, *result, return_type, witness_typed);
                     }
                 });
             }
@@ -370,7 +420,12 @@ impl PrepareEntryPoint {
         layout
     }
 
-    fn bind_return_deep(b: &mut HLBlockEmitter<'_>, result: ValueId, typ: &Type) {
+    fn bind_return_deep(
+        b: &mut HLBlockEmitter<'_>,
+        result: ValueId,
+        typ: &Type,
+        witness_typed: bool,
+    ) {
         // Seen through `WitnessOf`, as `flattened_field_count` sees the return's columns.
         match &typ.strip_witness().expr {
             // Each iteration takes only its element's columns, so the run stays contiguous and in
@@ -378,7 +433,7 @@ impl PrepareEntryPoint {
             TypeExpr::Array(inner, size) if *size >= MIN_LOOPED_RUN => {
                 b.build_counted_loop(*size, vec![], |b, index, _| {
                     let result_elem = b.array_get(result, index);
-                    Self::bind_return_deep(b, result_elem, inner);
+                    Self::bind_return_deep(b, result_elem, inner, witness_typed);
                     vec![]
                 });
             }
@@ -386,28 +441,55 @@ impl PrepareEntryPoint {
                 for i in 0..*size {
                     let index = b.int_const(IntBits::from_u128(32, i as u128));
                     let result_elem = b.array_get(result, index);
-                    Self::bind_return_deep(b, result_elem, inner);
+                    Self::bind_return_deep(b, result_elem, inner, witness_typed);
                 }
             }
             TypeExpr::Tuple(element_types) => {
                 for (i, elem_type) in element_types.iter().enumerate() {
                     let result_elem = b.tuple_proj(result, i);
-                    Self::bind_return_deep(b, result_elem, elem_type);
+                    Self::bind_return_deep(b, result_elem, elem_type, witness_typed);
                 }
             }
             // `WideWitnessInts` writes each limb to a column and lowers the equality limb by limb.
             // One column holding the entire integer would publish its residue, `v` and `v + p`
             // alike. The written limbs take no range check, so this equality is what bounds them.
             TypeExpr::Int(size) if *size > multi_cell_int_bits(b.field()) => {
-                let written = b.pinned_write_witness(result);
+                let hint = Self::return_hint(b, result, typ, witness_typed);
+                let written = b.pinned_write_witness(hint);
                 b.assert_eq(result, written);
             }
             _ => {
                 let result_field = b.ensure_field(result, typ);
                 // UntaintControlFlow strips witness taint from the hint; R1CS gets a fresh column.
-                let written = b.pinned_write_witness(result_field);
+                let hint = Self::return_hint(b, result_field, typ, witness_typed);
+                let written = b.pinned_write_witness(hint);
                 b.assert_eq(result_field, written);
             }
+        }
+    }
+
+    /// The value a return column's hint writes. On the Noir path untainting reads a witness's value
+    /// later; a witness-typed program is not untainted, so it is read here.
+    fn return_hint(
+        b: &mut HLBlockEmitter<'_>,
+        result: ValueId,
+        typ: &Type,
+        witness_typed: bool,
+    ) -> ValueId {
+        if witness_typed && typ.is_witness_of() {
+            b.value_of(result)
+        } else {
+            result
+        }
+    }
+
+    /// Whether every leaf of `typ` is a witness, the shape a witness-typed entry point takes.
+    fn is_witness_leaved(typ: &Type) -> bool {
+        match &typ.expr {
+            TypeExpr::WitnessOf(inner) => matches!(inner.expr, TypeExpr::Field | TypeExpr::Int(_)),
+            TypeExpr::Array(inner, _) => Self::is_witness_leaved(inner),
+            TypeExpr::Tuple(elements) => elements.iter().all(Self::is_witness_leaved),
+            _ => false,
         }
     }
 
@@ -754,6 +836,7 @@ impl PrepareEntryPoint {
         typ: &Type,
         ssa: &mut HLSSA,
         reconstruct_fns: &mut Vec<ReconstructFnEntry>,
+        cell: &Type,
     ) -> FunctionId {
         if let Some(entry) = reconstruct_fns
             .iter()
@@ -764,14 +847,16 @@ impl PrepareEntryPoint {
 
         match &typ.expr {
             TypeExpr::Array(inner, _) => {
-                Self::get_or_create_reconstruct_fn(inner, ssa, reconstruct_fns);
+                Self::get_or_create_reconstruct_fn(inner, ssa, reconstruct_fns, cell);
             }
+            // Read from witness cells, the leaf is a witness already, so it is built in place.
+            TypeExpr::WitnessOf(_) if cell.is_witness_of() => {}
             TypeExpr::WitnessOf(inner) => {
-                Self::get_or_create_reconstruct_fn(inner, ssa, reconstruct_fns);
+                Self::get_or_create_reconstruct_fn(inner, ssa, reconstruct_fns, cell);
             }
             TypeExpr::Tuple(element_types) => {
                 for elem_type in element_types {
-                    Self::get_or_create_reconstruct_fn(elem_type, ssa, reconstruct_fns);
+                    Self::get_or_create_reconstruct_fn(elem_type, ssa, reconstruct_fns, cell);
                 }
             }
             _ => {}
@@ -791,8 +876,9 @@ impl PrepareEntryPoint {
             let mut e = b.block(entry_block).with_source_location(location);
 
             let input_len = Self::flattened_field_count(typ, e.field());
-            let input_array = e.add_parameter(Type::field().array_of(input_len));
-            let result = Self::emit_reconstruct_body(&mut e, typ, input_array, reconstruct_fns);
+            let input_array = e.add_parameter(cell.clone().array_of(input_len));
+            let result =
+                Self::emit_reconstruct_body(&mut e, typ, input_array, reconstruct_fns, cell);
             e.terminate_return(vec![result]);
         });
 
@@ -804,6 +890,7 @@ impl PrepareEntryPoint {
         typ: &Type,
         input_array: ValueId,
         reconstruct_fns: &[ReconstructFnEntry],
+        cell: &Type,
     ) -> ValueId {
         match &typ.expr {
             TypeExpr::Field => {
@@ -841,6 +928,7 @@ impl PrepareEntryPoint {
                             input_array,
                             index,
                             child_width,
+                            cell,
                         );
                         let reconstructed = e.call(child_fn, vec![child_input], 1);
                         let updated_array = e.array_set(current_array, index, reconstructed[0]);
@@ -860,12 +948,16 @@ impl PrepareEntryPoint {
                         input_array,
                         field_offset,
                         child_width,
+                        cell,
                     );
                     let reconstructed = e.call(child_fn, vec![child_input], 1);
                     elems.push(reconstructed[0]);
                     field_offset += child_width;
                 }
                 e.mk_tuple(elems, element_types.clone())
+            }
+            TypeExpr::WitnessOf(inner) if cell.is_witness_of() => {
+                Self::emit_reconstruct_body(e, inner, input_array, reconstruct_fns, cell)
             }
             TypeExpr::WitnessOf(inner) => {
                 let inner_fn = Self::find_reconstruct_fn(inner, reconstruct_fns);
@@ -944,9 +1036,10 @@ impl PrepareEntryPoint {
         input_array: ValueId,
         start: usize,
         len: usize,
+        cell: &Type,
     ) -> ValueId {
         let start = e.int_const(IntBits::from_u128(32, start as u128));
-        Self::emit_reconstruct_child_input_array_from(e, input_array, start, len)
+        Self::emit_reconstruct_child_input_array_from(e, input_array, start, len, cell)
     }
 
     fn emit_reconstruct_child_input_array_at_index(
@@ -954,6 +1047,7 @@ impl PrepareEntryPoint {
         input_array: ValueId,
         index: ValueId,
         width: usize,
+        cell: &Type,
     ) -> ValueId {
         let start = if width == 1 {
             index
@@ -961,7 +1055,7 @@ impl PrepareEntryPoint {
             let width_value = e.int_const(IntBits::from_u128(32, width as u128));
             e.umul(index, width_value)
         };
-        Self::emit_reconstruct_child_input_array_from(e, input_array, start, width)
+        Self::emit_reconstruct_child_input_array_from(e, input_array, start, width, cell)
     }
 
     /// Copy `width` consecutive fields out of `input_array`, starting at the
@@ -973,19 +1067,20 @@ impl PrepareEntryPoint {
         input_array: ValueId,
         start: ValueId,
         width: usize,
+        cell: &Type,
     ) -> ValueId {
         // Up to one element there is nothing to loop over.
         if width <= 1 {
             let fields = (0..width)
                 .map(|_| e.array_get(input_array, start))
                 .collect();
-            return e.mk_seq(fields, SequenceTargetType::Array(width), Type::field());
+            return e.mk_seq(fields, SequenceTargetType::Array(width), cell.clone());
         }
 
-        let initial_array = Self::emit_default_witness_array(e, &Type::field(), width);
+        let initial_array = Self::emit_default_witness_array(e, cell, width);
         let copied = e.build_counted_loop(
             width,
-            vec![(initial_array, Type::field().array_of(width))],
+            vec![(initial_array, cell.clone().array_of(width))],
             |e, i, accumulators| {
                 let src_index = e.uadd(start, i);
                 let elem = e.array_get(input_array, src_index);
@@ -1346,7 +1441,7 @@ mod tests {
             let value = e.mk_tuple(vec![], vec![]);
             e.terminate_return(vec![value]);
         });
-        PrepareEntryPoint::wrap_main(&mut ssa, false, Some(false), None);
+        PrepareEntryPoint::wrap_main(&mut ssa, false, Some(false), None, false);
         assert_eq!(
             ssa.get_unique_entrypoint().get_param_types(),
             vec![Type::blob(Type::field(), 0)]
@@ -1403,7 +1498,13 @@ mod tests {
             }
             e.terminate_return(vec![]);
         });
-        PrepareEntryPoint::wrap_main(&mut ssa, false, Some(false), Some(&[false, true, false]));
+        PrepareEntryPoint::wrap_main(
+            &mut ssa,
+            false,
+            Some(false),
+            Some(&[false, true, false]),
+            false,
+        );
 
         let writes = wrapper_writes(&ssa);
         let origin =
@@ -1444,7 +1545,7 @@ mod tests {
                     let value = e.add_parameter(typ);
                     e.terminate_return(vec![value]);
                 });
-                PrepareEntryPoint::wrap_main(&mut ssa, false, Some(false), None);
+                PrepareEntryPoint::wrap_main(&mut ssa, false, Some(false), None, false);
             })
             .expect_err("the wrapper must reject a nonempty result without an ABI return");
             let message = failure

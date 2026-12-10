@@ -74,6 +74,13 @@ mark with a file, such as one of Noir's programs, takes its expectation from the
 tests. To run a few tests into a partial report, pass `--only <test>` (repeatable) with
 `--output <path>`.
 
+Freiwire programs live in `freiwire_tests/` (expected to run) and `freiwire_failure_tests/`
+(expected to fail), one directory per test holding `program.sexp` and `Prover.toml`; the runner
+treats them as it does Noir packages. Each `program.sexp` is printed by Freigen, and its first line
+names the Freigen commit and the Lean definition it came from. A failure test links to the program
+it runs with a wrong input or `return`. Their circuit and binary sizes are in `STATUS.md` with the
+Noir tests'.
+
 To investigate one package and field, run
 `cargo run --bin test-runner -- --run-single <package-path> --field <field>` inside the devshell.
 `--check-determinism` takes `--field` too, and checks every field without it. Library callers name

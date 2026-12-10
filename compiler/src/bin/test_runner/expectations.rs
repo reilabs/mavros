@@ -36,6 +36,15 @@ pub(crate) const TEST_EXPECTATION_OVERRIDES: &[(&str, TestExpectation)] = &[
         "noir_failure_tests/return_wrong_value",
         TestExpectation::ReturnMismatch,
     ),
+    // Freiwire programs given a `return` other than the one they compute.
+    (
+        "freiwire_failure_tests/add_xor_wrong_return",
+        TestExpectation::ReturnMismatch,
+    ),
+    (
+        "freiwire_failure_tests/blake2s_32_wrong_digest",
+        TestExpectation::ReturnMismatch,
+    ),
 ];
 
 /// The fixtures using the data bus, which the frontend refuses on every function with
