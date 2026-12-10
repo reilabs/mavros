@@ -514,15 +514,15 @@ impl Driver {
         Ok(())
     }
 
-    #[tracing::instrument(skip_all)]
     /// The pipeline of a freiwire program, from [`Self::from_freiwire`] to where it joins the Noir
     /// path at [`Self::spill_witness`].
     ///
     /// A freiwire program arrives with its witness types in place and never branches on a
     /// witness, so it takes no witness inference and no untainting. Nor does it hold references,
-    /// slices of unit, function values or code that cannot return, which the Noir pipeline's other
-    /// passes before spilling exist for; the optimizations among them run again in spilling. What
-    /// is left is the entry point, the operand shapes and the tuples.
+    /// function values or code that cannot return, which the Noir pipeline's other passes before
+    /// spilling exist for; the optimizations among them run again in spilling. What is left is the
+    /// entry point, the operand shapes, the leaf-less slices and the tuples.
+    #[tracing::instrument(skip_all)]
     pub fn lower_freiwire(&mut self) -> Result<(), Error> {
         let mut ssa = self
             .initial_ssa
@@ -546,6 +546,8 @@ impl Driver {
                 // decomposition or a range check wider than the field carries.
                 Box::new(InstructionLowering::operand_shapes()),
                 Box::new(prepare_entry_point),
+                // An `(array unit)` is a leaf-less slice, which the elision breaks on.
+                Box::new(LowerZstSlices::new()),
                 // Freiwire passes every argument as nested pairs; nothing past here sees one.
                 Box::new(ElideTuples::new()),
                 // The wrapper leaves the readers it did not need behind.
@@ -570,6 +572,7 @@ impl Driver {
         Ok(())
     }
 
+    #[tracing::instrument(skip_all)]
     pub fn make_struct_access_static(&mut self) -> Result<(), Error> {
         let mut ssa = self.initial_ssa.clone().unwrap();
 

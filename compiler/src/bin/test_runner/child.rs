@@ -110,6 +110,66 @@ pub(crate) fn compile_outcome(
     }
 }
 
+/// The kinds of test project the runner compiles.
+enum ProjectKind {
+    /// A freiwire program, by its file.
+    Freiwire(PathBuf),
+    /// A Noir package.
+    Noir,
+}
+
+impl ProjectKind {
+    /// What kind of project `root` holds: a freiwire one if it holds a freiwire program, a Noir
+    /// package otherwise.
+    fn discover(root: &Path) -> Self {
+        let freiwire_program = root.join(freiwire::PROGRAM_FILE);
+        if freiwire_program.is_file() {
+            Self::Freiwire(freiwire_program)
+        } else {
+            Self::Noir
+        }
+    }
+}
+
+/// A driver for a test project, and how its compilation up to R1CS went; `None`, reported, when
+/// no driver could be built for it.
+type Compiled = Option<(Driver, Result<(), DriverError>)>;
+
+fn compile_freiwire<F: MavrosField>(program: &Path) -> Compiled {
+    let mut driver = match Driver::from_freiwire(program, F::CONFIG, false) {
+        Ok(driver) => driver,
+        Err(error) => {
+            eprintln!("Freiwire error: {error}");
+            return None;
+        }
+    };
+    let compile_result = (|| -> Result<(), DriverError> {
+        driver.lower_freiwire()?;
+        driver.spill_witness()?;
+        Ok(())
+    })();
+    Some((driver, compile_result))
+}
+
+fn compile_noir<F: MavrosField>(root: PathBuf) -> Compiled {
+    let project = match Project::new(root) {
+        Ok(project) => project,
+        Err(error) => {
+            eprintln!("Project error: {error}");
+            return None;
+        }
+    };
+    let mut driver = Driver::new(project, false);
+    let compile_result = (|| -> Result<(), DriverError> {
+        driver.run_noir_compiler(F::CONFIG)?;
+        driver.make_struct_access_static()?;
+        driver.monomorphize()?;
+        driver.spill_witness()?;
+        Ok(())
+    })();
+    Some((driver, compile_result))
+}
+
 pub(crate) fn run_single_vm<F: MavrosField>(
     root: PathBuf,
     expect_failure: bool,
@@ -123,40 +183,13 @@ pub(crate) fn run_single_vm<F: MavrosField>(
 
     // 1. Compile
     emit("START:COMPILED");
-    let freiwire_program = root.join(freiwire::PROGRAM_FILE);
-    let (mut driver, compile_result) = if freiwire_program.is_file() {
-        let mut driver = match Driver::from_freiwire(&freiwire_program, F::CONFIG, false) {
-            Ok(driver) => driver,
-            Err(error) => {
-                eprintln!("Freiwire error: {error}");
-                emit("END:COMPILED:fail");
-                return None;
-            }
-        };
-        let compile_result = (|| -> Result<(), DriverError> {
-            driver.lower_freiwire()?;
-            driver.spill_witness()?;
-            Ok(())
-        })();
-        (driver, compile_result)
-    } else {
-        let project = match Project::new(root.clone()) {
-            Ok(project) => project,
-            Err(error) => {
-                eprintln!("Project error: {error}");
-                emit("END:COMPILED:fail");
-                return None;
-            }
-        };
-        let mut driver = Driver::new(project, false);
-        let compile_result = (|| -> Result<(), DriverError> {
-            driver.run_noir_compiler(F::CONFIG)?;
-            driver.make_struct_access_static()?;
-            driver.monomorphize()?;
-            driver.spill_witness()?;
-            Ok(())
-        })();
-        (driver, compile_result)
+    let compiled = match ProjectKind::discover(&root) {
+        ProjectKind::Freiwire(program) => compile_freiwire::<F>(&program),
+        ProjectKind::Noir => compile_noir::<F>(root.clone()),
+    };
+    let Some((mut driver, compile_result)) = compiled else {
+        emit("END:COMPILED:fail");
+        return None;
     };
     let outcome = compile_outcome(F::ID, &compile_result, expected_error);
     emit(&format!("END:COMPILED:{outcome}"));

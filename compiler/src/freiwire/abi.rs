@@ -32,10 +32,12 @@ pub(super) fn entry_abi(program: &freiwire::Program) -> Result<Abi, String> {
 }
 
 /// The input is read from witness columns, so each of its leaves must be a witness: a pure leaf
-/// would claim a value known when compiling.
+/// would claim a value known when compiling. Nor can a leaf be a `wire`: a field element crosses
+/// no entry point (`noirc_abi::bytes::check_abi` refuses `Field`), so `(wint n)` is the only
+/// leaf left.
 fn input_type(tp: &Tp<Freiwire>) -> Result<AbiType, String> {
     Ok(match tp {
-        Tp::Base(BaseTp::Wire) => AbiType::Field,
+        Tp::Base(BaseTp::Wire) => return Err(field_in_abi(tp)),
         Tp::Base(BaseTp::WInt(bits)) => AbiType::Integer {
             sign: Sign::Unsigned,
             width: *bits,
@@ -50,8 +52,7 @@ fn input_type(tp: &Tp<Freiwire>) -> Result<AbiType, String> {
         },
         Tp::Base(BaseTp::Field) | Tp::Int(_) | Tp::Bool => {
             return Err(format!(
-                "main's input is read from the witness, so it takes `wire` and `wint` only, \
-                 not {}",
+                "main's input is read from the witness, so it takes `wint` only, not {}",
                 describe(tp)
             ));
         }
@@ -59,9 +60,10 @@ fn input_type(tp: &Tp<Freiwire>) -> Result<AbiType, String> {
     })
 }
 
+/// As for the input, a field element crosses no entry point, so neither `wire` nor `field` does.
 fn return_type(tp: &Tp<Freiwire>) -> Result<AbiType, String> {
     Ok(match tp {
-        Tp::Base(BaseTp::Wire | BaseTp::Field) => AbiType::Field,
+        Tp::Base(BaseTp::Wire | BaseTp::Field) => return Err(field_in_abi(tp)),
         Tp::Base(BaseTp::WInt(bits)) | Tp::Int(bits) => AbiType::Integer {
             sign: Sign::Unsigned,
             width: *bits,
@@ -82,6 +84,13 @@ fn return_type(tp: &Tp<Freiwire>) -> Result<AbiType, String> {
 fn unsupported_in_abi(tp: &Tp<Freiwire>) -> String {
     format!(
         "main cannot take or return {}: the ABI has no form for it",
+        describe(tp)
+    )
+}
+
+fn field_in_abi(tp: &Tp<Freiwire>) -> String {
+    format!(
+        "main cannot take or return {}: a field element crosses no entry point",
         describe(tp)
     )
 }
