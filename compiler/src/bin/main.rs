@@ -14,6 +14,7 @@ use mavros_compiler::compiler::codegen::r1cs_compact;
 use mavros_compiler::{
     Project,
     api::{self, R1csOptions},
+    compiler::codegen::hlssa_to_r1cs::SealedR1CS,
     compiler::codegen::{CodeGenOptions, llssa_to_llvm::WasmCompileOpts},
     driver::{DEFAULT_LOGUP_SOUNDNESS_BITS, Driver},
     panic_handler, plotting,
@@ -39,6 +40,11 @@ pub struct ProgramOptions {
     /// The root of the Noir project to extract.
     #[arg(long, value_name = "PATH", default_value = DEFAULT_NOIR_PROJECT_PATH, value_parser = parse_path)]
     pub root: PathBuf,
+
+    /// Run the freiwire program in this file, with the `Prover.toml` beside it, instead of a Noir
+    /// project.
+    #[arg(long, value_name = "PATH", value_parser = parse_path, conflicts_with = "root")]
+    pub freiwire: Option<PathBuf>,
 
     /// Enable debugging mode which will generate graphs
     #[arg(long, action = clap::ArgAction::SetTrue)]
@@ -119,6 +125,10 @@ pub enum Command {
         #[arg(default_value = DEFAULT_NOIR_PROJECT_PATH, value_parser = parse_path)]
         path: PathBuf,
 
+        /// Compile the freiwire program in this file instead of a Noir project.
+        #[arg(long, value_name = "PATH", value_parser = parse_path, conflicts_with = "path")]
+        freiwire: Option<PathBuf>,
+
         /// Output path for the Mavros artifact.
         #[arg(long, default_value = "target/program.mavros")]
         output: PathBuf,
@@ -163,11 +173,13 @@ fn main() -> ExitCode {
         .into()),
         Some(Command::Compile {
             path,
+            freiwire,
             output,
             verifier_output,
             draw_graphs,
         }) => run_compile(
             path,
+            freiwire.as_ref(),
             output,
             verifier_output.as_ref(),
             CompileSettings {
@@ -201,10 +213,15 @@ fn debug_path_root(driver: &Driver, absolute_paths: bool) -> Option<&Path> {
 /// Compile phase: compile the Noir project and write its artifact.
 pub fn run_compile(
     path: &PathBuf,
+    freiwire: Option<&PathBuf>,
     output: &PathBuf,
     verifier_output: Option<&PathBuf>,
     settings: CompileSettings,
 ) -> Result<ExitCode, Error> {
+    if let Some(program) = freiwire {
+        let source = Source::Freiwire(program.clone());
+        return run_compile_package(&source, output, verifier_output, settings);
+    }
     let requested_root = fs::canonicalize(path)?;
     let roots = Project::binary_package_roots(&requested_root)?;
     let multiple = roots.len() > 1;
@@ -233,13 +250,14 @@ pub fn run_compile(
             }
         };
         let verifier_output = verifier_output.map(rebase);
-        run_compile_package(root, &rebase(output), verifier_output.as_ref(), settings)
+        let source = Source::Noir(root.clone());
+        run_compile_package(&source, &rebase(output), verifier_output.as_ref(), settings)
     })
 }
 
 /// Compile one package over the field `settings` names.
 fn run_compile_package(
-    path: &PathBuf,
+    source: &Source,
     output: &PathBuf,
     verifier_output: Option<&PathBuf>,
     settings: CompileSettings,
@@ -249,12 +267,30 @@ fn run_compile_package(
         FieldId::Goldilocks => compile_package::<Goldilocks>,
     };
 
-    compile(path, output, verifier_output, settings)
+    compile(source, output, verifier_output, settings)
+}
+
+/// What the CLI compiles: a Noir package, by its root, or a freiwire program, by its file.
+#[derive(Clone, Debug)]
+pub enum Source {
+    Noir(PathBuf),
+    Freiwire(PathBuf),
+}
+
+/// Compiles `source` to R1CS over `F`.
+fn compile_source<F: MavrosField>(
+    source: &Source,
+    options: R1csOptions,
+) -> Result<(Driver, SealedR1CS<F>), Error> {
+    Ok(match source {
+        Source::Noir(root) => api::compile_to_r1cs_with::<F>(root.clone(), options)?,
+        Source::Freiwire(program) => api::compile_freiwire_to_r1cs_with::<F>(program, options)?,
+    })
 }
 
 /// Compile one package over `F`, which [`run_compile_package`] picks from `settings.field`.
 fn compile_package<F: MavrosField>(
-    path: &PathBuf,
+    source: &Source,
     output: &PathBuf,
     verifier_output: Option<&PathBuf>,
     settings: CompileSettings,
@@ -266,9 +302,9 @@ fn compile_package<F: MavrosField>(
         field: _,
     } = settings;
     check_compile_outputs(output, verifier_output.map(|path| path.as_path()))?;
-    info!(message = %"Compiling Noir project", root = ?path, output = ?output);
+    info!(message = %"Compiling", source = ?source, output = ?output);
 
-    let (mut driver, r1cs) = api::compile_to_r1cs_with::<F>(path.clone(), r1cs_options)?;
+    let (mut driver, r1cs) = compile_source::<F>(source, r1cs_options)?;
     let bytecode = api::compile_bytecode_artifact(
         &mut driver,
         CodeGenOptions {
@@ -403,15 +439,21 @@ fn write_vm_debug_info(
 /// The main execution of the CLI utility (full pipeline). Should be called directly from the
 /// `main` function of the application.
 pub fn run(args: &ProgramOptions) -> Result<ExitCode, Error> {
+    let runtime_lib = || -> Result<Option<PathBuf>, Error> {
+        Ok(if args.emit_wasm {
+            Some(mavros_compiler::wasm_runtime::locate_or_build()?)
+        } else {
+            None
+        })
+    };
+    if args.freiwire.is_some() {
+        return run_package(args, runtime_lib()?.as_deref());
+    }
     let roots = Project::binary_package_roots(&args.root)?;
     if args.verify && roots.len() > 1 {
         return Err("--verify requires a single binary package; use --root to select a member or set default-member in Nargo.toml".into());
     }
-    let runtime_lib = if args.emit_wasm {
-        Some(mavros_compiler::wasm_runtime::locate_or_build()?)
-    } else {
-        None
-    };
+    let runtime_lib = runtime_lib()?;
     run_packages(&roots, |root| {
         let mut options = args.clone();
         options.root = root.clone();
@@ -455,8 +497,12 @@ fn run_package_over<F: MavrosField>(
     args: &ProgramOptions,
     runtime_lib: Option<&Path>,
 ) -> Result<ExitCode, Error> {
-    let (mut driver, r1cs) = api::compile_to_r1cs_with::<F>(
-        args.root.clone(),
+    let source = match &args.freiwire {
+        Some(program) => Source::Freiwire(program.clone()),
+        None => Source::Noir(args.root.clone()),
+    };
+    let (mut driver, r1cs) = compile_source::<F>(
+        &source,
         R1csOptions {
             draw_graphs: args.draw_graphs,
             logup_soundness: args.logup_soundness,
@@ -864,7 +910,7 @@ mod tests {
             for include_debug_info in [false, true] {
                 fs::write(&output, "keep artifact").unwrap();
                 let error = run_compile_package(
-                    &root.to_path_buf(),
+                    &Source::Noir(root.to_path_buf()),
                     &output,
                     Some(&verifier),
                     CompileSettings {
@@ -1065,6 +1111,7 @@ mod tests {
         assert!(
             run_compile(
                 &root,
+                None,
                 &root.join("shared.mavros"),
                 None,
                 CompileSettings {
@@ -1078,6 +1125,7 @@ mod tests {
         assert_eq!(
             run_compile(
                 &root,
+                None,
                 &output,
                 Some(&PathBuf::from("target/verifier.json")),
                 CompileSettings {
@@ -1118,6 +1166,7 @@ mod tests {
             assert_eq!(
                 run_compile(
                     &dir.path().to_path_buf(),
+                    None,
                     &PathBuf::from("target/program.mavros"),
                     None,
                     CompileSettings {
@@ -1156,7 +1205,7 @@ mod tests {
         .unwrap();
         let output = root.join("target/program.mavros");
         assert_eq!(
-            run_compile(&root, &output, None, settings_over(FieldId::Bn254)).unwrap(),
+            run_compile(&root, None, &output, None, settings_over(FieldId::Bn254)).unwrap(),
             ExitCode::SUCCESS
         );
         let bytes = fs::read(&output).unwrap();
@@ -1205,7 +1254,7 @@ mod tests {
         // Compiling again yields the same bytes: the digest is a stable identity.
         let again = root.join("target/again.mavros");
         assert_eq!(
-            run_compile(&root, &again, None, settings_over(FieldId::Bn254)).unwrap(),
+            run_compile(&root, None, &again, None, settings_over(FieldId::Bn254)).unwrap(),
             ExitCode::SUCCESS
         );
         assert_eq!(fs::read(&again).unwrap(), bytes);
@@ -1244,6 +1293,7 @@ mod tests {
         assert_eq!(
             run_compile(
                 &dir.path().join("a"),
+                None,
                 &output,
                 None,
                 settings_over(FieldId::Bn254)
@@ -1468,6 +1518,7 @@ mod tests {
         assert_eq!(
             run_compile(
                 &root,
+                None,
                 &output,
                 Some(&verifier),
                 settings_over(FieldId::Goldilocks)

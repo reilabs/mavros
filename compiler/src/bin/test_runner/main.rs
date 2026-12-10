@@ -23,6 +23,7 @@ use mavros_compiler::{
         r1cs_compact,
     },
     driver::{Driver, Error as DriverError},
+    freiwire,
     vm::interpreter,
     wasm_host, wasm_runtime,
 };
@@ -375,6 +376,36 @@ fn collect_test_dirs(base: &Path, prefix: &str, expectation: TestExpectation) ->
     dirs
 }
 
+/// The freiwire programs under `base`: each directory holding a [`freiwire::PROGRAM_FILE`] and
+/// the `Prover.toml` it runs on.
+fn collect_freiwire_dirs(
+    base: &Path,
+    prefix: &str,
+    expectation: TestExpectation,
+) -> Vec<TestEntry> {
+    let Ok(entries) = fs::read_dir(base) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<TestEntry> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && p.join(freiwire::PROGRAM_FILE).is_file())
+        .map(|p| {
+            let fixture_name = format!("{prefix}{}", p.file_name().unwrap().to_string_lossy());
+            let expectation =
+                expected_error_of(&p).map_or(expectation, TestExpectation::CompileRejection);
+            TestEntry {
+                path: fs::canonicalize(&p).unwrap_or(p),
+                display_name: fixture_name.clone(),
+                fixture_name,
+                expectation,
+            }
+        })
+        .collect();
+    dirs.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+    dirs
+}
+
 fn run_parent(
     output_path: &Path,
     jobs: usize,
@@ -408,7 +439,19 @@ fn run_parent(
         ));
     }
 
-    // 3. Noir repo test_programs/* (discovered via cargo-metadata)
+    // 3. Freiwire programs (`mavros::freiwire`), expected to run and expected to fail.
+    for (dir, expectation) in [
+        ("freiwire_tests", TestExpectation::ExecutionSuccess),
+        ("freiwire_failure_tests", TestExpectation::ExecutionFailure),
+    ] {
+        entries.extend(collect_freiwire_dirs(
+            Path::new(dir),
+            &format!("{dir}/"),
+            expectation,
+        ));
+    }
+
+    // 4. Noir repo test_programs/* (discovered via cargo-metadata)
     let noir_test_programs = find_noir_test_programs_dir();
     if let Some(test_programs) = &noir_test_programs {
         eprintln!("Found noir test_programs at: {}", test_programs.display());

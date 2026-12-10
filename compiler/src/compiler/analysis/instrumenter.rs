@@ -5,7 +5,7 @@
 //! execution combined with an instrumenter for the circuit cost, and gives the compiler an idea of
 //! how much a function could be shrunk through specialization on concrete inputs.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, cmp::Ordering, rc::Rc};
 
 use itertools::Itertools;
 use mavros_artifacts::FieldConfig;
@@ -36,7 +36,7 @@ use crate::{
     },
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ScalarKind {
     Field,
     /// An `n`-bit integer, with no reading attached — as `TypeExpr::Int`, which it is built from.
@@ -64,6 +64,44 @@ pub enum ValueSignature {
     Unknown(ScalarKind),
     UnknownSlice,
     WitnessOf(Box<ValueSignature>),
+}
+
+/// Orders signatures by variant, then by contents, with integers by width and then value. The
+/// specializer tries candidates in this order, so the order does not depend on hashing.
+impl Ord for ValueSignature {
+    fn cmp(&self, other: &Self) -> Ordering {
+        fn rank(signature: &ValueSignature) -> u8 {
+            match signature {
+                ValueSignature::Int(_) => 0,
+                ValueSignature::Field(_) => 1,
+                ValueSignature::Array(_) => 2,
+                ValueSignature::Blob(_) => 3,
+                ValueSignature::PointerTo(_) => 4,
+                ValueSignature::Unknown(_) => 5,
+                ValueSignature::UnknownSlice => 6,
+                ValueSignature::WitnessOf(_) => 7,
+            }
+        }
+        match (self, other) {
+            (ValueSignature::Int(a), ValueSignature::Int(b)) => a
+                .bits()
+                .cmp(&b.bits())
+                .then_with(|| BigUint::from(a).cmp(&BigUint::from(b))),
+            (ValueSignature::Field(a), ValueSignature::Field(b)) => a.cmp(b),
+            (ValueSignature::Array(a), ValueSignature::Array(b))
+            | (ValueSignature::Blob(a), ValueSignature::Blob(b)) => a.cmp(b),
+            (ValueSignature::PointerTo(a), ValueSignature::PointerTo(b))
+            | (ValueSignature::WitnessOf(a), ValueSignature::WitnessOf(b)) => a.cmp(b),
+            (ValueSignature::Unknown(a), ValueSignature::Unknown(b)) => a.cmp(b),
+            _ => rank(self).cmp(&rank(other)),
+        }
+    }
+}
+
+impl PartialOrd for ValueSignature {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl ValueSignature {
@@ -445,37 +483,40 @@ impl Value {
         }
     }
 
+    /// Writes `value` to the slot described by a constant index, or leaves the array unchanged if
+    /// that slot is past its end.
+    ///
+    /// A non-constant index could name _any_ slot, so every slot takes `value`. Either write
+    /// happens in place if the elements are unshared.
     fn array_set(
-        &self,
+        self,
         index: &Value,
         value: &Value,
         _instrumenter: &mut dyn OpInstrumenter,
     ) -> Value {
-        let set_slot = |vals: &[Value], index: &IntBits| match const_slot(index, vals.len()) {
-            Some(slot) => {
-                let mut new_vals = vals.to_vec();
-                new_vals[slot] = value.clone();
-                Value::array(new_vals)
-            }
-            None => self.clone(),
+        let constant_index = match index.unwrap_witness() {
+            Value::Int(index) => Some(index),
+            _ => None,
         };
-        match (self, index, value) {
-            (Value::Array(vals), Value::Int(index), _) => set_slot(vals.as_slice(), index),
-            (Value::Array(vals), Value::WitnessOf(inner), value) => match inner.as_ref() {
-                Value::Int(index) => set_slot(vals.as_slice(), index),
-                _ => {
-                    let new_vals = vals.iter().map(|_| value.clone()).collect();
-                    Value::array(new_vals)
+        match (self, constant_index) {
+            (Value::Array(mut vals), Some(index)) => {
+                if let Some(slot) = const_slot(index, vals.len()) {
+                    Rc::make_mut(&mut vals)[slot] = value.clone();
                 }
-            },
-            (Value::Array(vals), _, value) => {
-                let new_vals = vals.iter().map(|_| value.clone()).collect();
-                Value::array(new_vals)
+                Value::Array(vals)
             }
-            (Value::UnknownSlice, _, _) => Value::UnknownSlice,
-            _ => ice!(
+            (Value::Array(mut vals), None) => match Rc::get_mut(&mut vals) {
+                Some(elements) => {
+                    elements.fill(value.clone());
+                    Value::Array(vals)
+                }
+                // Copying shared elements only to overwrite them all would be wasted work.
+                None => Value::array(vec![value.clone(); vals.len()]),
+            },
+            (Value::UnknownSlice, _) => Value::UnknownSlice,
+            (array, _) => ice!(
                 "Cannot set array element of {:?} with index {:?} to {:?}",
-                self,
+                array,
                 index,
                 value
             ),
@@ -976,7 +1017,7 @@ impl symbolic_executor::Value<CostAnalysis> for SpecSplitValue {
     }
 
     fn array_set(
-        &self,
+        self,
         i: &SpecSplitValue,
         v: &SpecSplitValue,
         _tp: &Type,
@@ -1241,13 +1282,19 @@ impl symbolic_executor::Value<CostAnalysis> for SpecSplitValue {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// Ordered by function, then by parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FunctionSignature {
     id: FunctionId,
     params: Vec<ValueSignature>,
 }
 
 impl FunctionSignature {
+    #[cfg(test)]
+    pub(crate) fn new(id: FunctionId, params: Vec<ValueSignature>) -> Self {
+        Self { id, params }
+    }
+
     pub fn pretty_print(&self, ssa: &HLSSA, all_params: bool) -> String {
         let fn_body = ssa.get_function(self.id);
         let name = fn_body.get_name();
@@ -2207,12 +2254,74 @@ mod tests {
     };
     use mavros_artifacts::FieldConfig;
     use mavros_int_semantics::{IntBits, IntOp, corners, residue};
+    use std::rc::Rc;
 
     use crate::compiler::util::host_word;
 
     /// Whether a value is the one-bit pattern `expected`. `Value` has no `PartialEq`.
     fn is_bit(v: &Value, expected: u128) -> bool {
         matches!(v, Value::Int(p) if *p == IntBits::from_u128(1, expected))
+    }
+
+    /// Whether a value is the byte `expected`.
+    fn is_byte(v: &Value, expected: u128) -> bool {
+        matches!(v, Value::Int(p) if *p == IntBits::from_u128(8, expected))
+    }
+
+    /// A write to unshared elements happens in place. A write to shared elements copies them first,
+    /// so the other holders see no change.
+    #[test]
+    fn an_array_write_copies_only_shared_elements() {
+        let mut dummy = DummyInstrumenter {
+            field: FieldConfig::bn254(),
+        };
+        let elements = |array: &Value| match array {
+            Value::Array(elements) => Rc::clone(elements),
+            _ => panic!("not an array: {array:?}"),
+        };
+
+        let array = Value::array(vec![Value::int(8, 1), Value::int(8, 2)]);
+        let unshared = Rc::as_ptr(&elements(&array));
+        let written = array.array_set(&Value::int(32, 1), &Value::int(8, 7), &mut dummy);
+        assert_eq!(Rc::as_ptr(&elements(&written)), unshared);
+        assert!(is_byte(&elements(&written)[1], 7));
+
+        let shared = written.clone();
+        let rewritten = written.array_set(&Value::int(32, 0), &Value::int(8, 9), &mut dummy);
+        assert!(is_byte(&elements(&rewritten)[0], 9));
+        assert!(
+            is_byte(&elements(&shared)[0], 1),
+            "a write reached another holder of the elements"
+        );
+    }
+
+    /// A write at an index that is not a constant could land in any slot, so every slot takes the
+    /// value. Unshared elements are overwritten in place. Shared ones are replaced, so the other
+    /// holders see no change.
+    #[test]
+    fn an_array_write_at_an_unknown_index_reaches_every_slot() {
+        let mut dummy = DummyInstrumenter {
+            field: FieldConfig::bn254(),
+        };
+        let elements = |array: &Value| match array {
+            Value::Array(elements) => Rc::clone(elements),
+            _ => panic!("not an array: {array:?}"),
+        };
+        let unknown_index = Value::Unknown(ScalarKind::Int(32));
+
+        let array = Value::array(vec![Value::int(8, 1), Value::int(8, 2)]);
+        let unshared = Rc::as_ptr(&elements(&array));
+        let written = array.array_set(&unknown_index, &Value::int(8, 7), &mut dummy);
+        assert_eq!(Rc::as_ptr(&elements(&written)), unshared);
+        assert!(elements(&written).iter().all(|slot| is_byte(slot, 7)));
+
+        let shared = written.clone();
+        let rewritten = written.array_set(&unknown_index, &Value::int(8, 9), &mut dummy);
+        assert!(elements(&rewritten).iter().all(|slot| is_byte(slot, 9)));
+        assert!(
+            elements(&shared).iter().all(|slot| is_byte(slot, 7)),
+            "a write reached another holder of the elements"
+        );
     }
 
     /// A signature prints the value it carries, because that string becomes a function's name.

@@ -69,6 +69,9 @@ pub struct PrepareEntryPoint {
     /// `None` treats every parameter as public, which keeps hand-built SSA on fixed columns.
     param_is_public: Option<Vec<bool>>,
     layout_sink: Option<Rc<RefCell<Option<EntryBlobLayout>>>>,
+    /// Whether the program arrives with its witness types already in place, as a freiwire program
+    /// does. See [`Self::witness_typed`].
+    witness_typed: bool,
 }
 
 struct PrepareFnEntry {
@@ -133,11 +136,16 @@ impl Pass for PrepareEntryPoint {
             self.main_is_unconstrained,
             self.abi_has_return,
             self.param_is_public.as_deref(),
+            self.witness_typed,
         );
         if let Some(sink) = &self.layout_sink {
             *sink.borrow_mut() = Some(layout);
         }
-        Self::process_unconstrained_calls(ssa);
+        // A witness-typed program already reads its unconstrained calls' arguments as values and
+        // writes their results to the witness itself.
+        if !self.witness_typed {
+            Self::process_unconstrained_calls(ssa);
+        }
         Ok(())
     }
 }
@@ -152,7 +160,23 @@ impl PrepareEntryPoint {
             abi_has_return: None,
             param_is_public: None,
             layout_sink: None,
+            witness_typed: false,
         }
+    }
+
+    /// For a program that arrives with its witness types in place and is compiled without witness
+    /// inference and untainting, as a freiwire program is.
+    ///
+    /// Every leaf of every parameter must then be a witness (`WitnessOf(Field)` or
+    /// `WitnessOf(Int)`): the wrapper reconstructs them from witness columns, so a pure leaf would
+    /// claim a compile-time value it does not have. The wrapper's own values are typed as witnesses
+    /// where inference would have made them so. A computed return that is a witness is read with
+    /// `ValueOf` before it is written to its pinned column, as untainting does for the Noir path,
+    /// and unconstrained calls are left as they are: the program reads their arguments' values and
+    /// writes their results to the witness itself.
+    pub fn witness_typed(mut self) -> Self {
+        self.witness_typed = true;
+        self
     }
 
     /// The Noir ABI distinguishes unit (no public return) from an empty struct even
@@ -177,6 +201,7 @@ impl PrepareEntryPoint {
         main_is_unconstrained: bool,
         abi_has_return: Option<bool>,
         param_is_public: Option<&[bool]>,
+        witness_typed: bool,
     ) -> EntryBlobLayout {
         let original_main_id = ssa.get_unique_entrypoint_id();
         let original_main = ssa.get_unique_entrypoint();
@@ -206,6 +231,11 @@ impl PrepareEntryPoint {
             }
             None => vec![true; param_types.len()],
         };
+        if witness_typed
+            && let Some(typ) = param_types.iter().find(|typ| !Self::is_witness_leaved(typ))
+        {
+            ice!("a witness-typed entry point takes witnesses only, not {typ}");
+        }
         let field = ssa.field();
         let layout = Self::entry_blob_layout(
             &param_types,
@@ -277,7 +307,7 @@ impl PrepareEntryPoint {
                 e.call(original_main_id, arg_values, return_types.len())
             };
             if has_return {
-                Self::bind_return(&mut e, &results, &return_types);
+                Self::bind_return(&mut e, &results, &return_types, witness_typed);
             }
 
             if let Some(deinit_fn) = globals_deinit_fn {
@@ -291,9 +321,18 @@ impl PrepareEntryPoint {
     }
 
     /// Writes the whole return in one group, then constrains each write equal to the value it was written from.
-    fn bind_return(e: &mut HLBlockEmitter<'_>, results: &[ValueId], types: &[Type]) {
-        let written_returns =
-            Self::emit_write_group(e, results.to_vec(), types, true, EntrySlot::Return);
+    fn bind_return(
+        e: &mut HLBlockEmitter<'_>,
+        results: &[ValueId],
+        types: &[Type],
+        witness_typed: bool,
+    ) {
+        let hints = results
+            .iter()
+            .zip(types)
+            .map(|(result, typ)| Self::return_hint(e, *result, typ, witness_typed))
+            .collect();
+        let written_returns = Self::emit_write_group(e, hints, types, true, EntrySlot::Return);
         for ((result, written), typ) in results.iter().zip(written_returns).zip(types) {
             Self::emit_assert_deep(e, *result, written, typ);
         }
@@ -339,6 +378,89 @@ impl PrepareEntryPoint {
                 }
             }
             _ => e.assert_eq(lhs, rhs),
+        }
+    }
+
+    /// The value a return group's hint writes. On the Noir path untainting reads a witness's value
+    /// later; a witness-typed program is not untainted, so it is read here.
+    fn return_hint(
+        e: &mut HLBlockEmitter<'_>,
+        result: ValueId,
+        typ: &Type,
+        witness_typed: bool,
+    ) -> ValueId {
+        if witness_typed {
+            Self::emit_strip_witness(e, result, typ)
+        } else {
+            result
+        }
+    }
+
+    /// `value`, of `typ`, with every `WitnessOf` read with `ValueOf`.
+    fn emit_strip_witness(e: &mut HLBlockEmitter<'_>, value: ValueId, typ: &Type) -> ValueId {
+        let stripped = typ.strip_all_witness();
+        if *typ == stripped {
+            return value;
+        }
+        match &typ.expr {
+            TypeExpr::WitnessOf(inner) => {
+                let value = e.value_of(value);
+                Self::emit_strip_witness(e, value, inner)
+            }
+            TypeExpr::Tuple(element_types) => {
+                let elements = element_types
+                    .iter()
+                    .enumerate()
+                    .map(|(index, element_type)| {
+                        let element = e.tuple_proj(value, index);
+                        Self::emit_strip_witness(e, element, element_type)
+                    })
+                    .collect();
+                let element_types = element_types.iter().map(Type::strip_all_witness).collect();
+                e.mk_tuple(elements, element_types)
+            }
+            TypeExpr::Array(inner, size) if Self::contains_tuple(inner) => {
+                let elem_type = inner.strip_all_witness();
+                let strip_at = |e: &mut HLBlockEmitter<'_>, index: ValueId| {
+                    let element = e.array_get(value, index);
+                    Self::emit_strip_witness(e, element, inner)
+                };
+                if *size >= MIN_LOOPED_RUN {
+                    e.build_array_loop(*size, elem_type, strip_at)
+                } else {
+                    let elements = (0..*size)
+                        .map(|index| {
+                            let index = e.int_const(IntBits::from_u128(32, index as u128));
+                            strip_at(e, index)
+                        })
+                        .collect();
+                    e.mk_seq(elements, SequenceTargetType::Array(*size), elem_type)
+                }
+            }
+            // A tuple-free array strips in one cast.
+            _ => match CastTarget::strip_conversion(typ, &stripped) {
+                Some(target) => e.cast_to(target, value),
+                None => value,
+            },
+        }
+    }
+
+    /// Whether a tuple appears anywhere in `typ`, which `CastTarget::strip_conversion` cannot cross.
+    fn contains_tuple(typ: &Type) -> bool {
+        match &typ.expr {
+            TypeExpr::Tuple(_) => true,
+            TypeExpr::Array(inner, _) | TypeExpr::WitnessOf(inner) => Self::contains_tuple(inner),
+            _ => false,
+        }
+    }
+
+    /// Whether every leaf of `typ` is a witness, the shape a witness-typed entry point takes.
+    fn is_witness_leaved(typ: &Type) -> bool {
+        match &typ.expr {
+            TypeExpr::WitnessOf(inner) => matches!(inner.expr, TypeExpr::Field | TypeExpr::Int(_)),
+            TypeExpr::Array(inner, _) => Self::is_witness_leaved(inner),
+            TypeExpr::Tuple(elements) => elements.iter().all(Self::is_witness_leaved),
+            _ => false,
         }
     }
 
@@ -1119,7 +1241,7 @@ mod tests {
             let value = e.mk_tuple(vec![], vec![]);
             e.terminate_return(vec![value]);
         });
-        PrepareEntryPoint::wrap_main(&mut ssa, false, Some(false), None);
+        PrepareEntryPoint::wrap_main(&mut ssa, false, Some(false), None, false);
         assert_eq!(
             ssa.get_unique_entrypoint().get_param_types(),
             vec![Type::blob(Type::int(64), 0)]
@@ -1179,7 +1301,13 @@ mod tests {
             }
             e.terminate_return(vec![]);
         });
-        PrepareEntryPoint::wrap_main(&mut ssa, false, Some(false), Some(&[false, true, false]));
+        PrepareEntryPoint::wrap_main(
+            &mut ssa,
+            false,
+            Some(false),
+            Some(&[false, true, false]),
+            false,
+        );
 
         let writes = wrapper_writes(&ssa);
         assert_eq!(
@@ -1212,7 +1340,7 @@ mod tests {
                     let value = e.add_parameter(typ);
                     e.terminate_return(vec![value]);
                 });
-                PrepareEntryPoint::wrap_main(&mut ssa, false, Some(false), None);
+                PrepareEntryPoint::wrap_main(&mut ssa, false, Some(false), None, false);
             })
             .expect_err("the wrapper must reject a nonempty result without an ABI return");
             let message = failure
@@ -1316,48 +1444,57 @@ mod tests {
 
         let accepts = |forged: Vec<(usize, Field)>| {
             let configure = |driver: &mut Driver| driver.set_main_is_unconstrained(unconstrained);
-            forgery::accepts_the_forgery_with::<F>(ssa.clone(), &[input.clone()], configure, |ssa| {
-                // The parameter's limbs are the columns after the constant one.
-                let column_of = |column: ValueId| match ssa.get_const(column).as_deref() {
-                    Some(Constant::Int(bits)) => bits.limbs()[0] as usize,
-                    _ => panic!("an entry column is constant outside a loop"),
-                };
-                let mut limbs: Vec<(usize, ValueId)> = ssa
-                    .get_unique_entrypoint()
-                    .get_entry()
-                    .get_instructions()
-                    .filter_map(|op| match op {
-                        OpCode::WriteWitness {
-                            result: Some(result),
-                            column: Some(column),
-                            ..
-                        } => Some((column_of(*column), *result)),
-                        _ => None,
-                    })
-                    .filter(|(column, _)| (1..=widths.len()).contains(column))
-                    .collect();
-                limbs.sort();
-                assert_eq!(limbs.len(), widths.len(), "one column per limb");
-                for (index, value) in forged {
-                    let value = ssa.add_const(Constant::Field(value));
-                    let replaced = forgery::replace_hints(ssa, |op| match *op {
-                        OpCode::WriteWitness {
-                            result: Some(result),
-                            column: Some(column),
-                            ..
-                        } if result == limbs[index].1 => Some(OpCode::WriteWitness {
-                            result: Some(result),
-                            value,
-                            column: Some(column),
-                        }),
-                        _ => None,
-                    });
-                    assert_eq!(replaced, 1, "limb {index} is written once");
-                }
-            })
+            forgery::accepts_the_forgery_with::<F>(
+                ssa.clone(),
+                &[input.clone()],
+                configure,
+                |ssa| {
+                    // The parameter's limbs are the columns after the constant one.
+                    let column_of = |column: ValueId| match ssa.get_const(column).as_deref() {
+                        Some(Constant::Int(bits)) => bits.limbs()[0] as usize,
+                        _ => panic!("an entry column is constant outside a loop"),
+                    };
+                    let mut limbs: Vec<(usize, ValueId)> = ssa
+                        .get_unique_entrypoint()
+                        .get_entry()
+                        .get_instructions()
+                        .filter_map(|op| match op {
+                            OpCode::WriteWitness {
+                                result: Some(result),
+                                column: Some(column),
+                                ..
+                            } => Some((column_of(*column), *result)),
+                            _ => None,
+                        })
+                        .filter(|(column, _)| (1..=widths.len()).contains(column))
+                        .collect();
+                    limbs.sort();
+                    assert_eq!(limbs.len(), widths.len(), "one column per limb");
+                    for (index, value) in forged {
+                        let value = ssa.add_const(Constant::Field(value));
+                        let replaced = forgery::replace_hints(ssa, |op| match *op {
+                            OpCode::WriteWitness {
+                                result: Some(result),
+                                column: Some(column),
+                                ..
+                            } if result == limbs[index].1 => Some(OpCode::WriteWitness {
+                                result: Some(result),
+                                value,
+                                column: Some(column),
+                            }),
+                            _ => None,
+                        });
+                        assert_eq!(replaced, 1, "limb {index} is written once");
+                    }
+                },
+            )
         };
 
-        let mode = if unconstrained { "unconstrained" } else { "constrained" };
+        let mode = if unconstrained {
+            "unconstrained"
+        } else {
+            "constrained"
+        };
         assert!(
             accepts(vec![]),
             "{:?}, {mode} main: the honest limbs are refused",
