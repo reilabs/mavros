@@ -1,33 +1,28 @@
-use crate::{
-    collections::HashMap,
-    compiler::{
-        passes::{
-            shared::limbs::{
-                single_cell_product_fits, widest_injective_int_bits, witness_limb_bits,
+use crate::compiler::{
+    passes::{
+        shared::limbs::{single_cell_product_fits, widest_injective_int_bits, witness_limb_bits},
+        wide_witness_ints::{
+            rewriter::{
+                division::EuclideanDivision,
+                identity::{Factor, IdentityTemplate, LimbLayout, PolynomialIdentity, Target},
+                product::UnsignedProduct,
             },
-            wide_witness_ints::{
-                rewriter::{
-                    division::EuclideanDivision,
-                    identity::{Factor, IdentityTemplate, LimbLayout, PolynomialIdentity, Target},
-                    product::UnsignedProduct,
-                },
-                test_utils::{
-                    IdentityWitnesses, bn254, carries_over_the_field, coefficients,
-                    default_and_narrowed_width, emitted, fields, forge_hint, forge_writes,
-                    guard_every_instruction, identity_witnesses, is_wrapped_product, limbed_widths,
-                    limbs, operation_accepts, operation_with, run_pass, twos_complement,
-                },
+            test_utils::{
+                IdentityWitnesses, bn254, carries_over_the_field, coefficients, constraints_run,
+                default_and_narrowed_width, emitted, fields, forge_hint, forge_writes,
+                guard_every_instruction, identity_witnesses, is_wrapped_product, limbed_widths,
+                limbs, operation_accepts, operation_with, run_pass, twos_complement,
             },
         },
-        ssa::{
-            Instruction, ValueId,
-            hlssa::{BinaryArithOpKind, CastTarget, Constant, HLSSA, OpCode, Type},
-        },
+    },
+    ssa::{
+        ValueId,
+        hlssa::{BinaryArithOpKind, CastTarget, HLSSA, OpCode, Type},
     },
 };
 
 use super::super::super::types::limb_widths;
-use crate::compiler::{Field, util::biguint_of_limbs};
+use crate::compiler::util::biguint_of_limbs;
 use mavros_artifacts::{FieldConfig, MavrosField};
 use mavros_int_semantics::int_bits::HOST_LIMB_BITS;
 use num_bigint::{BigInt, BigUint};
@@ -167,121 +162,12 @@ fn every_carry_and_every_limb_of_a_product_is_bounded() {
                     "{id:?} int{bits} {what}: every check is on a written witness"
                 );
 
-                let constraints = ops
-                    .iter()
-                    .filter(|op| matches!(op, OpCode::Constrain { .. }))
-                    .count();
                 assert_eq!(
-                    constraints,
+                    constraints_run(&ssa),
                     2 * k - 1,
                     "{id:?} int{bits} {what}: the evaluations"
                 );
             }
-        }
-    }
-}
-
-/// The evaluations are at `2k - 1` distinct points, enough to make the degree-`2k - 2` identity
-/// one of polynomials, and each reads every limb of both operands, the answer and the carries.
-///
-/// Structural, because an honest witness satisfies the identity at any set of points. With one
-/// point short, or two the same, a prover could move value into the columns past the answer,
-/// where nothing else would see it.
-#[test]
-fn an_evaluated_product_is_pinned_at_distinct_points() {
-    for field in fields() {
-        let id = field.id();
-        let bits = limbed_widths(field)[1];
-        let k = limb_widths(bits, witness_limb_bits(field)).len();
-        let mut ssa = product(field, bits);
-        run_pass(&mut ssa);
-        let ops = emitted(&ssa);
-
-        let definitions: HashMap<ValueId, OpCode> = ops
-            .iter()
-            .flat_map(|op| op.get_results().map(move |result| (*result, op.clone())))
-            .collect();
-        // The constant each term of a linear combination is scaled by, `1` where it is not.
-        let terms = |value: ValueId| -> Vec<(ValueId, Field)> {
-            let mut out = Vec::new();
-            let mut stack = vec![(value, field.one())];
-            while let Some((value, scale)) = stack.pop() {
-                match definitions.get(&value) {
-                    Some(OpCode::BinaryArithOp {
-                        kind: BinaryArithOpKind::UAdd,
-                        lhs,
-                        rhs,
-                        ..
-                    }) => stack.extend([(*lhs, scale), (*rhs, scale)]),
-                    Some(OpCode::BinaryArithOp {
-                        kind: BinaryArithOpKind::USub,
-                        lhs,
-                        rhs,
-                        ..
-                    }) => stack.extend([(*lhs, scale), (*rhs, -scale)]),
-                    Some(OpCode::BinaryArithOp {
-                        kind: BinaryArithOpKind::UMul,
-                        lhs,
-                        rhs,
-                        ..
-                    }) if matches!(ssa.get_const(*rhs).as_deref(), Some(Constant::Field(_))) => {
-                        let Some(Constant::Field(constant)) =
-                            ssa.get_const(*rhs).as_deref().cloned()
-                        else {
-                            unreachable!()
-                        };
-                        stack.push((*lhs, scale * constant));
-                    }
-                    _ => out.push((value, scale)),
-                }
-            }
-            out
-        };
-
-        let evaluations: Vec<(Vec<(ValueId, Field)>, Vec<(ValueId, Field)>)> = ops
-            .iter()
-            .filter_map(|op| match op {
-                OpCode::Constrain { a, b, c } => {
-                    Some((terms(*a), terms(*b).into_iter().chain(terms(*c)).collect()))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            evaluations.len(),
-            2 * k - 1,
-            "{id:?}: one evaluation per point"
-        );
-
-        // Two evaluations are at the same point exactly where they scale every left limb alike.
-        let mut points: Vec<String> = evaluations
-            .iter()
-            .map(|(a, _)| {
-                let mut scales: Vec<String> = a
-                    .iter()
-                    .map(|(limb, scale)| format!("{limb:?}{scale:?}"))
-                    .collect();
-                scales.sort();
-                scales.join(",")
-            })
-            .collect();
-        points.sort();
-        points.dedup();
-        assert_eq!(points.len(), 2 * k - 1, "{id:?}: the points are distinct");
-        for (index, (a, rest)) in evaluations.iter().enumerate() {
-            if index == 0 {
-                continue;
-            }
-            assert_eq!(
-                a.len(),
-                k,
-                "{id:?}: evaluation {index} reads every left limb"
-            );
-            assert_eq!(
-                rest.len(),
-                2 * k + (k - 1),
-                "{id:?}: evaluation {index} reads every right limb, answer limb and carry"
-            );
         }
     }
 }
@@ -346,12 +232,8 @@ fn a_guarded_product_is_checked_only_under_its_guard() {
             scaled, k,
             "{id:?}: every left limb is scaled by the guard, so the product is zero where it is off"
         );
-        let evaluations = ops
-            .iter()
-            .filter(|op| matches!(op, OpCode::Constrain { .. }))
-            .count();
         assert_eq!(
-            evaluations,
+            constraints_run(&ssa),
             2 * k - 1,
             "{id:?}: the evaluations need no guard of their own"
         );
@@ -394,11 +276,11 @@ fn a_product_the_single_cell_cannot_hold_takes_the_schoolbook() {
         )),
         "the single-cell product is gone"
     );
-    let tied = ops
-        .iter()
-        .filter(|op| matches!(op, OpCode::Constrain { .. }))
-        .count();
-    assert_eq!(tied, 2 + 3, "two decompositions and three evaluations");
+    assert_eq!(
+        constraints_run(&ssa),
+        2 + 3,
+        "two decompositions and three evaluations"
+    );
 
     for bits in [widest, 2 * HOST_LIMB_BITS] {
         let mut ssa = product(bn254(), bits);

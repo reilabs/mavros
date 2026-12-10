@@ -4,15 +4,15 @@ use num_bigint::{BigInt, BigUint};
 use num_traits::{One, Zero};
 
 use crate::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     compiler::{
         analysis::{flow_analysis::FlowAnalysis, types::Types},
         pass_manager::{AnalysisStore, Pass},
         passes::{shared::limbs::witness_limb_bits, wide_witness_ints::WideWitnessInts},
         ssa::{
-            Instruction, Located, SourceLocation, ValueId,
+            BlockId, Instruction, Located, SourceLocation, Terminator, ValueId,
             hlssa::{
-                BinaryArithOpKind, CastTarget, Constant, HLSSA, OpCode, Type,
+                BinaryArithOpKind, CastTarget, Constant, HLBlock, HLSSA, OpCode, Type,
                 builder::{HLEmitter, HLSSABuilder},
             },
         },
@@ -47,13 +47,58 @@ pub(super) fn default_and_narrowed_width(field: FieldConfig) -> [usize; 2] {
 
 /// Every emitted opcode of one function, in order.
 pub(super) fn emitted(ssa: &HLSSA) -> Vec<OpCode> {
-    let main = ssa.get_unique_entrypoint_id();
-    let function = ssa.get_function(main);
-    function
-        .get_block(function.get_entry_id())
-        .get_instructions()
-        .cloned()
-        .collect()
+    executed(ssa).into_iter().map(|(op, _)| op).collect()
+}
+
+/// How many constrain opcodes in an ssa.
+pub(super) fn constraints_run(ssa: &HLSSA) -> usize {
+    executed(ssa)
+        .into_iter()
+        .filter(|(op, _)| matches!(op, OpCode::Constrain { .. }))
+        .map(|(_, runs)| runs)
+        .sum()
+}
+
+/// Every emitted opcode of one function along with how many times each is called.
+fn executed(ssa: &HLSSA) -> Vec<(OpCode, usize)> {
+    let function = ssa.get_function(ssa.get_unique_entrypoint_id());
+    let mut stack = vec![function.get_entry_id()];
+    let mut visited = HashSet::default();
+    let mut loops: Vec<(BlockId, usize)> = Vec::new();
+    let mut out = Vec::new();
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        if loops.last().is_some_and(|(exit, _)| *exit == id) {
+            loops.pop();
+        }
+        let runs = loops.iter().map(|(_, count)| count).product();
+        let block = function.get_block(id);
+        out.extend(block.get_instructions().map(|op| (op.clone(), runs)));
+        match block.get_terminator() {
+            Some(Terminator::Jmp(dest, _)) => stack.push(*dest),
+            Some(Terminator::JmpIf(_, body, exit)) => {
+                if let Some(count) = loop_trip_count(ssa, block) {
+                    loops.push((*exit, count));
+                }
+                stack.extend([*exit, *body]);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The trip count of the counted loop `header` heads.
+fn loop_trip_count(ssa: &HLSSA, header: &HLBlock) -> Option<usize> {
+    header.get_instructions().find_map(|op| match op {
+        OpCode::Cmp { rhs, .. } => match ssa.get_const(*rhs).as_deref() {
+            Some(Constant::Int(count)) => Some(count.limbs()[0] as usize),
+            _ => None,
+        },
+        _ => None,
+    })
 }
 
 /// `main(lhs: WitnessOf<int(bits)>, rhs: rhs_type) -> WitnessOf<int(bits)> { lhs op rhs }` over
@@ -281,7 +326,7 @@ pub(super) struct IdentityWitnesses {
 
 /// [`IdentityWitnesses`] of `ssa` at limb `limb_bits`.
 pub(super) fn identity_witnesses(ssa: &HLSSA, limb_bits: usize) -> IdentityWitnesses {
-    use BinaryArithOpKind::{SAdd, UAdd, UDiv, UMul, USub};
+    use BinaryArithOpKind::{SAdd, SMul, UAdd, UDiv, UMul, USub};
     let definitions = definitions(ssa);
     let field_cast_of = |value: ValueId| match definitions.get(&value) {
         Some(OpCode::Cast {
@@ -320,8 +365,10 @@ pub(super) fn identity_witnesses(ssa: &HLSSA, limb_bits: usize) -> IdentityWitne
     let is_answer_limb = |value: ValueId| {
         field_cast_of(value)
             .and_then(int_cast_of)
-            .and_then(bin_arith_op_of)
-            .is_some_and(|(kind, ..)| matches!(kind, SAdd | UAdd | USub | UMul))
+            .is_some_and(|sum| match bin_arith_op_of(sum) {
+                Some((kind, ..)) => matches!(kind, SAdd | UAdd | USub | UMul | SMul),
+                None => !definitions.contains_key(&sum) && ssa.get_const(sum).is_none(),
+            })
     };
 
     let mut witnesses = IdentityWitnesses {
@@ -343,6 +390,8 @@ pub(super) fn identity_witnesses(ssa: &HLSSA, limb_bits: usize) -> IdentityWitne
             witnesses.answer_limbs.push(result);
         }
     }
+    witnesses.answer_limbs.sort();
+    witnesses.carries.sort();
     witnesses
 }
 

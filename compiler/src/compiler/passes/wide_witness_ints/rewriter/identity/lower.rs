@@ -5,18 +5,39 @@
 //! `F(X) = A(X)·B(X) − C(X)`, which vanishes at `β` exactly when `F(X) = (β − X)·H(X)` for the
 //! carry polynomial `H`. We check that `A(X)·B(X) − C(X) = (β − X)·H(X)` at the `deg F + 1`
 //! points `0, ±1, ±2, …`.
-
 use super::super::Rewriter;
 use super::{
     Factor, IdentityTemplate, Limb, LimbLayout, Polarity, PolynomialIdentity, Target, Term,
 };
-use crate::compiler::ssa::{
-    ValueId,
-    hlssa::{BinaryArithOpKind, CastTarget, Constant, OpCode, builder::HLEmitter},
+use crate::compiler::{
+    analysis::click_cooper::lattice::eval_binary,
+    ssa::{
+        ValueId,
+        hlssa::{
+            BinaryArithOpKind, CastTarget, Constant, OpCode, SequenceTargetType, Type,
+            builder::HLEmitter,
+        },
+    },
 };
 use mavros_int_semantics::IntBits;
 use num_bigint::BigUint;
 use num_traits::One;
+
+/// A point a row is checked at.
+#[derive(Clone, Copy)]
+struct Point {
+    magnitude: ValueId,
+    negative: bool,
+}
+
+/// An identity's polynomials as lowered values.
+struct LoweredIdentity<'r> {
+    terms_as_felts: &'r [(Vec<ValueId>, Option<Vec<ValueId>>)],
+    carries: &'r [ValueId],
+    answer: &'r [ValueId],
+    guard: Option<ValueId>,
+    pure_guard: Option<ValueId>,
+}
 
 /// The forms an identity's guard takes.
 #[derive(Clone, Copy)]
@@ -31,7 +52,7 @@ struct IdentityFlags {
 
 impl IdentityFlags {
     fn new(
-        rewriter: &mut Rewriter<'_>,
+        rewriter: &mut Rewriter<'_, '_>,
         guard: Option<ValueId>,
         target: Option<Target<'_>>,
     ) -> Self {
@@ -44,7 +65,7 @@ impl IdentityFlags {
     /// The range check guard on the pure side at `hint`.
     fn pure_range_check_guard(
         &self,
-        rewriter: &mut Rewriter<'_>,
+        rewriter: &mut Rewriter<'_, '_>,
         hint: CastTarget,
     ) -> Option<ValueId> {
         self.range_check_guard.map(|condition| {
@@ -54,7 +75,7 @@ impl IdentityFlags {
     }
 }
 
-impl Rewriter<'_> {
+impl Rewriter<'_, '_> {
     /// The identity `shape` lays out over `factors`.
     ///
     /// [`LimbConfig`](crate::compiler::passes::wide_witness_ints::limb_config::LimbConfig) admitted every identity the program
@@ -77,7 +98,7 @@ impl Rewriter<'_> {
     /// pinned by being one.
     pub(in super::super) fn factor(&mut self, value: ValueId, bits: usize) -> Factor {
         let layout = LimbLayout::new(bits, self.limb_bits());
-        if let Some(constant) = self.ssa.get_const(value)
+        if let Some(constant) = self.ssa().get_const(value)
             && let Constant::Int(pattern) = constant.as_ref()
         {
             let limbs = (0..layout.num_limbs())
@@ -126,19 +147,53 @@ impl Rewriter<'_> {
         self.check_block_carries(identity, &carries, flags.range_check_guard);
         let terms_as_felts = self.terms_as_felts(&identity, flag);
 
-        for i in 0..=identity.degree() as i64 {
-            let point = if i % 2 == 1 { (i + 1) / 2 } else { -(i / 2) };
-            self.check_at_point(
-                point,
-                terms,
-                &terms_as_felts,
-                &carries,
-                &answer_as_felts,
-                row_guard,
-                pure_range_check_guard,
-            );
-        }
+        let lowered_identity = LoweredIdentity {
+            terms_as_felts: &terms_as_felts,
+            carries: &carries,
+            answer: &answer_as_felts,
+            guard: row_guard,
+            pure_guard: pure_range_check_guard,
+        };
+        self.check_lowered_identity(&lowered_identity, &identity.terms, identity.degree());
         witnessed_answer
+    }
+
+    /// Check the identity the `degree + 1` points.
+    fn check_lowered_identity(
+        &mut self,
+        lowered_identity: &LoweredIdentity<'_>,
+        terms: &[Term<'_>],
+        degree: usize,
+    ) {
+        let pairs = degree / 2;
+        let constant =
+            |rewriter: &Self, x: usize| rewriter.field_const(rewriter.field().constant(x as u64));
+        let zero = Point {
+            magnitude: constant(self, 0),
+            negative: false,
+        };
+        self.check_at_point(zero, terms, lowered_identity);
+        if pairs > 0 {
+            let one = constant(self, 1);
+            self.counted_loop(pairs, vec![(one, Type::field())], |rewriter, _, state| {
+                for negative in [false, true] {
+                    let point = Point {
+                        magnitude: state[0],
+                        negative,
+                    };
+                    rewriter.check_at_point(point, terms, lowered_identity);
+                }
+                vec![rewriter.bin(BinaryArithOpKind::UAdd, state[0], one)]
+            });
+        }
+        // Add an additional point for polynomials of odd degree.
+        if degree % 2 == 1 {
+            let last = Point {
+                magnitude: constant(self, pairs + 1),
+                negative: false,
+            };
+            self.check_at_point(last, terms, lowered_identity);
+        }
     }
 
     /// What the polynomial's carry chain witnesses, as `(answer limbs, carries)`. The answer's
@@ -155,9 +210,10 @@ impl Rewriter<'_> {
         let mut witnessed_answer = Vec::new();
         let mut carries = Vec::with_capacity(identity.num_committed_carries());
 
+        let factors = self.pure_factors(&identity.terms, hint_bits);
         let mut carry_in: Option<ValueId> = None;
         for column in 0..identity.carry_chain_len() {
-            let mut running_sum = self.pure_column(&identity.terms, column, hint_bits);
+            let mut running_sum = self.pure_column(&identity.terms, &factors, column, hint_bits);
             // Where the guard is off, every hint is zero, so the guarded checks hold whatever the
             // untaken branch left in the operands.
             if let Some(pure_guard) = pure_range_check_guard {
@@ -321,19 +377,19 @@ impl Rewriter<'_> {
     ///
     /// No operation lowered today has more than one product, but the identity, its bounds and its
     /// layout are all built for any number of them, so this lowering is too.
-    #[allow(clippy::too_many_arguments)]
     fn check_at_point(
         &mut self,
-        point: i64,
+        point: Point,
         terms: &[Term<'_>],
-        terms_as_felts: &[(Vec<ValueId>, Option<Vec<ValueId>>)],
-        carries: &[ValueId],
-        answer: &[ValueId],
-        guard: Option<ValueId>,
-        pure_guard: Option<ValueId>,
+        lowered_identity: &LoweredIdentity<'_>,
     ) {
-        let radix = self.field().two_pow(self.limb_bits());
-
+        let LoweredIdentity {
+            terms_as_felts,
+            carries,
+            answer,
+            guard,
+            pure_guard,
+        } = *lowered_identity;
         let mut witness_products = Vec::new();
         let mut linear: Vec<(Polarity, ValueId)> = Vec::new();
         for (term, (lhs, rhs)) in terms.iter().zip(terms_as_felts) {
@@ -354,7 +410,13 @@ impl Rewriter<'_> {
 
         if !carries.is_empty() {
             let h = self.evaluate_at(carries, point);
-            let scale = self.field_const(radix - self.field().constant(point));
+            let radix = self.field_const(self.field().two_pow(self.limb_bits()));
+            let kind = if point.negative {
+                BinaryArithOpKind::UAdd
+            } else {
+                BinaryArithOpKind::USub
+            };
+            let scale = self.field_op(kind, radix, point.magnitude);
             let h = self.bin(BinaryArithOpKind::UMul, h, scale);
             linear.push((Polarity::Negative, h));
         }
@@ -399,7 +461,7 @@ impl Rewriter<'_> {
     /// one scaled by `pure_guard` where there is one.
     fn witness_product_at(
         &mut self,
-        point: i64,
+        point: Point,
         lhs: &Factor,
         rhs: &Factor,
         pure_guard: Option<ValueId>,
@@ -452,31 +514,74 @@ impl Rewriter<'_> {
         sum.unwrap_or_else(|| zero(self))
     }
 
+    /// Each product term's pure limbs at `hint_bits`.
+    fn pure_factors(
+        &mut self,
+        terms: &[Term<'_>],
+        hint_bits: usize,
+    ) -> Vec<Option<(ValueId, ValueId)>> {
+        let hint_type = CastTarget::Int(hint_bits);
+        let factor_to_array = |rewriter: &mut Self, factor: &Factor| {
+            let limbs = (0..factor.limbs.len())
+                .map(|limb| rewriter.factor_limb_pure(factor, limb, &hint_type))
+                .collect::<Vec<_>>();
+            let len = limbs.len();
+            rewriter.mk_seq(limbs, SequenceTargetType::Array(len), Type::int(hint_bits))
+        };
+        terms
+            .iter()
+            .map(|term| {
+                let rhs = term.rhs?;
+                Some((factor_to_array(self, term.lhs), factor_to_array(self, rhs)))
+            })
+            .collect()
+    }
+
     /// Column `column_idx` of the schoolbook over `terms` on the pure side: the signed sum of
     /// every term that lands in it, as an integer of `hint_bits`.
-    fn pure_column(&mut self, terms: &[Term<'_>], column_idx: usize, hint_bits: usize) -> ValueId {
+    fn pure_column(
+        &mut self,
+        terms: &[Term<'_>],
+        factors: &[Option<(ValueId, ValueId)>],
+        column_idx: usize,
+        hint_bits: usize,
+    ) -> ValueId {
         let hint_type = CastTarget::Int(hint_bits);
         let mut values: Vec<(Polarity, ValueId)> = Vec::new();
-        for term in terms {
-            match term.rhs {
-                Some(rhs_factor) => {
-                    for lhs_limb in 0..term.lhs.limbs.len() {
-                        let Some(rhs_limb) = column_idx.checked_sub(lhs_limb) else {
-                            continue;
-                        };
-                        if rhs_limb >= rhs_factor.limbs.len()
-                            || term.lhs.vanishes(lhs_limb)
-                            || rhs_factor.vanishes(rhs_limb)
-                        {
-                            continue;
-                        }
-                        let a = self.factor_limb_pure(term.lhs, lhs_limb, &hint_type);
-                        let b = self.factor_limb_pure(rhs_factor, rhs_limb, &hint_type);
-                        let product = self.bin(BinaryArithOpKind::UMul, a, b);
-                        values.push((term.polarity, product));
+        for (term, factors) in terms.iter().zip(factors) {
+            match (term.rhs, *factors) {
+                (Some(rhs_factor), Some((lhs, rhs))) => {
+                    let (Some(lhs_degree), Some(rhs_degree)) =
+                        (term.lhs.degree(), rhs_factor.degree())
+                    else {
+                        continue;
+                    };
+                    let lo = column_idx.saturating_sub(rhs_degree);
+                    let hi = column_idx.min(lhs_degree);
+                    if hi < lo {
+                        continue;
                     }
+                    let index = |rewriter: &mut Self, value: usize| {
+                        rewriter.int_const(IntBits::from_u128(32, value as u128))
+                    };
+                    let lo_index = index(self, lo);
+                    let rhs_top = index(self, column_idx - lo);
+                    let zero = self.int_const(IntBits::zero(hint_bits));
+                    let state = vec![(zero, Type::int(hint_bits))];
+                    let sum = self.counted_loop(hi + 1 - lo, state, |rewriter, i, state| {
+                        let at = rewriter.bin(BinaryArithOpKind::UAdd, lo_index, i);
+                        let a = rewriter.array_get(lhs, at);
+                        let at = rewriter.bin(BinaryArithOpKind::USub, rhs_top, i);
+                        let b = rewriter.array_get(rhs, at);
+                        let product = rewriter.bin(BinaryArithOpKind::UMul, a, b);
+                        vec![rewriter.bin(BinaryArithOpKind::UAdd, state[0], product)]
+                    })[0];
+                    values.push((term.polarity, sum));
                 }
-                None => {
+                (Some(_), None) => {
+                    ice_unreachable!("a quadratic term must have its factors as arrays")
+                }
+                (None, _) => {
                     if column_idx < term.lhs.limbs.len() && !term.lhs.vanishes(column_idx) {
                         let value = self.factor_limb_pure(term.lhs, column_idx, &hint_type);
                         values.push((term.polarity, value));
@@ -487,34 +592,43 @@ impl Rewriter<'_> {
         self.signed_sum(&values, &hint_type)
     }
 
-    /// `Σ coefficients[i] · point^i`, as `E + O` or `E − O` for the even and odd powers' sums
-    /// at `|point|`, so that `±x` share `E` and `O`.
-    fn evaluate_at(&mut self, coefficients: &[ValueId], point: i64) -> ValueId {
-        if point == 0 {
+    /// `lhs op rhs`, emitted as a compile-time constant if possible
+    fn field_op(&mut self, op: BinaryArithOpKind, lhs: ValueId, rhs: ValueId) -> ValueId {
+        if let (Some(lhs), Some(rhs)) = (self.ssa().get_const(lhs), self.ssa().get_const(rhs))
+            && let Some(folded) = eval_binary(op, &lhs, &rhs, self.field())
+        {
+            return self.ssa().add_const(folded);
+        }
+        self.bin(op, lhs, rhs)
+    }
+
+    /// `Σ coefficients[i] · point^i`, as `E + |point|·O` or `E − |point|·O` for the even and odd
+    /// powers' sums, so that `±x` share `E` and `O`.
+    fn evaluate_at(&mut self, coefficients: &[ValueId], point: Point) -> ValueId {
+        let zero = Constant::Field(self.field().zero());
+        if self.ssa().get_const(point.magnitude).as_deref() == Some(&zero) {
             return coefficients[0];
         }
-        let base = self.field().constant(point.unsigned_abs());
-        let mut power = self.field().one();
+        let point_squared =
+            self.field_op(BinaryArithOpKind::UMul, point.magnitude, point.magnitude);
         let mut parts: [Option<ValueId>; 2] = [None, None];
-        for (index, coefficient) in coefficients.iter().enumerate() {
-            let term = if power == self.field().one() {
-                *coefficient
-            } else {
-                let power_const = self.field_const(power);
-                self.bin(BinaryArithOpKind::UMul, *coefficient, power_const)
-            };
-            let part = &mut parts[index % 2];
-            *part = Some(match *part {
-                None => term,
-                Some(sum) => self.bin(BinaryArithOpKind::UAdd, sum, term),
-            });
-            power = power * base;
+        for (parity, part) in parts.iter_mut().enumerate() {
+            for coefficient in coefficients.iter().skip(parity).step_by(2).rev() {
+                *part = Some(match *part {
+                    None => *coefficient,
+                    Some(sum) => {
+                        let raised = self.bin(BinaryArithOpKind::UMul, sum, point_squared);
+                        self.bin(BinaryArithOpKind::UAdd, raised, *coefficient)
+                    }
+                });
+            }
         }
         let even = parts[0].expect("a polynomial has at least one coefficient");
         let Some(odd) = parts[1] else {
             return even;
         };
-        let kind = if point < 0 {
+        let odd = self.bin(BinaryArithOpKind::UMul, odd, point.magnitude);
+        let kind = if point.negative {
             BinaryArithOpKind::USub
         } else {
             BinaryArithOpKind::UAdd

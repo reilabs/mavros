@@ -57,7 +57,7 @@ pub(super) struct Chain {
     pub(super) carry_out: Option<ValueId>,
 }
 
-impl Rewriter<'_> {
+impl Rewriter<'_, '_> {
     /// The unsigned sum, difference and ordering at a width whose sum one element cannot carry,
     /// through the carry [`Chain`] whatever form the operands are in, as the chain handles
     /// overflow. Returns whether `op` was lowered.
@@ -336,7 +336,7 @@ impl Rewriter<'_> {
 
     /// The pattern of an answer limb known at compile time, read at its limb's `width`.
     pub(super) fn constant_limb(&self, limb: ValueId, width: usize) -> Option<IntBits> {
-        match self.ssa.get_const(limb).as_deref() {
+        match self.ssa().get_const(limb).as_deref() {
             Some(Constant::Int(pattern)) => {
                 assert!(
                     BigUint::from(pattern).bits() <= width as u64,

@@ -17,7 +17,7 @@ use mavros_artifacts::FieldConfig;
 use mavros_int_semantics::IntBits;
 use num_bigint::BigUint;
 
-impl Rewriter<'_> {
+impl Rewriter<'_, '_> {
     /// Rewrite one instruction into the limb-wise instructions that replace it.
     pub(super) fn lower(&mut self, op: &OpCode) {
         if self.lower_global(op) {
@@ -191,7 +191,7 @@ impl Rewriter<'_> {
                 blob,
             } => {
                 let results = self.limbs(*result);
-                let Some(Constant::Blob(blob)) = self.ssa.get_const(*blob).map(|c| (*c).clone())
+                let Some(Constant::Blob(blob)) = self.ssa().get_const(*blob).map(|c| (*c).clone())
                 else {
                     ice!("a blob-backed sequence without a blob constant")
                 };
@@ -215,7 +215,7 @@ impl Rewriter<'_> {
                         })
                         .collect();
                     let limb_blob = self
-                        .ssa
+                        .ssa()
                         .add_const(Constant::Blob(Blob::new(element_type.clone(), elements)));
                     self.push(OpCode::MkSeqOfBlob {
                         result,

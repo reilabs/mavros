@@ -1,7 +1,8 @@
 use super::{
     multi_cell_int_bits,
     test_utils::{
-        bn254, emitted, fields, guard_every_instruction, limbed_widths, operation_with, run_pass,
+        bn254, constraints_run, emitted, fields, guard_every_instruction, limbed_widths,
+        operation_with, run_pass,
     },
     types::{limb_types, limb_widths},
 };
@@ -1620,6 +1621,7 @@ fn a_band_operand_is_decomposed_once_per_block() {
 struct Audit {
     ops: Vec<OpCode>,
     definitions: HashMap<ValueId, OpCode>,
+    constraints: usize,
 }
 
 impl Audit {
@@ -1629,7 +1631,12 @@ impl Audit {
             .iter()
             .flat_map(|op| op.get_results().map(move |result| (*result, op.clone())))
             .collect();
-        Self { ops, definitions }
+        let constraints = constraints_run(ssa);
+        Self {
+            ops,
+            definitions,
+            constraints,
+        }
     }
 
     /// `value` with every cast it went through taken off.
@@ -1689,10 +1696,7 @@ impl Audit {
     }
 
     fn constraints(&self) -> usize {
-        self.ops
-            .iter()
-            .filter(|op| matches!(op, OpCode::Constrain { .. }))
-            .count()
+        self.constraints
     }
 }
 

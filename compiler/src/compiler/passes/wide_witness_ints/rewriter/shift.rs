@@ -21,7 +21,7 @@ use mavros_int_semantics::IntBits;
 use num_bigint::BigUint;
 use num_traits::{ToPrimitive, Zero};
 use std::collections::BTreeSet;
-impl Rewriter<'_> {
+impl Rewriter<'_, '_> {
     /// A shift the single cell cannot hold, returning `true` if `op` was one and was lowered.
     ///
     /// An amount known at compile time is a relabelling of bits, which [`Self::shift_by_constant`]

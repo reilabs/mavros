@@ -13,7 +13,7 @@ use super::{
 
 use mavros_int_semantics::IntBits;
 
-impl Rewriter<'_> {
+impl Rewriter<'_, '_> {
     /// A witnessed spread whose answer is held as limbs, under `guard` where there is one.
     ///
     /// A spread is limb-local: each half-limb of the operand spreads into one answer limb, by the

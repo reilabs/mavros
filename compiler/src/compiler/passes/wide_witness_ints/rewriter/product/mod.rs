@@ -16,7 +16,7 @@ pub(crate) use tests::division_carries;
 #[cfg(test)]
 mod tests;
 
-impl Rewriter<'_> {
+impl Rewriter<'_, '_> {
     /// Lowers a product the single cell cannot hold. Returns whether `op` was one and was lowered.
     ///
     /// An unsigned product is witnessed at the configured limb and checked by the polynomial
