@@ -18,6 +18,7 @@
 
 use std::ops::Range;
 
+use crate::collections::HashSet;
 use crate::compiler::{
     pass_manager::{AnalysisStore, Pass},
     passes::instruction_lowering::InstructionLowering,
@@ -45,17 +46,18 @@ pub struct EntryColumnSlot {
 
 impl EntryColumnLayout {
     pub fn of<'a>(groups: impl IntoIterator<Item = (EntrySlot, bool, &'a [Type])>) -> Self {
+        let mut seen = HashSet::default();
         let mut groups: Vec<_> = groups
             .into_iter()
             .map(|(slot, pinned, types)| {
+                if !seen.insert(slot) {
+                    ice!("two witness write groups write {}", slot);
+                }
                 let slot_column_count = types.iter().map(Type::column_count).sum::<usize>();
                 (Self::order_slots(slot, pinned), slot, slot_column_count)
             })
             .collect();
         groups.sort_by_key(|(rank, _, _)| *rank);
-        if let Some(pair) = groups.windows(2).find(|pair| pair[0].1 == pair[1].1) {
-            ice!("two witness write groups write {}", pair[0].1);
-        }
         let mut next = 0;
         let slots = groups
             .into_iter()
@@ -186,5 +188,17 @@ mod tests {
         assert_eq!(layout.columns(EntrySlot::Param(0)), None);
         assert_eq!(layout.columns(EntrySlot::Param(1)), Some(1..4));
         assert_eq!(layout.columns(EntrySlot::Return), Some(4..5));
+    }
+
+    /// A pinned and an unpinned group for one slot sort apart, with another slot between them.
+    #[test]
+    #[should_panic(expected = "two witness write groups write")]
+    fn two_groups_for_one_slot_are_refused_even_sorted_apart() {
+        let field = [Type::field()];
+        EntryColumnLayout::of([
+            (EntrySlot::Param(0), true, field.as_slice()),
+            (EntrySlot::Param(1), true, field.as_slice()),
+            (EntrySlot::Param(0), false, field.as_slice()),
+        ]);
     }
 }

@@ -6,12 +6,13 @@ use mavros_artifacts::{Bn254, Goldilocks, InputValueOrdered, MavrosField};
 use mavros_compiler::{
     api,
     compiler::ssa::hlssa::{Type, builder::HLEmitter as _},
+    vm::interpreter,
 };
 use mavros_int_semantics::IntBits;
 
 /// An unread private parameter gets no column, and the private parameters after it follow the
 /// public one. An unread integer keeps its column, so its range check still rejects an
-/// out-of-range input.
+/// out-of-range input. An unread `Field`'s cells are still checked to hold an element.
 #[test]
 fn an_unread_private_parameter_gets_no_column() {
     fn check<F: MavrosField>() {
@@ -51,6 +52,24 @@ fn an_unread_private_parameter_gets_no_column() {
             witness[columns.returns.unwrap()],
             F::from(13u64),
             "{:?}",
+            F::ID
+        );
+
+        // All-ones cells are past the modulus on both fields.
+        let mut cells = vec![u64::MAX; F::STORAGE_CELLS];
+        cells.extend(InputValueOrdered::as_cells(&params[1..]));
+        let Err(error) = interpreter::run::<F>(
+            &built.binary,
+            built.r1cs.witness_layout,
+            built.r1cs.constraints_layout,
+            &cells,
+            None,
+        ) else {
+            panic!("{:?}: a non-canonical unread field is refused", F::ID);
+        };
+        assert!(
+            error.to_string().contains("hold no field element"),
+            "{:?}: {error}",
             F::ID
         );
     }
