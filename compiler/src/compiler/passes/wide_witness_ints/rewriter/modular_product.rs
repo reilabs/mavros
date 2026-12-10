@@ -66,7 +66,7 @@ impl IdentityTemplate for ModularProduct {
     }
 }
 
-impl Rewriter<'_> {
+impl Rewriter<'_, '_> {
     /// A modular product with a witnessed operand; returns `true` if `op` was one and was lowered.
     ///
     /// The quotient `q` of `a·b` by `m`, twice the operands' width, and the remainder `r` are

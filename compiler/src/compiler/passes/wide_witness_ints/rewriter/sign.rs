@@ -64,7 +64,7 @@ pub(super) enum Sign {
     Bit(ValueId, bool),
 }
 
-impl Rewriter<'_> {
+impl Rewriter<'_, '_> {
     /// A signed product the single cell cannot hold.
     pub(super) fn lower_signed_product(
         &mut self,

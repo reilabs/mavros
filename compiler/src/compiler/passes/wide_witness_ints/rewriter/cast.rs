@@ -10,7 +10,7 @@ use super::super::{
 };
 use super::{Rewriter, sign::Sign};
 
-impl Rewriter<'_> {
+impl Rewriter<'_, '_> {
     /// A cast, which is where a value enters and leaves the representation.
     pub(super) fn lower_cast(&mut self, result: ValueId, value: ValueId, target: &CastTarget) {
         let source_type = self.types.get_value_type(value);

@@ -74,7 +74,7 @@ pub(super) enum Answer {
 // THE DIVISION
 // ================================================================================================
 
-impl Rewriter<'_> {
+impl Rewriter<'_, '_> {
     /// An unsigned division or remainder whose product the single cell cannot hold; returns `true`
     /// if `op` was one and was lowered.
     ///
