@@ -19,17 +19,17 @@
 //! manifest must agree with the R1CS and the bytecode's header with both, and no bytes may follow
 //! the body.
 //!
-//! The manifest records only what the R1CS cannot say: each parameter's name, visibility, witness columns
-//! and the return's columns, and the limb width the compiler cut wide integers at. Witness and constraint counts come from the R1CS layouts, and
-//! LogUp challenge `i` sits at `witness_layout.challenges_start() + i`, which is offset `i` into
-//! the post-commitment witness. The argument repeats `logup_repetitions` times: repetition `k`
-//! reads challenges `k·c` to `k·c + c − 1`, where `c = challenges_size / logup_repetitions` is 2
-//! when a table has a value column and 1 otherwise. The prover draws every challenge independently.
+//! The manifest records only what the R1CS cannot say: each parameter's name, visibility, entry
+//! blob cells and witness columns, the return's columns, and the limb width the compiler cut wide
+//! integers at. Witness and constraint counts come from the R1CS layouts, and LogUp challenge `i`
+//! sits at `witness_layout.challenges_start() + i`, which is offset `i` into the post-commitment
+//! witness. The argument repeats `logup_repetitions` times: repetition `k` reads challenges `k·c`
+//! to `k·c + c − 1`, where `c = challenges_size / logup_repetitions` is 2 when a table has a value
+//! column and 1 otherwise. The prover draws every challenge independently.
 //!
-//! The entry blob holds the parameters only, in ABI order. Witness columns follow the wrapper's
-//! write order instead: column 0 is the constant one, then the public parameters in ABI order,
-//! then the private parameters that survived dead-code elimination in ABI order, and the computed
-//! return after `main`'s internal columns.
+//! The entry blob is  a buffer of `u64` cells holding the parameters only, in ABI order. Witness columns follow the wrapper's write order instead: column 0
+//! is the constant one, then the public parameters in ABI order, then the private parameters in
+//! ABI order, and the computed return after `main`'s internal columns.
 //!
 //! [`PROGRAM_FORMAT_VERSION`]: crate::program_header::PROGRAM_FORMAT_VERSION
 
@@ -91,7 +91,7 @@ pub struct WitnessManifest {
     pub parameters: Vec<ManifestParam>,
     /// Present exactly when the ABI declares a return.
     pub returns: Option<ReturnSlot>,
-    /// `None` when no parameter or return column holds a limb.
+    /// Number of bits per limb. `None` if the `WideWitnessInts` pass did not run.
     pub limb_bits: Option<usize>,
 }
 
@@ -317,8 +317,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 5;
 /// The first format version with a compiler field.
 const COMPILER_SINCE_VERSION: u32 = 3;
 
-/// Domain separator of [`Artifact::circuit_digest`], the one `r1cs.bin`'s digest used, so that a
-/// circuit keeps its digest. Bump when its preimage encoding changes.
+/// Domain separator of [`Artifact::circuit_digest`]. Bump when its preimage encoding changes.
 pub const CIRCUIT_DIGEST_DOMAIN: &[u8] = b"mavros-r1cs-artifact-v2\0";
 
 /// Domain separator of [`Artifact::digest`]. Bump when its preimage encoding changes.

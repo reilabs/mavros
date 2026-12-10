@@ -314,8 +314,8 @@ impl Driver {
     }
 
     /// Which of a seeded driver's entry-point parameters are public, in order. Only a public one is
-    /// pinned to a column; a private one nothing reads is elided. Without this, every parameter is
-    /// public.
+    /// pinned to a column; a private one nothing reads is elided unless it holds an integer, which must be range-checked.
+    /// Without this, every parameter is public.
     ///
     /// # Panics
     ///

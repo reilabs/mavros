@@ -1,9 +1,8 @@
 //! Wraps `main` with a single `Blob<Int(64); N>` input of `u64` cells to keep its parameter count
-//! independent of input size. The wrapper reads each parameter's leaves, writes them to the
-//! witness, reconstructs their typed values (range-checking integers), initializes globals, calls
-//! `main`, binds its return, then deinitializes globals. This pass also prepares unconstrained call
-//! arguments and witnesses their results.
-//!
+//! independent of input size. The wrapper reads each parameter's typed value from the blob, writes
+//! it to the witness as a grouped write, initializes globals, calls `main`, binds its return, then
+//! deinitializes globals. Integers are range checked only when the group is split. This pass also
+//! prepares unconstrained call arguments and witnesses their results.
 //!
 //! # Reference Arguments
 //!
@@ -21,8 +20,9 @@
 //!
 //! # Witness Layout
 //!
-//! The constant one, each input parameter and the return are each written by one `WriteWitnesses` group;
-//! public parameters and the return are pinned.
+//! The constant one, each parameter with blob cells and the return are each written by one
+//! `WriteWitnesses` group naming its `EntrySlot`. The constant one, public parameters and the
+//! return are pinned.
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 use crate::{
@@ -507,8 +507,7 @@ impl PrepareEntryPoint {
         format!("prepare_{}", prepare_fns.len())
     }
 
-    /// Witness columns are not derived from blob offsets: the wrapper writes public parameters
-    /// before private ones, and DCE may elide an unused private parameter.
+    /// Lays the parameters out in the blob in ABI order.
     pub(crate) fn entry_blob_layout(
         param_types: &[Type],
         return_types: &[Type],
