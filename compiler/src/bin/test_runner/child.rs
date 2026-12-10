@@ -112,8 +112,8 @@ pub(crate) fn compile_outcome(
 
 /// The kinds of test project the runner compiles.
 enum ProjectKind {
-    /// A freiwire program, by its file.
-    Freiwire(PathBuf),
+    /// A directory holding a freiwire program.
+    Freiwire,
     /// A Noir package.
     Noir,
 }
@@ -122,9 +122,8 @@ impl ProjectKind {
     /// What kind of project `root` holds: a freiwire one if it holds a freiwire program, a Noir
     /// package otherwise.
     fn discover(root: &Path) -> Self {
-        let freiwire_program = root.join(freiwire::PROGRAM_FILE);
-        if freiwire_program.is_file() {
-            Self::Freiwire(freiwire_program)
+        if root.join(freiwire::PROGRAM_FILE).is_file() {
+            Self::Freiwire
         } else {
             Self::Noir
         }
@@ -135,8 +134,9 @@ impl ProjectKind {
 /// no driver could be built for it.
 type Compiled = Option<(Driver, Result<(), DriverError>)>;
 
-fn compile_freiwire<F: MavrosField>(program: &Path) -> Compiled {
-    let mut driver = match Driver::from_freiwire(program, F::CONFIG, false) {
+fn compile_freiwire<F: MavrosField>(root: &Path) -> Compiled {
+    let program = root.join(freiwire::PROGRAM_FILE);
+    let mut driver = match Driver::from_freiwire(&program, F::CONFIG, false) {
         Ok(driver) => driver,
         Err(error) => {
             eprintln!("Freiwire error: {error}");
@@ -184,8 +184,8 @@ pub(crate) fn run_single_vm<F: MavrosField>(
     // 1. Compile
     emit("START:COMPILED");
     let compiled = match ProjectKind::discover(&root) {
-        ProjectKind::Freiwire(program) => compile_freiwire::<F>(&program),
-        ProjectKind::Noir => compile_noir::<F>(root.clone()),
+        ProjectKind::Freiwire => compile_freiwire::<F>(&root),
+        ProjectKind::Noir => compile_noir::<F>(root),
     };
     let Some((mut driver, compile_result)) = compiled else {
         emit("END:COMPILED:fail");
