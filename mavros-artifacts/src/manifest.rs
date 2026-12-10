@@ -654,15 +654,6 @@ fn check_bytecode<F: MavrosField>(
     if !header.has_layouts(r1cs.witness_layout, r1cs.constraints_layout) {
         return Err("the bytecode's constraint layouts disagree with the R1CS".to_string());
     }
-    let num_entry_cells = manifest
-        .entry_blob_cells()
-        .ok_or("the manifest's entry blob cells overflow")?;
-    if num_entry_cells != header.entry_blob_cell_count {
-        return Err(format!(
-            "the bytecode's entry blob has {} cells but the manifest's parameters have {num_entry_cells}",
-            header.entry_blob_cell_count
-        ));
-    }
     for (entry, name) in [(ENTRY_WITGEN, "witgen"), (ENTRY_AD, "AD")] {
         if header
             .entry_points
@@ -673,6 +664,15 @@ fn check_bytecode<F: MavrosField>(
                 "the bytecode has no {name} entry point; a verifier binary is not a prover artifact"
             ));
         }
+    }
+    let num_entry_cells = manifest
+        .entry_blob_cells()
+        .ok_or("the manifest's entry blob cells overflow")?;
+    if num_entry_cells != header.entry_blob_cell_count {
+        return Err(format!(
+            "the bytecode's entry blob has {} cells but the manifest's parameters have {num_entry_cells}",
+            header.entry_blob_cell_count
+        ));
     }
     Ok(())
 }
