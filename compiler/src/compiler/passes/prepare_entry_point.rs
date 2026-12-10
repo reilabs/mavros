@@ -419,7 +419,7 @@ impl PrepareEntryPoint {
                 let element_types = element_types.iter().map(Type::strip_all_witness).collect();
                 e.mk_tuple(elements, element_types)
             }
-            TypeExpr::Array(inner, size) if Self::contains_tuple(inner) => {
+            TypeExpr::Array(inner, size) => {
                 let elem_type = inner.strip_all_witness();
                 let strip_at = |e: &mut HLBlockEmitter<'_>, index: ValueId| {
                     let element = e.array_get(value, index);
@@ -437,20 +437,11 @@ impl PrepareEntryPoint {
                     e.mk_seq(elements, SequenceTargetType::Array(*size), elem_type)
                 }
             }
-            // A tuple-free array strips in one cast.
+            // A slice strips in one cast.
             _ => match CastTarget::strip_conversion(typ, &stripped) {
                 Some(target) => e.cast_to(target, value),
                 None => value,
             },
-        }
-    }
-
-    /// Whether a tuple appears anywhere in `typ`, which `CastTarget::strip_conversion` cannot cross.
-    fn contains_tuple(typ: &Type) -> bool {
-        match &typ.expr {
-            TypeExpr::Tuple(_) => true,
-            TypeExpr::Array(inner, _) | TypeExpr::WitnessOf(inner) => Self::contains_tuple(inner),
-            _ => false,
         }
     }
 
