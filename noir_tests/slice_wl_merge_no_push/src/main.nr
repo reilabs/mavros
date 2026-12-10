@@ -3,14 +3,12 @@
 // length must be witness-tainted even though no push/pop ever runs; inputs pick the shorter
 // arm so a merge that kept the longer static length would fail the length assert.
 fn main(w: u8, e0: pub u8, elen: pub u8) {
-    let w = w as Field;
-    let e0 = e0 as Field;
-    let elen = elen as Field;
+    let e0 = Field::from(e0);
 
     let mut s: [Field] = [10, 20, 30];
     if w == 1 {
         s = [7];
     }
-    assert_eq(s.len() as Field, elen);
+    assert_eq(s.len(), elen as u32);
     assert_eq(s[0], e0);
 }

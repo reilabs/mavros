@@ -29,7 +29,7 @@
 fn shl_pow(w: Field, v: u8, n: u8) -> u8 {
     let s = v << n;
 
-    let b: [bool; 32] = (s as Field).to_le_bits();
+    let b: [bool; 32] = Field::from(s).to_le_bits();
     let mut r: Field = 1;
     for i in 1..33 {
         r *= r;
@@ -41,7 +41,7 @@ fn shl_pow(w: Field, v: u8, n: u8) -> u8 {
 }
 
 fn main(w: u8) {
-    let w = w as Field;
+    let w = Field::from(w);
 
     let mut acc = w;
     for _ in 0..12 {

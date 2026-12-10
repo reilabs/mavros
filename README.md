@@ -209,5 +209,6 @@ its limbs, little-endian: 64-bit limbs on bn254 and 16-bit limbs on Goldilocks, 
 each, each bounded to its width. `Prover.toml` states such a value, and an expected `return`, as one
 integer, quoted past `i64::MAX`, which the host splits into the same limbs.
 
-A `Field` can be cast to a wider integer, including in constrained code; the compiler decomposes the
-canonical field value into limbs.
+A `Field` can be converted to a wider integer with
+[`unsafe_from`](./docs/field-agnosticism.md#field-semantics), including in constrained code; the
+compiler decomposes the canonical field value into limbs.

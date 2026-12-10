@@ -62,12 +62,12 @@ fn a_failing_stdlib_assertion_is_reported_at_the_programs_innermost_call() {
         (
             "[bool; 255]",
             "x.to_le_bits()",
-            "!decompose(x as Field)[254]",
+            "!decompose(Field::from(x))[254]",
         ),
         (
             "[u8; 33]",
             "x.to_le_bytes()",
-            "decompose(x as Field)[32] == 0",
+            "decompose(Field::from(x))[32] == 0",
         ),
     ] {
         let dir = common::noir_project(&format!(

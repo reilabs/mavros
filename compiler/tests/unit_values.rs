@@ -52,7 +52,7 @@ fn nested_statement_tuples_preserve_projection_offsets() {
         fn check(value: Field) { assert(value != 0); }
 
         fn main(x: u8) {
-            let x = x as Field;
+            let x = Field::from(x);
             let t = ((x, { assert(x != 0); }), 7);
             assert_eq(t.1, 7);
             assert_eq(t.0.0, x);
@@ -79,7 +79,7 @@ fn unconstrained_unit_returns_preserve_reference_argument_lowering() {
         r#"
         unconstrained fn check(value: &Field) { assert(*value == 3); }
         fn main(x: u8) {
-            let x = x as Field;
+            let x = Field::from(x);
             // Safety: the input is constrained to the checked value.
             let result = unsafe { check(&x) };
             assert_eq(result, ());
@@ -148,7 +148,7 @@ fn empty_array_unconstrained_returns_are_prepared() {
         run(
             &format!(
                 "unconstrained fn empty(x: Field) -> {typ} {{ assert(x != 0); {value} }}
-                fn main(x: u8) {{ let x = x as Field; let result = unsafe {{ empty(x) }}; {check} }}"
+                fn main(x: u8) {{ let x = Field::from(x); let result = unsafe {{ empty(x) }}; {check} }}"
             ),
             "x = '1'",
             1,

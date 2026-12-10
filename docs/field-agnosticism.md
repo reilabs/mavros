@@ -52,13 +52,16 @@ The `Field` type in Mavros has the following semantics regardless of which field
 - **Literals:** All `Field` literals must be below the modulus. A literal at or above the modulus
   results in a compile-time error. A negative literal `-n` is `p - n`, so has a value that changes
   based on the configured field.
-- **Casts _to_ `Field`:** Casts from `uN` into `Field` must be injective, and ones that are not are
-  refused by the frontend. A cast is injective only when the largest `uN` value, $2^N - 1$, is below
-  the modulus, so `N` may be at most 253 on `bn254` and at most 63 on `goldilocks`. This means that
-  field casts may be denied on some fields but not others. Signed integers `iN` cannot be cast to
-  `Field`.
-- **Casts _from_ `Field`:** Casts out of the configured `Field` keep the low bits of the element's
-  canonical value. The answer may thus depend on the field.
+- **Casts _to_ `Field`:** The frontend refuses `as` from an integer into `Field`, so a program names
+  the conversion it wants. An integer literal is exempt: `2 as Field` compiles. `Field::from` is
+  exact, and the standard library has it for `u8`, `u16` and `u32` on every field, and for `u64` and
+  `u128` only where the field holds them injectively: on `bn254`, but not on `goldilocks`.
+  `Field::unsafe_from`, from `std::convert::UnsafeFrom`, reduces an integer of any type modulo the
+  field's prime, reading a signed integer as its bit pattern. `Field::try_from`, from
+  `std::convert::TryFrom`, is `None` for a negative value and for one at or above the modulus.
+- **Casts _from_ `Field`:** The frontend refuses `as` out of `Field` too. An integer type's
+  `unsafe_from` keeps the low bits of the element's canonical value, so the answer may depend on the
+  field, and its `try_from` is `None` for an element the type cannot hold.
 - **Bit and Byte Decompositions:** The decompositions of a `Field` are _at most_ as wide as the
   field. In constrained code, a wider decomposition of a witness fails every run that reaches it:
   one that every run reaches is a compile-time error, and one under a witness condition is refused

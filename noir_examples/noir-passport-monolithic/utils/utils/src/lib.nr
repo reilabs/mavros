@@ -14,6 +14,7 @@ pub mod constants;
 */
 
 use types::{DG1Data, MRZData, MRZIssuingCountry};
+use std::convert::UnsafeFrom;
 
 // Index for the country of issuance of the passport
 pub global PASSPORT_MRZ_COUNTRY_INDEX: u32 = 2;
@@ -61,7 +62,7 @@ pub fn pack_be_bytes_into_field<let NBytes: u32, let MAX_FIELD_SIZE: u32>(
     let mut result: Field = 0;
     for i in 0..MAX_FIELD_SIZE {
         result *= 256;
-        result += x[i] as Field;
+        result += Field::from(x[i]);
     }
     std::as_witness(result);
     result
@@ -76,22 +77,22 @@ pub fn pack_be_bytes_into_u128s<let NBytes: u32, let N: u32, let MAX_FIELD_SIZE:
     let mut k = 0;
     for _j in 0..(MAX_FIELD_SIZE - (N * MAX_FIELD_SIZE - NBytes)) {
         limb *= 256;
-        limb += x[k] as Field;
+        limb += Field::from(x[k]);
         k += 1;
     }
     std::as_witness(limb);
 
-    result[N - 1] = limb as u128;
+    result[N - 1] = u128::unsafe_from(limb);
 
     for i in 1..N {
         let mut limb: Field = 0;
         for _j in 0..MAX_FIELD_SIZE {
             limb *= 256;
-            limb += x[k] as Field;
+            limb += Field::from(x[k]);
             k += 1;
         }
         std::as_witness(limb);
-        result[N - i - 1] = limb as u128;
+        result[N - i - 1] = u128::unsafe_from(limb);
     }
 
     result
@@ -106,7 +107,7 @@ pub fn pack_be_bytes_into_fields<let NBytes: u32, let N: u32, let MAX_FIELD_SIZE
     let mut k = 0;
     for _j in 0..(MAX_FIELD_SIZE - (N * MAX_FIELD_SIZE - NBytes)) {
         limb *= 256;
-        limb += x[k] as Field;
+        limb += Field::from(x[k]);
         k += 1;
     }
     std::as_witness(limb);
@@ -117,7 +118,7 @@ pub fn pack_be_bytes_into_fields<let NBytes: u32, let N: u32, let MAX_FIELD_SIZE
         let mut limb: Field = 0;
         for _j in 0..MAX_FIELD_SIZE {
             limb *= 256;
-            limb += x[k] as Field;
+            limb += Field::from(x[k]);
             k += 1;
         }
         std::as_witness(limb);

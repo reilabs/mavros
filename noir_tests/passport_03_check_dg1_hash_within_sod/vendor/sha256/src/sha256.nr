@@ -439,7 +439,7 @@ unconstrained fn attach_len_to_msg_block(
 
     // Set the last two 4 byte ints as the first/second half of the 8 bytes of the length.
     let len = 8 * message_size;
-    let len_bytes: [u8; 8] = (len as Field).to_be_bytes();
+    let len_bytes: [u8; 8] = Field::from(len).to_be_bytes();
     msg_block[INT_SIZE_PTR] = (len_bytes[0] as u32) << 24
         | (len_bytes[1] as u32) << 16
         | (len_bytes[2] as u32) << 8
@@ -473,12 +473,12 @@ fn verify_msg_len(
         INT_SIZE_PTR + 2 == INT_BLOCK_SIZE,
         "INT_SIZE_PTR + 2 must equal INT_BLOCK_SIZE",
     );
-    let reconstructed_len_hi = msg_block[INT_SIZE_PTR] as Field;
-    let reconstructed_len_lo = msg_block[INT_SIZE_PTR + 1] as Field;
+    let reconstructed_len_hi = Field::from(msg_block[INT_SIZE_PTR]);
+    let reconstructed_len_lo = Field::from(msg_block[INT_SIZE_PTR + 1]);
 
     let reconstructed_len: Field =
-        reconstructed_len_hi * TWO_POW_32 as Field + reconstructed_len_lo;
-    let len = 8 * (message_size as Field);
+        reconstructed_len_hi * Field::from(TWO_POW_32) + reconstructed_len_lo;
+    let len = 8 * Field::from(message_size);
     assert_eq(reconstructed_len, len);
 }
 
@@ -490,7 +490,7 @@ fn hash_final_block(msg_block: MSG_BLOCK, mut state: STATE) -> HASH {
 
     // Return final hash as byte array
     for j in 0..8 {
-        let h_bytes: [u8; 4] = (state[j] as Field).to_be_bytes();
+        let h_bytes: [u8; 4] = Field::from(state[j]).to_be_bytes();
         for k in 0..4 {
             out_h[4 * j + k] = h_bytes[k];
         }

@@ -13,7 +13,7 @@ on every integer size, allowing:
 - comparisons: `==`, `<` (unsigned and signed), and assertions of each;
 - bitwise: `&`, `|`, `^`, `!`;
 - shifts: `<<`, logical `>>`, arithmetic `>>`;
-- casts: narrowing, widening, sign extension, `Field` to integer and integer to `Field`;
+- casts: narrowing, widening, sign extension, and conversions to and from `Field`;
 - bit windows, and decompositions into bits or bytes (`to_bits`, `to_radix`);
 - spread and unspread, the bit-interleaving primitives behind lookup-based bitwise operations.
 
@@ -24,10 +24,9 @@ native integers.
 
 That said, there are currently a few small limits, most of which we hope to lift in future:
 
-- **Field Casts:** Casting an integer to a `Field` is a compile-time error when its type is as wide
-  as the field's modulus or wider, because two of its values would then produce the same field
-  element (a soundness hole). Internally to Mavros, the cast is defined to reduce modulo the field
-  modulus in order to be total.
+- **Field Casts:** `as` between `Field` and an integer is a compile-time error. The frontend refuses
+  it by design, and a program writes one of the conversions listed under
+  [Field Semantics](./field-agnosticism.md#field-semantics).
 - **Wide Integers and WASM:** Currently the WASM runner places limits on the number of locals that a
   function can host, as well as the stack size, so functions using extremely wide integers may fail
   to compile at the moment.
@@ -38,15 +37,15 @@ The semantics of integers in Mavros match those of upstream Noir, extended to th
 widths. In particular, the following all hold.
 
 - **`+`, `-` and `*` reject on overflow**, under the operation's reading. `wrapping_add` and its
-  relatives are stdlib functions that go through `Field` and cast back.
+  relatives are stdlib functions, written in integer arithmetic or through `Field`.
 - **`/` and `%` reject a zero divisor**, and signed `INT_MIN / -1` and `INT_MIN % -1`. Signed
   division truncates toward zero, and the remainder takes the dividend's sign.
 - **`<<` and `>>` reject an amount at or past the width.** Otherwise `<<` wraps (`200u8 << 1` is
   `144`), and `>>` is arithmetic for a signed reading and logical for an unsigned one. The amount
   has the shifted value's type.
-- **Casts** keep the low bits when narrowing and sign-extend a signed source when widening.
-  `uN as Field` is the unsigned value; `iN as Field` is a type error in Noir.
-- **A `Field` to integer cast keeps the low bits of the element's canonical value**, matching Noir.
+- **Casts** between integers keep the low bits when narrowing and sign-extend a signed source when
+  widening. Conversions between an integer and a `Field` are described under
+  [Field Semantics](./field-agnosticism.md#field-semantics).
 - **A rejection is a runtime failure**, not a compile error: an unsatisfiable constraint or a
   witness-generation trap. A failing operation is never removed as dead code, and unconstrained code
   follows the same rules.
@@ -102,16 +101,17 @@ understanding:
 ### Field Casts
 
 An HLSSA `Cast` across the field boundary is defined internally to Mavros to be total, but for the
-unchecked narrowing below. Noir's elaborator refuses a non-injective `uN as Field`, so no Noir
-source can write a cast into the field that reduces: only hand-built HLSSA reaches one.
+unchecked narrowing below. Noir source reaches one through `Field::from` and `unsafe_from`, which
+the frontend monomorphizes to the cast, and `Field::unsafe_from` of a type as wide as the field's
+modulus or wider is a cast into the field that reduces.
 
 - **`Int(n) → Field`** reduces the integer's unsigned reading modulo `p`.
 - **`Field → Int(n)`** truncates or zero-extends the element's canonical value. On a witnessed
   element, a cast to fewer bits than the field's goes behind a bit window, which decomposes the
   element into its canonical bytes against the configured modulus. `LowerWitnessNarrowingCast` adds
-  it wherever the value range does not already bound the source, which is how Noir's `x as uN` is
-  handled. A cast at least as wide as the field reads the canonical value through `WideWitnessInts`'
-  limbs.
+  it wherever the value range does not already bound the source, which is how Noir's
+  `uN::unsafe_from(x)` is handled. A cast at least as wide as the field reads the canonical value
+  through `WideWitnessInts`' limbs.
 - **`IntUnchecked(n)`** is `Field → Int(n)` from an emitter that bounds the element itself, so it
   gets no window: on a witness it is a relabel that carries the element through unchanged, and an
   element at or above `2^n` leaves the constraints unsatisfiable, or bound only by what the program

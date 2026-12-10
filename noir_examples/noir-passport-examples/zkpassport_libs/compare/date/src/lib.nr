@@ -99,10 +99,10 @@ pub fn calculate_param_commitment(
     max_date_timestamp: u64,
 ) -> Field {
     let mut params = [0 as Field; 4];
-    params[0] = proof_type as Field;
-    params[1] = current_date_timestamp as Field;
-    params[2] = min_date_timestamp as Field;
-    params[3] = max_date_timestamp as Field;
+    params[0] = Field::from(proof_type);
+    params[1] = Field::from(current_date_timestamp);
+    params[2] = Field::from(min_date_timestamp);
+    params[3] = Field::from(max_date_timestamp);
     Poseidon2::hash(params, 4)
 }
 
@@ -128,15 +128,15 @@ pub fn calculate_param_commitment_sha2(
 ) -> Field {
     let mut params = [0 as u8; 25];
     params[0] = proof_type;
-    let current_date_timestamp_bytes: [u8; 8] = (current_date_timestamp as Field).to_be_bytes();
+    let current_date_timestamp_bytes: [u8; 8] = Field::from(current_date_timestamp).to_be_bytes();
     for i in 1..9 {
         params[i] = current_date_timestamp_bytes[i - 1];
     }
-    let min_date_timestamp_bytes: [u8; 8] = (min_date_timestamp as Field).to_be_bytes();
+    let min_date_timestamp_bytes: [u8; 8] = Field::from(min_date_timestamp).to_be_bytes();
     for i in 9..17 {
         params[i] = min_date_timestamp_bytes[i - 9];
     }
-    let max_date_timestamp_bytes: [u8; 8] = (max_date_timestamp as Field).to_be_bytes();
+    let max_date_timestamp_bytes: [u8; 8] = Field::from(max_date_timestamp).to_be_bytes();
     for i in 17..25 {
         params[i] = max_date_timestamp_bytes[i - 17];
     }

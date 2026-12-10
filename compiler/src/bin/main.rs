@@ -1456,7 +1456,7 @@ mod tests {
              let x = Field::from_le_bytes_checked(x);\n\
              // Folded by hand: `Field::from_le_bytes_checked` refuses 16 bytes on Goldilocks.\n\
              let mut square = 0;\n\
-             for j in 0..16 { square = square * 256 + y[15 - j] as Field; }\n\
+             for j in 0..16 { square = square * 256 + Field::from(y[15 - j]); }\n\
              assert_eq(x * x, square);\n\
              let a = [1, 2, x];\n\
              assert_eq(a[i], x);\n\

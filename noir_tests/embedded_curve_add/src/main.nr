@@ -14,7 +14,7 @@ fn main(
     random_sum_x: pub [[u8; 32]; 4],
     random_sum_y: pub [[u8; 32]; 4],
 ) {
-    let point_x = point_x as Field;
+    let point_x = Field::from(point_x);
     let point_y = Field::from_le_bytes_checked(point_y);
     let expected_double_x = Field::from_le_bytes_checked(expected_double_x);
     let expected_double_y = Field::from_le_bytes_checked(expected_double_y);

@@ -42,7 +42,7 @@ fn make(v: u8) -> u8 {
 }
 
 fn main(x: u8, y: u8, z: u8, w: u8, f: u8, n: i8, arr: [u8; 2], s: Wrap) {
-    let f = f as Field;
+    let f = Field::from(f);
 
     assert_eq(classify_u8(x), 10);
     assert_eq(classify_u8(y), 20);

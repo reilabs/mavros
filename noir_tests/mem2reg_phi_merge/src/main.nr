@@ -2,9 +2,8 @@
 // `if`, then read after the join. The local's Alloc + branch stores + load
 // should be promoted to a block-parameter phi by mem2reg.
 fn main(x: u8, sel: u8, expected: pub u8) {
-    let x = x as Field;
-    let sel = sel as Field;
-    let expected = expected as Field;
+    let x = Field::from(x);
+    let expected = Field::from(expected);
 
     let mut v = x;
     if sel == 1 {

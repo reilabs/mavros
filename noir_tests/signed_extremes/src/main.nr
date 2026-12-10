@@ -20,11 +20,9 @@ fn main(lo: i32, hi: i32, k: i32) {
 
     // Same-width reinterpretation at the boundary. `cast_signed_unsigned`
     // already pins the general rule (`-1i32 as u32 == 4294967295`); this is the
-    // extreme case of it. A round trip through `Field` is not left out for want
-    // of an answer - the question cannot be written. Noir rejects a signed
-    // source at the cast itself, "Only unsigned integer types may be casted to
-    // Field" (`noirc_frontend/src/hir/type_check/errors.rs`), so `lo as Field`
-    // never reaches code generation in any compiler. Widening a negative into a
+    // extreme case of it. A round trip through `Field` asks nothing more: Noir
+    // refuses `lo as Field`, and `Field::unsafe_from(lo)` reads `lo` as its bit
+    // pattern, the number `lo as u32` gives. Widening a negative into a
     // *wider integer* is a real question, and `signed_cast_to_u128` answers it:
     // by sign extension.
     assert_eq(lo as u32, 2147483648);
@@ -36,8 +34,8 @@ fn main(lo: i32, hi: i32, k: i32) {
 
     // Narrower widths. i8::MIN has to be written as `-127 - 1`: Noir types the
     // literal before applying unary minus, so `-128` is `128` typed as i8,
-    // which is `OverflowingConstant` (`hir_def/types.rs:318-329`). Both halves
-    // of `-127 - 1` are representable and so is the result.
+    // which is `OverflowingConstant` (`hir_def/types.rs`). Both halves of
+    // `-127 - 1` are representable and so is the result.
     let c: i8 = -127 - 1;
     let d: i8 = 127;
     assert(c < d);

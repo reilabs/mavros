@@ -7,19 +7,17 @@ struct Pt {
 }
 
 fn main(w: u8, x0: pub u8, y0: pub u8, x1: pub u8, y1: pub u8, elen: pub u8) {
-    let w = w as Field;
-    let x0 = x0 as Field;
-    let y0 = y0 as Field;
-    let x1 = x1 as Field;
-    let y1 = y1 as Field;
-    let elen = elen as Field;
+    let x0 = Field::from(x0);
+    let y0 = Field::from(y0);
+    let x1 = Field::from(x1);
+    let y1 = Field::from(y1);
 
     let mut s: [Pt] = [Pt { x: 10, y: 11 }];
     if w == 1 {
         s = s.push_back(Pt { x: 20, y: 21 });
         s = s.push_front(Pt { x: 1, y: 2 });
     }
-    assert_eq(s.len() as Field, elen);
+    assert_eq(s.len(), elen as u32);
     assert_eq(s[0].x, x0);
     assert_eq(s[0].y, y0);
     assert_eq(s[1].x, x1);

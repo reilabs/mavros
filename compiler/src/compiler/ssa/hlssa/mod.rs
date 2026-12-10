@@ -2119,8 +2119,8 @@ impl BinaryArithOpKind {
     /// check. `noir_failure_tests/signed_unsigned_vn_merge` fails on exactly that.
     ///
     /// Operand identity does not keep them apart either: value numbering keys on congruence
-    /// classes, and `x as u8` and `x as i8` are one class, as are `u8 200` and `i8 -56` (one
-    /// [`Constant::Int`]).
+    /// classes, and `u8::unsafe_from(x)` and `i8::unsafe_from(x)` are one class, as are `u8 200`
+    /// and `i8 -56` (one [`Constant::Int`]).
     ///
     /// [`Constant::Int`]: Constant::Int
     pub fn signedness(self) -> Option<bool> {

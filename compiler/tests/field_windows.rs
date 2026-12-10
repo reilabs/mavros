@@ -4,9 +4,13 @@ use mavros_artifacts::{Bn254, Goldilocks, MavrosField};
 
 /// `u8`, `u16` and `u32` windows of the witnessed element `f = x + y`, and a `u16` window of the
 /// `u32` one.
-const WINDOWS_OF_ONE_ELEMENT: &str = "fn main(x: u32, y: u32) -> pub (u8, u16, u32, u16) {
-        let f = (x as Field) + (y as Field);
-        (f as u8, f as u16, f as u32, (f as u32 >> 16) as u16)
+const WINDOWS_OF_ONE_ELEMENT: &str = "use std::convert::UnsafeFrom;
+    fn main(x: u32, y: u32) -> pub (u8, u16, u32, u16) {
+        let f = Field::from(x) + Field::from(y);
+        (
+            u8::unsafe_from(f), u16::unsafe_from(f), u32::unsafe_from(f),
+            (u32::unsafe_from(f) >> 16) as u16,
+        )
     }";
 
 /// Several windows of one witnessed element are taken from one decomposition of it. Each still
@@ -43,13 +47,15 @@ fn several_windows_of_one_element_each_read_their_bits_on_goldilocks() {
 /// The same windows of three different elements pay for three decompositions, and so for more
 /// rows than the windows of one element, which share one.
 fn the_windows_of_one_element_share_a_decomposition<F: MavrosField>() {
-    let apart = "fn main(x: u32, y: u32) -> pub (u8, u16, u32) {
-            let f = (x as Field) + (y as Field);
-            (f as u8, (f + 1) as u16, (f + 2) as u32)
+    let apart = "use std::convert::UnsafeFrom;
+        fn main(x: u32, y: u32) -> pub (u8, u16, u32) {
+            let f = Field::from(x) + Field::from(y);
+            (u8::unsafe_from(f), u16::unsafe_from(f + 1), u32::unsafe_from(f + 2))
         }";
-    let together = "fn main(x: u32, y: u32) -> pub (u8, u16, u32) {
-            let f = (x as Field) + (y as Field);
-            (f as u8, f as u16, f as u32)
+    let together = "use std::convert::UnsafeFrom;
+        fn main(x: u32, y: u32) -> pub (u8, u16, u32) {
+            let f = Field::from(x) + Field::from(y);
+            (u8::unsafe_from(f), u16::unsafe_from(f), u32::unsafe_from(f))
         }";
     let rows = |source| common::compile::<F>(source).r1cs.constraints.len();
     let (apart, together) = (rows(apart), rows(together));

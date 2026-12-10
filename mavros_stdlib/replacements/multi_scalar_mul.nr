@@ -11,6 +11,7 @@
 // followed by one conditional mixed addition per input point. Keeping the
 // accumulator projective avoids an inversion for every group operation.
 
+use crate::convert::{From, UnsafeFrom};
 use crate::embedded_curve_ops::{EmbeddedCurvePoint, EmbeddedCurveScalar};
 
 global GRUMPKIN_SCALAR_MODULUS_LO: u128 = 0x97816a916871ca8d3c208c16d87cfd47;
@@ -137,19 +138,19 @@ fn scalar_is_valid(lo: u128, hi: u128) -> bool {
 }
 
 unconstrained fn truncate_limb_hint(limb: Field) -> u128 {
-    limb as u128
+    u128::unsafe_from(limb)
 }
 
 fn checked_limb(limb: Field) -> u128 {
     let value = if crate::runtime::is_unconstrained() {
-        limb as u128
+        u128::unsafe_from(limb)
     } else {
         unsafe { truncate_limb_hint(limb) }
     };
 
     // The hint truncates. Equating its Field embedding with the original
     // limb proves that no high bits were discarded.
-    assert_eq(limb, value as Field);
+    assert_eq(limb, Field::from(value));
     value
 }
 

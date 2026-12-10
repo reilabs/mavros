@@ -63,9 +63,13 @@ pub(crate) const DATA_BUS_FIXTURES: &[&str] = &[
 /// The frontend's note refusing the data bus.
 pub(crate) const DATA_BUS_REFUSAL: &str = "the data bus is not supported";
 
-/// The frontend's refusal of a cast to `Field` from an integer type wider than a field element
-/// holds injectively.
-pub(crate) const WIDE_FIELD_CAST_REFUSAL: &str = "cannot be cast to Field";
+/// The frontend's refusal of `Field::from` on an unsigned integer type the standard library has
+/// no impl for, as it has none for a type wider than a field element holds injectively.
+pub(crate) const WIDE_FIELD_FROM_REFUSAL: &str = "No matching impl found for `Field: From<u";
+
+/// The start of the frontend's refusal of an `as` from `Field`; the target type follows it. An
+/// `as` to `Field` is refused with the two types the other way round, which this does not match.
+pub(crate) const CAST_OUT_OF_FIELD_REFUSAL: &str = "Cannot cast `Field` as `";
 
 /// Every field-agnostic override: [`TEST_EXPECTATION_OVERRIDES`] and the data-bus fixtures.
 pub(crate) fn test_expectation_overrides() -> impl Iterator<Item = (&'static str, TestExpectation)>
@@ -79,27 +83,71 @@ pub(crate) fn test_expectation_overrides() -> impl Iterator<Item = (&'static str
 
 /// Expectations that hold on one field only. Each overrides the entry's expectation on its field.
 pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)] = &[
-    // `(0 - 1) as u64` depends on the field, and the fixture's `return` holds bn254's value.
+    // `u64::unsafe_from(0 - 1)` depends on the field, and the fixture's `return` holds bn254's
+    // value.
     (
         "noir/test_programs/execution_success/cast_regression_7776",
         FieldId::Goldilocks,
         TestExpectation::ReturnMismatch,
     ),
-    // These cast a `u64` or `u128` to a `Field`, which Goldilocks cannot hold injectively.
+    // These call `Field::from` on a `u64` or `u128`, which Goldilocks cannot hold injectively.
     (
         "noir/test_programs/execution_success/regression_brillig_const_fold_self_dedup",
         FieldId::Goldilocks,
-        TestExpectation::CompileRejection(WIDE_FIELD_CAST_REFUSAL),
+        TestExpectation::CompileRejection(WIDE_FIELD_FROM_REFUSAL),
     ),
     (
         "noir/test_programs/execution_success/regression_struct_array_conditional",
         FieldId::Goldilocks,
-        TestExpectation::CompileRejection(WIDE_FIELD_CAST_REFUSAL),
+        TestExpectation::CompileRejection(WIDE_FIELD_FROM_REFUSAL),
     ),
     (
         "noir/test_programs/execution_success/unsafe_range_constraint",
         FieldId::Goldilocks,
-        TestExpectation::CompileRejection(WIDE_FIELD_CAST_REFUSAL),
+        TestExpectation::CompileRejection(WIDE_FIELD_FROM_REFUSAL),
+    ),
+    // These depend on an external library that uses `as` between `Field` and an integer: `poseidon`
+    // for Noir's programs, and for `passport_08` also `noir-bignum`, `noir_rsa`, `sha256`, `sha1`
+    // and `sha512`. On Goldilocks they fail regardless, on the libraries' bn254 constants.
+    (
+        "noir_tests/passport_08_complete_age_check",
+        FieldId::Bn254,
+        TestExpectation::CompileRejection(CAST_OUT_OF_FIELD_REFUSAL),
+    ),
+    (
+        "noir/test_programs/execution_success/bench_2_to_17",
+        FieldId::Bn254,
+        TestExpectation::CompileRejection(CAST_OUT_OF_FIELD_REFUSAL),
+    ),
+    (
+        "noir/test_programs/execution_success/no_predicates_numeric_generic_poseidon",
+        FieldId::Bn254,
+        TestExpectation::CompileRejection(CAST_OUT_OF_FIELD_REFUSAL),
+    ),
+    (
+        "noir/test_programs/execution_success/poseidon_bn254_hash_width_3",
+        FieldId::Bn254,
+        TestExpectation::CompileRejection(CAST_OUT_OF_FIELD_REFUSAL),
+    ),
+    (
+        "noir/test_programs/execution_success/poseidonsponge_x5_254",
+        FieldId::Bn254,
+        TestExpectation::CompileRejection(CAST_OUT_OF_FIELD_REFUSAL),
+    ),
+    (
+        "noir/test_programs/execution_success/regression_5252",
+        FieldId::Bn254,
+        TestExpectation::CompileRejection(CAST_OUT_OF_FIELD_REFUSAL),
+    ),
+    (
+        "noir/test_programs/execution_success/regression_5615",
+        FieldId::Bn254,
+        TestExpectation::CompileRejection(CAST_OUT_OF_FIELD_REFUSAL),
+    ),
+    (
+        "noir/test_programs/execution_success/uhashmap",
+        FieldId::Bn254,
+        TestExpectation::CompileRejection(CAST_OUT_OF_FIELD_REFUSAL),
     ),
     // These decompose a `Field` into 32 bytes, where a Goldilocks element has 8, so the standard
     // library's `static_assert` on the byte count fails. R1CS generation proves the constrained one

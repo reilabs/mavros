@@ -11,6 +11,7 @@
 // second pair of BLAKE3 hashes supplies an x-coordinate and sign bit for try-and-increment
 // hash-to-curve on Grumpkin.
 
+use crate::convert::From;
 use crate::embedded_curve_ops::EmbeddedCurvePoint;
 use super::blake3::blake3;
 
@@ -135,10 +136,10 @@ fn digest_pair_to_field(high: [u8; 32], low: [u8; 32]) -> Field {
     // performs the same reduction modulo p as the backend's 512-bit conversion.
     let mut value = 0;
     for i in 0..32 {
-        value = value * 256 + high[i] as Field;
+        value = value * 256 + Field::from(high[i]);
     }
     for i in 0..32 {
-        value = value * 256 + low[i] as Field;
+        value = value * 256 + Field::from(low[i]);
     }
     value
 }
