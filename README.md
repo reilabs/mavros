@@ -165,6 +165,24 @@ directory to compile just that package with the usual output-path behavior.
 The functional test runner reports each selected binary workspace member as a separate test, with
 its own checks, circuit size, and artifact sizes. Libraries are not separate executable tests.
 
+### Freiwire Programs
+
+Mavros also compiles freiwire programs: circuits written and certified in Lean with
+[Freigen](https://github.com/reilabs/freigen), in the S-expression form Freigen prints. Pass the
+program file instead of a Noir project:
+
+```bash
+mavros --freiwire path/to/program.sexp
+mavros compile --freiwire path/to/program.sexp --output program.mavros
+```
+
+The first reads `Prover.toml` from the program's directory, with the single parameter `input` and an
+optional `return`. `main` takes one private input and its return is public. The input is made of
+witness integers (`wint`) in tuples and vectors, as it must be a witness; the return may also hold
+pure integers and booleans. A `wire` or `field` at the entry point is refused for now, as a `Field`
+is in a Noir `main`, since the input format has no field encoding yet. Inside the program every
+construct is supported except local functions (`Lam`), which Freigen removes before printing.
+
 ### Usage Example
 
 ```bash
@@ -189,7 +207,8 @@ Integers of every width cross `main` as parameters and returns ([Inputs](#inputs
 than the widest a field element holds injectively (253 bits on bn254, 63 on Goldilocks) crosses as
 its limbs, little-endian: 64-bit limbs on bn254 and 16-bit limbs on Goldilocks, one witness column
 each, each bounded to its width. `Prover.toml` states such a value, and an expected `return`, as one
-integer, quoted past `i64::MAX`, which the host splits into the same limbs.
+integer, quoted past `i64::MAX`. The host passes a parameter in as its little-endian 64-bit words
+and the circuit cuts it into limbs.
 
 A `Field` can be cast to a wider integer, including in constrained code; the compiler decomposes the
 canonical field value into limbs.

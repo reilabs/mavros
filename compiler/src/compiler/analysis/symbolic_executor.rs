@@ -5,16 +5,18 @@
 use mavros_int_semantics::IntBits;
 use tracing::{Level, instrument};
 
+use std::{cell::RefCell, rc::Rc};
+
 use crate::{
     collections::HashMap,
     compiler::{
         Field,
-        analysis::types::TypeInfo,
+        analysis::{liveness::FunctionLastUses, types::TypeInfo},
         ssa::{
             BlockId, FunctionId, Instruction, SourceLocation, Terminator, ValueId,
             hlssa::{
-                BinaryArithOpKind, CallTarget, CastTarget, CmpKind, Constant, Endianness, HLSSA,
-                HLSSAConstantsSnapshot, LookupTarget, OpCode, Radix, RefCountOp,
+                BinaryArithOpKind, CallTarget, CastTarget, CmpKind, Constant, Endianness,
+                HLFunction, HLSSA, HLSSAConstantsSnapshot, LookupTarget, OpCode, Radix, RefCountOp,
                 SequenceTargetType, SliceOpDir, Type, TypeExpr,
             },
         },
@@ -127,8 +129,9 @@ where
         out_type: &Type,
         ctx: &mut Context,
     ) -> Result<Self, AssertionFailure>;
+    /// Takes the array by value so that an unshared array can be written in place.
     fn array_set(
-        &self,
+        self,
         index: &Self,
         value: &Self,
         out_type: &Type,
@@ -237,11 +240,16 @@ pub trait Context<V> {
     ) -> Vec<V>;
 }
 
-pub struct SymbolicExecutor {}
+/// Executes HLSSA functions symbolically.
+pub struct SymbolicExecutor {
+    last_uses: LastUses,
+}
 
 impl SymbolicExecutor {
     pub fn new() -> Self {
-        Self {}
+        Self {
+            last_uses: LastUses::default(),
+        }
     }
 
     #[instrument(skip_all, name = "SymbolicExecutor::run", level = Level::DEBUG)]
@@ -259,8 +267,8 @@ impl SymbolicExecutor {
     {
         let mut globals: Vec<Option<V>> = vec![None; ssa.num_globals()];
 
-        // Materialize the SSA constants into `V`s once, up front. Constant ids are global and stable
-        // across functions, so we build this map a single time and share it by reference with every
+        // Materialize the SSA constants into `V`s once. Constant ids are global and stable across
+        // functions, so we build this map a single time and share it by reference with every
         // `run_fn` instead of rebuilding it (via the emitting `of_*` path) on every function entry.
         let constants = ssa.const_snapshot();
         let consts = materialize_constants(&constants, context);
@@ -310,14 +318,20 @@ impl SymbolicExecutor {
             return Ok(call_result);
         }
 
-        for (pval, ppos) in inputs.iter_mut().zip(entry.get_parameter_values()) {
-            scope.insert(*ppos, pval.clone());
+        let fn_last_uses = self.last_uses.of(fn_id, fn_body);
+        for (pval, ppos) in inputs.into_iter().zip(entry.get_parameter_values()) {
+            scope.insert(*ppos, pval);
         }
 
-        let mut current = Some(entry);
+        let mut current = Some(fn_body.get_entry_id());
 
-        while let Some(block) = current {
-            for (instr, location) in block.get_instructions_with_source_locations() {
+        while let Some(block_id) = current {
+            let block = fn_body.get_block(block_id);
+            let block_last_uses = fn_last_uses.block(block_id);
+            for (index, (instr, location)) in
+                block.get_instructions_with_source_locations().enumerate()
+            {
+                let dying = block_last_uses.dying_at(index);
                 ctx.on_location(location);
                 match instr {
                     OpCode::Cmp {
@@ -450,8 +464,7 @@ impl SymbolicExecutor {
                         args: arguments,
                         unconstrained,
                     } => {
-                        let mut params: Vec<_> =
-                            arguments.iter().map(|id| scope[id].clone()).collect();
+                        let mut params = scope.move_or_clone_all(arguments, dying);
                         let outputs = if *unconstrained {
                             let entry = ssa.get_function(*function_id).get_entry();
                             let param_types: Vec<_> =
@@ -473,8 +486,14 @@ impl SymbolicExecutor {
                             self.run_fn(ssa, type_info, *function_id, params, globals, consts, ctx)
                                 .map_err(|error| error.called_from(location))?
                         };
-                        for (i, val) in returns.iter().enumerate() {
-                            scope.insert(*val, outputs[i].clone());
+                        assert_eq!(
+                            outputs.len(),
+                            returns.len(),
+                            "ICE: a call to `{}` produced the wrong number of results",
+                            ssa.get_function(*function_id).get_name()
+                        );
+                        for (result, val) in returns.iter().zip(outputs) {
+                            scope.insert(*result, val);
                         }
                     }
                     OpCode::Call {
@@ -510,7 +529,7 @@ impl SymbolicExecutor {
                         index: i,
                         value: v,
                     } => {
-                        let a = &scope[arr];
+                        let a = scope.move_or_clone(arr, dying);
                         let i = &scope[i];
                         let v = &scope[v];
                         let updated = a
@@ -794,22 +813,18 @@ impl SymbolicExecutor {
                         }
                     }
                 }
+                scope.drop_dead(dying);
             }
+            let dying = block_last_uses.dying_at_terminator();
 
             match block.get_terminator().unwrap() {
                 Terminator::Return(returns) => {
-                    let mut outputs = returns
-                        .iter()
-                        .map(|id| scope[id].clone())
-                        .collect::<Vec<_>>();
+                    let mut outputs = scope.move_or_clone_all(returns, dying);
                     ctx.on_return(&mut outputs, &fn_body.get_returns());
                     return Ok(outputs);
                 }
                 Terminator::Jmp(target, params) => {
-                    let mut params = params
-                        .iter()
-                        .map(|id| scope[id].clone())
-                        .collect::<Vec<_>>();
+                    let mut params = scope.move_or_clone_all(params, dying);
                     let target_block = fn_body.get_block(*target);
                     let target_params = target_block.get_parameter_values();
                     ctx.on_jmp(
@@ -823,15 +838,14 @@ impl SymbolicExecutor {
                     for (i, val) in target_params.zip(params.into_iter()) {
                         scope.insert(*i, val);
                     }
-                    current = Some(target_block);
+                    current = Some(*target);
                 }
                 Terminator::JmpIf(cond, if_true, if_false) => {
-                    let cond = &scope[cond];
-                    if cond.try_constant_bool(ctx)? {
-                        current = Some(fn_body.get_block(*if_true));
-                    } else {
-                        current = Some(fn_body.get_block(*if_false));
-                    }
+                    let taken = scope[cond].try_constant_bool(ctx)?;
+                    let target = if taken { *if_true } else { *if_false };
+                    scope.drop_dead(dying);
+                    scope.drop_dead(block_last_uses.dead_on_branch_to(target));
+                    current = Some(target);
                 }
             }
         }
@@ -849,7 +863,7 @@ struct Scope<'c, V> {
     consts: &'c HashMap<ValueId, V>,
 }
 
-impl<'c, V> Scope<'c, V> {
+impl<'c, V: Clone> Scope<'c, V> {
     fn new(consts: &'c HashMap<ValueId, V>) -> Self {
         Self {
             locals: HashMap::default(),
@@ -859,6 +873,54 @@ impl<'c, V> Scope<'c, V> {
 
     fn insert(&mut self, id: ValueId, v: V) {
         self.locals.insert(id, v);
+    }
+
+    fn drop_dead(&mut self, dead: &[ValueId]) {
+        for id in dead {
+            self.locals.remove(id);
+        }
+    }
+
+    /// Returns the value of `id`, removing it from the scope if `id` is in `dying`.
+    fn move_or_clone(&mut self, id: &ValueId, dying: &[ValueId]) -> V {
+        if dying.contains(id)
+            && let Some(value) = self.locals.remove(id)
+        {
+            return value;
+        }
+        self[id].clone()
+    }
+
+    /// Returns the values of `ids` in order.
+    ///
+    /// An id in `dying` is removed from the scope at its last occurrence in `ids` and cloned at any
+    /// earlier occurrence.
+    fn move_or_clone_all(&mut self, ids: &[ValueId], dying: &[ValueId]) -> Vec<V> {
+        ids.iter()
+            .enumerate()
+            .map(|(position, id)| {
+                if ids[position + 1..].contains(id) {
+                    self[id].clone()
+                } else {
+                    self.move_or_clone(id, dying)
+                }
+            })
+            .collect()
+    }
+}
+
+/// Caches the last uses of each function.
+#[derive(Default)]
+struct LastUses(RefCell<HashMap<FunctionId, Rc<FunctionLastUses>>>);
+
+impl LastUses {
+    fn of(&self, fn_id: FunctionId, function: &HLFunction) -> Rc<FunctionLastUses> {
+        let mut computed = self.0.borrow_mut();
+        Rc::clone(
+            computed
+                .entry(fn_id)
+                .or_insert_with(|| Rc::new(FunctionLastUses::of(function))),
+        )
     }
 }
 
@@ -912,5 +974,413 @@ where
                 .collect();
             V::of_blob(blob.elem_type.clone(), elements, ctx)
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use mavros_artifacts::FieldConfig;
+
+    use super::*;
+    use crate::compiler::{
+        analysis::{flow_analysis::FlowAnalysis, types::Types},
+        ssa::hlssa::builder::{HLEmitter, HLSSABuilder},
+    };
+
+    /// A test value. The programs in these tests use only integers and arrays.
+    #[derive(Clone, Debug, PartialEq)]
+    enum Probe {
+        Int(u128),
+        Array(Rc<Vec<Probe>>),
+    }
+
+    impl Probe {
+        fn as_int(&self) -> u128 {
+            match self {
+                Probe::Int(value) => *value,
+                Probe::Array(_) => panic!("not an integer: {self:?}"),
+            }
+        }
+
+        fn array(values: &[u128]) -> Probe {
+            Probe::Array(Rc::new(values.iter().copied().map(Probe::Int).collect()))
+        }
+    }
+
+    /// What a test run did.
+    #[derive(Debug, Default, PartialEq)]
+    struct Observed {
+        /// The array writes made.
+        writes: usize,
+
+        /// The array writes that had to copy a shared array.
+        copies: usize,
+
+        /// The values `main` returned.
+        returned: Vec<Probe>,
+    }
+
+    #[derive(Default)]
+    struct Recorder {
+        observed: Observed,
+        /// The current call depth, with `main` at 1. Only `main`'s results are kept, as keeping a
+        /// callee's result would share its array and count a copy at the caller's next write.
+        depth: usize,
+    }
+
+    impl Value<Recorder> for Probe {
+        fn cmp(&self, b: &Self, kind: CmpKind, _: Option<usize>, _: &mut Recorder) -> Self {
+            assert_eq!(kind, CmpKind::ULt);
+            Probe::Int((self.as_int() < b.as_int()) as u128)
+        }
+        fn arith(&self, b: &Self, kind: BinaryArithOpKind, _: &Type, _: &mut Recorder) -> Self {
+            assert_eq!(kind, BinaryArithOpKind::UAdd);
+            Probe::Int(self.as_int() + b.as_int())
+        }
+        fn array_get(
+            &self,
+            index: &Self,
+            _: &Type,
+            _: &mut Recorder,
+        ) -> Result<Self, AssertionFailure> {
+            let Probe::Array(elements) = self else { panic!("not an array: {self:?}") };
+            Ok(elements[index.as_int() as usize].clone())
+        }
+        fn array_set(
+            self,
+            index: &Self,
+            value: &Self,
+            _: &Type,
+            recorder: &mut Recorder,
+        ) -> Result<Self, AssertionFailure> {
+            let Probe::Array(mut elements) = self else { panic!("not an array: {self:?}") };
+            recorder.observed.writes += 1;
+            if Rc::strong_count(&elements) > 1 {
+                recorder.observed.copies += 1;
+            }
+            Rc::make_mut(&mut elements)[index.as_int() as usize] = value.clone();
+            Ok(Probe::Array(elements))
+        }
+        fn cast(&self, target: &CastTarget, _: &Type, _: &mut Recorder) -> Self {
+            assert!(matches!(target, CastTarget::Nop));
+            self.clone()
+        }
+        fn of_int(v: &IntBits, _: &mut Recorder) -> Self {
+            Probe::Int(u128::try_from(v).expect("a probe integer fits a host word"))
+        }
+        fn try_constant_bool(&self, _: &mut Recorder) -> Result<bool, AssertionFailure> {
+            Ok(self.as_int() != 0)
+        }
+
+        fn assert_bool(&self, _: &mut Recorder) -> Result<(), AssertionFailure> {
+            unreachable!()
+        }
+        fn assert_cmp(
+            _: CmpKind,
+            _: &Self,
+            _: &Self,
+            _: Option<usize>,
+            _: &mut Recorder,
+        ) -> Result<(), AssertionFailure> {
+            unreachable!()
+        }
+        fn assert_r1c(
+            _: &Self,
+            _: &Self,
+            _: &Self,
+            _: &mut Recorder,
+        ) -> Result<(), AssertionFailure> {
+            unreachable!()
+        }
+        fn sext(&self, _: usize, _: usize, _: &Type, _: &mut Recorder) -> Self {
+            unreachable!()
+        }
+        fn bit_range(&self, _: usize, _: usize, _: &Type, _: &mut Recorder) -> Self {
+            unreachable!()
+        }
+        fn constrain(
+            _: &Self,
+            _: &Self,
+            _: &Self,
+            _: &mut Recorder,
+        ) -> Result<(), AssertionFailure> {
+            unreachable!()
+        }
+        fn to_bits(&self, _: Endianness, _: usize, _: &Type, _: &mut Recorder) -> Self {
+            unreachable!()
+        }
+        fn to_radix(
+            &self,
+            _: &Radix<Self>,
+            _: Endianness,
+            _: usize,
+            _: &Type,
+            _: &mut Recorder,
+        ) -> Self {
+            unreachable!()
+        }
+        fn not(&self, _: &Type, _: &mut Recorder) -> Self {
+            unreachable!()
+        }
+        fn of_field(_: Field, _: &mut Recorder) -> Self {
+            unreachable!()
+        }
+        fn of_blob(_: Type, _: Vec<Self>, _: &mut Recorder) -> Self {
+            unreachable!()
+        }
+        fn expect_blob(&self, _: &mut Recorder) -> Vec<Self> {
+            unreachable!()
+        }
+        fn blob_read(&self, _: &Self, _: &Type, _: &mut Recorder) -> Self {
+            unreachable!()
+        }
+        fn mk_array(_: Vec<Self>, _: &mut Recorder, _: SequenceTargetType, _: &Type) -> Self {
+            unreachable!()
+        }
+        fn alloc(_: &Self, _: &mut Recorder) -> Self {
+            unreachable!()
+        }
+        fn ptr_write(&self, _: &Self, _: &mut Recorder) {
+            unreachable!()
+        }
+        fn ptr_read(&self, _: &Type, _: &mut Recorder) -> Self {
+            unreachable!()
+        }
+        fn select(&self, _: &Self, _: &Self, _: &Type, _: &mut Recorder) -> Self {
+            unreachable!()
+        }
+        fn write_witness(&self, _: Option<&Type>, _: &mut Recorder) -> Self {
+            unreachable!()
+        }
+        fn fresh_witness(_: &Type, _: &mut Recorder) -> Self {
+            unreachable!()
+        }
+        fn write_witness_at(&self, _: &Self, _: &mut Recorder) -> Self {
+            unreachable!()
+        }
+        fn fresh_witness_at(_: &Type, _: &Self, _: &mut Recorder) -> Self {
+            unreachable!()
+        }
+        fn reserve_witnesses_at(_: usize, _: &mut Recorder) {
+            unreachable!()
+        }
+        fn mem_op(&self, _: RefCountOp, _: &mut Recorder) {
+            unreachable!()
+        }
+        fn rangecheck(&self, _: usize, _: &mut Recorder) -> Result<(), AssertionFailure> {
+            unreachable!()
+        }
+        fn spread(&self, _: usize, _: &mut Recorder) -> Self {
+            unreachable!()
+        }
+        fn unspread(&self, _: usize, _: &mut Recorder) -> (Self, Self) {
+            unreachable!()
+        }
+    }
+
+    impl Context<Probe> for Recorder {
+        fn on_call(
+            &mut self,
+            _: FunctionId,
+            _: &mut [Probe],
+            _: &[&Type],
+            _: &[Type],
+            _: bool,
+        ) -> Option<Vec<Probe>> {
+            self.depth += 1;
+            None
+        }
+        fn on_return(&mut self, returns: &mut [Probe], _: &[Type]) {
+            self.depth -= 1;
+            if self.depth == 0 {
+                self.observed.returned = returns.to_vec();
+            }
+        }
+        fn on_jmp(&mut self, _: BlockId, _: &mut [Probe], _: &[&Type]) {}
+        fn on_guard(&mut self, _: &OpCode, _: &Probe, _: Vec<&Probe>, _: Vec<&Type>) -> Vec<Probe> {
+            unreachable!()
+        }
+    }
+
+    /// Runs `ssa`'s `main` on `inputs`.
+    fn run_main(ssa: &HLSSA, inputs: Vec<Probe>) -> Observed {
+        let type_info = Types::new().run(ssa, &FlowAnalysis::run(ssa));
+        let mut recorder = Recorder::default();
+        SymbolicExecutor::new()
+            .run(
+                ssa,
+                &type_info,
+                ssa.get_unique_entrypoint_id(),
+                inputs,
+                &mut recorder,
+            )
+            .unwrap();
+        recorder.observed
+    }
+
+    const LENGTH: usize = 4;
+    const READ: [u128; LENGTH] = [1, 2, 3, 4];
+
+    pub(crate) enum CopyLoop {
+        /// Writes in the loop body and returns the filled array.
+        Plain,
+        /// Like [`CopyLoop::Plain`], but also returns the original `written`, so it stays live.
+        ReturningTheOriginal,
+        /// Writes by calling `set(array, index, element)` and returns the filled array.
+        WritingThroughACall,
+    }
+
+    /// Builds `main(read, written)`, a loop that copies `read` into `written` one element per
+    /// iteration, in the given `shape`.
+    pub(crate) fn copy_loop(shape: CopyLoop) -> HLSSA {
+        let mut ssa = HLSSA::with_main(FieldConfig::bn254(), "main".to_string());
+        let main = ssa.get_unique_entrypoint_id();
+        let array = Type::field().array_of(LENGTH);
+        let mut builder = HLSSABuilder::new(&mut ssa);
+        let set = matches!(shape, CopyLoop::WritingThroughACall).then(|| {
+            let (set, ()) = builder.add_function("set".to_string(), |b| {
+                b.function.add_return_type(array.clone());
+                let entry = b.function.get_entry_id();
+                let mut e = b.block(entry).with_source_location(SourceLocation::test());
+                let target = e.add_parameter(array.clone());
+                let index = e.add_parameter(Type::int(32));
+                let element = e.add_parameter(Type::field());
+                let written = e.array_set(target, index, element);
+                e.terminate_return(vec![written]);
+            });
+            set
+        });
+        builder.modify_function(main, |b| {
+            b.function.add_return_type(array.clone());
+            if matches!(shape, CopyLoop::ReturningTheOriginal) {
+                b.function.add_return_type(array.clone());
+            }
+            let entry = b.function.get_entry_id();
+            let mut e = b.block(entry).with_source_location(SourceLocation::test());
+            let read = e.add_parameter(array.clone());
+            let written = e.add_parameter(array.clone());
+            let mut returns =
+                e.build_counted_loop(LENGTH, vec![(written, array.clone())], |e, index, state| {
+                    let element = e.array_get(read, index);
+                    match set {
+                        Some(set) => e.call(set, vec![state[0], index, element], 1),
+                        None => vec![e.array_set(state[0], index, element)],
+                    }
+                });
+            if matches!(shape, CopyLoop::ReturningTheOriginal) {
+                returns.push(written);
+            }
+            e.terminate_return(returns);
+        });
+        ssa
+    }
+
+    /// Runs [`copy_loop`] on `READ` and an array of zeros.
+    fn run_copy_loop(shape: CopyLoop) -> Observed {
+        let inputs = vec![Probe::array(&READ), Probe::array(&[0; LENGTH])];
+        run_main(&copy_loop(shape), inputs)
+    }
+
+    /// Each write in the loop is the array's last use, so it gets the only reference and happens in
+    /// place.
+    #[test]
+    fn a_loop_filling_an_array_writes_in_place() {
+        let expected = Observed {
+            writes: LENGTH,
+            copies: 0,
+            returned: vec![Probe::array(&READ)],
+        };
+        assert_eq!(run_copy_loop(CopyLoop::Plain), expected);
+    }
+
+    /// If the array is still needed after the loop, the first write copies it. The later writes
+    /// update the copy in place, and the original is unchanged.
+    #[test]
+    fn a_loop_filling_an_array_used_afterwards_copies_it_once() {
+        let expected = Observed {
+            writes: LENGTH,
+            copies: 1,
+            returned: vec![Probe::array(&READ), Probe::array(&[0; LENGTH])],
+        };
+        assert_eq!(run_copy_loop(CopyLoop::ReturningTheOriginal), expected);
+    }
+
+    /// Passing the array to a call is its last use in the caller, so the callee gets the only
+    /// reference and writes in place.
+    #[test]
+    fn a_loop_writing_through_a_call_writes_in_place() {
+        let expected = Observed {
+            writes: LENGTH,
+            copies: 0,
+            returned: vec![Probe::array(&READ)],
+        };
+        assert_eq!(run_copy_loop(CopyLoop::WritingThroughACall), expected);
+    }
+
+    /// Builds `main(cond, a)`, which sets `alias` to a `Nop` cast of `a`. If `cond` holds, it casts
+    /// `alias` again, writes to the result and returns it; otherwise it returns `a`.
+    fn branch_writing_a_renamed_alias() -> HLSSA {
+        let mut ssa = HLSSA::with_main(FieldConfig::bn254(), "main".to_string());
+        let main = ssa.get_unique_entrypoint_id();
+        let array = Type::int(32).array_of(2);
+        HLSSABuilder::new(&mut ssa).modify_function(main, |b| {
+            b.function.add_return_type(array.clone());
+            let entry = b.function.get_entry_id();
+            let (writes, returns_a) = (b.function.add_block(), b.function.add_block());
+            let (a, alias) = {
+                let mut e = b.block(entry).with_source_location(SourceLocation::test());
+                let cond = e.add_parameter(Type::bool());
+                let a = e.add_parameter(array.clone());
+                let alias = e.cast_to(CastTarget::Nop, a);
+                e.terminate_jmp_if(cond, writes, returns_a);
+                (a, alias)
+            };
+            b.block(returns_a)
+                .with_source_location(SourceLocation::test())
+                .terminate_return(vec![a]);
+            let mut e = b.block(writes).with_source_location(SourceLocation::test());
+            let renamed = e.cast_to(CastTarget::Nop, alias);
+            let index = e.int_const(IntBits::zero(32));
+            let nine = e.int_const(IntBits::from_u128(32, 9));
+            let written = e.array_set(renamed, index, nine);
+            e.terminate_return(vec![written]);
+        });
+        ssa
+    }
+
+    /// On the writing path, `a` dies at the branch and `alias` at the second cast. Nothing else
+    /// holds the array by the time of the write, so it happens in place.
+    #[test]
+    fn a_write_after_every_other_holder_died_lands_in_place() {
+        let observed = run_main(
+            &branch_writing_a_renamed_alias(),
+            vec![Probe::Int(1), Probe::array(&[1, 2])],
+        );
+        let expected = Observed {
+            writes: 1,
+            copies: 0,
+            returned: vec![Probe::array(&[9, 2])],
+        };
+        assert_eq!(observed, expected);
+    }
+
+    /// When a dying value appears twice in one argument list, the first occurrence gets a clone and
+    /// the last takes the value out of the scope.
+    #[test]
+    fn a_value_passed_twice_at_its_last_use_moves_into_the_last_argument() {
+        let consts = HashMap::default();
+        let mut scope = Scope::new(&consts);
+        let (dying, live) = (ValueId(1), ValueId(2));
+        scope.insert(dying, Rc::new(10));
+        scope.insert(live, Rc::new(20));
+
+        let args = scope.move_or_clone_all(&[dying, live, dying], &[dying]);
+        assert_eq!(
+            args.iter().map(|arg| **arg).collect::<Vec<_>>(),
+            [10, 20, 10]
+        );
+        assert_eq!(Rc::strong_count(&args[2]), 2);
+        assert!(!scope.locals.contains_key(&dying));
+        assert!(scope.locals.contains_key(&live));
     }
 }

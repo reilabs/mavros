@@ -330,7 +330,7 @@ impl Type {
         }
     }
 
-    /// How many witness columns a value of this type takes
+    /// How many witness columns a value of this type takes.
     pub fn column_count(&self) -> usize {
         match &self.expr {
             TypeExpr::Field | TypeExpr::Int(_) => 1,

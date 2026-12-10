@@ -221,13 +221,27 @@ R1CS/AD path, while witgen acquires additional opportunities for common-subexpre
 
 #### Entry point and witness layout
 
-The [`entry-point wrapper`](../compiler/src/compiler/passes/prepare_entry_point.rs) writes the
-constant one, public parameters, surviving private parameters, internal witnesses and computed
-returns in that order. The constant, public parameters and all returns are pinned. Private
-parameters may be elided only as a whole; integer range checks keep otherwise unused parameters
-live. Synthetic source origins let the R1CS generator recover the surviving columns for the
-artifact's witness manifest. Return columns are constrained to the computation; an expected `return`
-in `Prover.toml` is checked by the host after witness generation.
+The [`entry-point wrapper`](../compiler/src/compiler/passes/prepare_entry_point.rs) takes one blob
+of `u64` cells holding the parameters in ABI order, reads each parameter's value from it, and writes
+the constant one, public parameters, surviving private parameters, internal witnesses and computed
+returns in that order. Each of the constant, a parameter and the return is one `WriteWitnesses`
+group naming its `EntrySlot`; the constant, public parameters and the return are pinned. A private
+parameter may be elided only as a whole, and only when it holds no integer: integer range checks
+keep it live. Once the groups are final,
+[`lay_out_entry_columns`](../compiler/src/compiler/passes/entry_columns.rs) reserves their columns
+and splits each group into single writes, range-checking parameter integers; the same layout gives
+the artifact's witness manifest its columns. Return columns are constrained to the computation; an
+expected `return` in `Prover.toml` is checked by the host after witness generation.
+
+#### Freiwire programs
+
+A freiwire program ([`compiler/freiwire`](../compiler/src/freiwire/)) states its witness types
+itself, so it skips Noir compilation and witness type inference: the frontend lowers it straight to
+HLSSA with `WitnessOf` in place, and `Driver::lower_freiwire` runs only the entry-point wrapper (in
+a mode that keeps those types), tuple elision and unreachable-function removal before joining the
+Noir path at witness spilling, where the optimization and witness lowering above happen. Hints
+become unconstrained functions, and Lean's total `BitVec` operations are lowered to checked ones
+with their corner cases made explicit.
 
 ### Stage 6: R1CS Generation and Further Optimization
 

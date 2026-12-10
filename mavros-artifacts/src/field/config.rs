@@ -10,7 +10,7 @@ use ark_ff::{AdditiveGroup, PrimeField};
 use crate::field::{
     element::FieldElement,
     goldilocks::{self, Goldilocks},
-    limbs::{limb_widths, witness_limb_bits_within},
+    limbs::{limb_widths, witness_limb_candidates_within},
     mavros_field::{FieldId, MavrosField},
 };
 
@@ -79,7 +79,8 @@ impl FieldConfig {
     /// The witness limb width.
     #[must_use]
     pub fn witness_limb_bits(&self) -> usize {
-        witness_limb_bits_within(self.widest_injective_int_bits())
+        witness_limb_candidates_within(self.widest_injective_int_bits())
+            .next()
             .expect("every supported field has a witness limb")
     }
 

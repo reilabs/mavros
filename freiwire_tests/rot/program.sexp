@@ -1,0 +1,17 @@
+; Printed by Freigen a4b0665: freiwire/Freiwire/Circuit/Examples/Int.lean, liftedRot
+(program
+  (main constraint (v0 (wint 32)) (wint 32)
+    (let v1 (int 32) (lit 7))
+    (let v2 (prod (wint 32) (int 32)) (pair v0 v1))
+    (let v3 (wint 32) (op (uShr 32 pure) v2))
+    (let v4 (int 32) (lit 25))
+    (let v5 (prod (wint 32) (int 32)) (pair v0 v4))
+    (let v6 (wint 32) (op (uShl 32 pure) v5))
+    (let v7 (prod (wint 32) (wint 32)) (pair v3 v6))
+    (let v8 (wint 32) (op (bvOr 32) v7))
+    (let v9 (int 32) (lit 1779033703))
+    (let v10 (wint 32) (op (toWitness 32) v9))
+    (let v11 (prod (wint 32) (wint 32)) (pair v8 v10))
+    (let v12 unit (op (assertEq 32) v11))
+    (let v13 (wint 32) (op (bvSExt 32 32) v8))
+    (ret v13)))

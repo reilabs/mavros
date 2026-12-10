@@ -467,7 +467,6 @@ impl DCE {
             | OpCode::Select { .. }
             | OpCode::ArrayGet { .. }
             | OpCode::ArraySet { .. }
-            | OpCode::BlobRead { .. }
             | OpCode::SlicePush { .. }
             | OpCode::SlicePop { .. }
             | OpCode::SliceInsert { .. }
@@ -482,6 +481,7 @@ impl DCE {
             | OpCode::Not { .. }
             | OpCode::MulConst { .. }
             | OpCode::ReadGlobal { .. } => false,
+            OpCode::BlobRead { .. } => self.config.preserve_entry_params,
             OpCode::Spread { .. } | OpCode::Unspread { .. } => self.rewrites_dead_partial_ops(),
             OpCode::MulMod { .. } => true,
             OpCode::TupleProj { .. } | OpCode::TupleRefProj { .. } | OpCode::MkTuple { .. } => {

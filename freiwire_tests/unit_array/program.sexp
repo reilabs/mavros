@@ -1,0 +1,10 @@
+(program
+  (main constraint (v0 (wint 8)) (wint 8)
+    (let v1 (array unit) (arrEmpty))
+    (let v2 unit (lit ()))
+    (let v3 (array unit) (arrPush v1 v2))
+    (let v4 (array unit) (arrPush v3 v2))
+    (let v5 (int 32) (lit 1))
+    (let v6 unit (arrGet v4 v5))
+    (let v7 (int 32) (arrLen v4))
+    (ret v0)))
