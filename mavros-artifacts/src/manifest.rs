@@ -40,7 +40,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     FieldId, InputValueOrdered, LogupStrides, MavrosField, R1CS, SealedR1CS,
-    field::limbs::limb_widths,
+    field::limbs::{limb_widths, witness_limb_candidates_within},
     field_tag,
     program_header::{ENTRY_AD, ENTRY_WITGEN, NO_ENTRY_POINT, ProgramHeader},
 };
@@ -108,6 +108,14 @@ impl WitnessManifest {
         let layout = r1cs.witness_layout;
         if self.entry_blob_cells().is_none() {
             return Err("witness manifest entry blob cells overflow".to_string());
+        }
+        if let Some(b) = self.limb_bits
+            && !witness_limb_candidates_within(F::CONFIG.widest_injective_int_bits())
+                .any(|limb_bits| limb_bits == b)
+        {
+            return Err(format!(
+                "witness manifest disagrees with the field: limb width {b}"
+            ));
         }
         let check = |ok: bool, what: &str| {
             ok.then_some(())
@@ -1186,11 +1194,11 @@ mod tests {
         let pinned = artifact(manifest(), r1cs());
         assert_eq!(
             pinned.circuit_digest_hex(),
-            "9de7a0f47123136f5fca25fd984ded507450d26e1f5ecd84569ece2b45579feb"
+            "d0df127650e8d8338ed52329bb493b7c87570b385da6cf4828092e4046ba2156"
         );
         assert_eq!(
             hex(&pinned.digest()),
-            "7201a694404876e9f20b05a051f59cace7a1623c2c1cc9eda2ebd8126daeaf18"
+            "e430bb28f2cb3e8f8c558c7ed89ca0119e10e1197854a572a1a6657443102e46"
         );
 
         // The compiler version stays outside both digests.

@@ -13,7 +13,7 @@ use num_bigint::BigInt;
 use num_traits::One;
 
 pub use mavros_artifacts::field::limbs::limb_widths;
-use mavros_artifacts::{FieldConfig, field::limbs::witness_limb_bits_within};
+use mavros_artifacts::{FieldConfig, field::limbs::witness_limb_candidates_within};
 use mavros_int_semantics::int_bits::{HOST_LIMB_BITS, HOST_WORD_BITS};
 
 use crate::compiler::{
@@ -68,10 +68,7 @@ pub fn narrow_int_bits(field: FieldConfig) -> usize {
 /// The body of [`narrow_int_bits`], stated against the modulus so that a field this compiler cannot
 /// yet be configured for can still be checked.
 pub fn narrow_int_bits_for_modulus(modulus: &BigInt) -> usize {
-    (NARROWEST_LIMB_BITS..=NARROW_HOST_BITS)
-        .rev()
-        .find(|&bits| combined_limbs_fit_modulus(modulus, bits, 1))
-        .unwrap_or(NARROWEST_LIMB_BITS)
+    widest_injective_int_bits_for_modulus(modulus).min(NARROW_HOST_BITS)
 }
 
 /// The largest `LookupTarget::Pow2` table size whose widest row `field` can hold.
@@ -103,10 +100,6 @@ fn widest_pow2_row(size: usize) -> BigInt {
 
 // THE WITNESS LIMB WIDTH
 // ================================================================================================
-
-/// The narrowest admissible limb width, and the fallback that keeps [`narrow_int_bits_for_modulus`]
-/// total.
-const NARROWEST_LIMB_BITS: usize = 1;
 
 /// The witness limb width `h` for `field`.
 ///
@@ -153,9 +146,10 @@ pub fn int_limb_widths(bits: usize, field: FieldConfig) -> Vec<usize> {
 ///
 /// # Panics
 ///
-/// If `modulus` is below 4, where two bits are not injective.
+/// If `modulus` is below 16, where four bits are not injective.
 pub fn limb_bits_for_modulus(modulus: &BigInt) -> usize {
-    witness_limb_bits_within(widest_injective_int_bits_for_modulus(modulus))
+    witness_limb_candidates_within(widest_injective_int_bits_for_modulus(modulus))
+        .next()
         .unwrap_or_else(|| panic!("a field of modulus {modulus} has no witness limb"))
 }
 
@@ -648,7 +642,7 @@ mod tests {
     fn the_candidate_widths_are_the_powers_of_two_up_to_a_host_word() {
         let widths = witness_limb_candidates();
         assert_eq!(*widths.first().unwrap(), HOST_LIMB_BITS);
-        assert_eq!(*widths.last().unwrap(), NARROWEST_LIMB_BITS);
+        assert_eq!(*widths.last().unwrap(), 2);
         assert!(widths.iter().all(|w| w.is_power_of_two()));
         assert!(widths.windows(2).all(|w| w[0] > w[1]));
     }
@@ -657,7 +651,7 @@ mod tests {
     fn a_limb_product_is_injective_on_every_modulus() {
         // The defining property, checked across every modulus width a field could plausibly have.
         let widths = witness_limb_candidates();
-        for field_bits in 3..=256usize {
+        for field_bits in 5..=256usize {
             // The smallest modulus a `field_bits`-wide field could have, the hardest case.
             let p = (BigInt::one() << (field_bits - 1)) + BigInt::one();
             let h = limb_bits_for_modulus(&p);
@@ -683,8 +677,8 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "has no witness limb")]
-    fn a_field_below_four_has_no_limb() {
-        limb_bits_for_modulus(&BigInt::from(3));
+    fn a_field_below_sixteen_has_no_limb() {
+        limb_bits_for_modulus(&BigInt::from(15));
     }
 
     #[test]

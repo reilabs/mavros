@@ -2,21 +2,20 @@
 
 use mavros_int_semantics::int_bits::HOST_LIMB_BITS;
 
-/// The admissible witness limb widths, widest first: the powers of two up to [`HOST_LIMB_BITS`].
+/// The admissible witness limb widths, widest first: the powers of two from 2 up to [`HOST_LIMB_BITS`].
 #[must_use]
 pub fn witness_limb_candidates() -> Vec<usize> {
-    (1..=HOST_LIMB_BITS)
+    (2..=HOST_LIMB_BITS)
         .rev()
         .filter(|width| width.is_power_of_two())
         .collect()
 }
 
-/// The widest admissible limb `h` with `2h <= injective_bits`.
-#[must_use]
-pub fn witness_limb_bits_within(injective_bits: usize) -> Option<usize> {
+/// The admissible limbs `h` with `2h <= injective_bits`, widest first.
+pub fn witness_limb_candidates_within(injective_bits: usize) -> impl Iterator<Item = usize> {
     witness_limb_candidates()
         .into_iter()
-        .find(|&limb_bits| 2 * limb_bits <= injective_bits)
+        .filter(move |&limb_bits| 2 * limb_bits <= injective_bits)
 }
 
 /// The widths a `bits`-wide integer splits into at `limb_bits`.
