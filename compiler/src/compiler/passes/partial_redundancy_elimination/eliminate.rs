@@ -15,7 +15,7 @@
 //!   representative ([`ClickCooper::class_key`]). This reproduces the CSE interner's equivalences
 //!   the binary value numbering cannot express (reassociation, `MulConst` ≡ `Mul`) and covers the
 //!   ops congruence deliberately does not number (witness-boundary casts, `ToBits`/`ToRadix`,
-//!   `ReadGlobal`, unpinned `WriteWitness` slot-sharing). Operands are chased through the _pending_
+//!   `ReadGlobal`, `WriteWitness` slot-sharing). Operands are chased through the _pending_
 //!   replacements as keys are built, so a dedup enables its dependents' dedup within the same run
 //!   (the interner-DAG effect CSE gets from expression hashing).
 //!
@@ -336,7 +336,7 @@ impl Eliminator<'_> {
             OpCode::WriteWitness {
                 result: Some(result),
                 value,
-                pinned: false,
+                column: None,
             } => {
                 let node = CanonNode::Witness(self.operand(*value));
                 let node = self.intern(node);
@@ -369,7 +369,7 @@ impl Eliminator<'_> {
             OpCode::TupleProj { .. } | OpCode::TupleRefProj { .. } | OpCode::MkTuple { .. } => {
                 ice_non_elided_tuple()
             }
-            // Everything else is never keyed: pinned witness writes and `FreshWitness`
+            // Everything else is never keyed: entry writes and `FreshWitness`
             // (nondeterministic advice), memory and calls, constraint emitters, aggregate
             // constructors, `Guard` wrappers (opaque), non-dedup lookups.
             _ => {}
@@ -611,7 +611,7 @@ enum CanonNode {
         count: usize,
     },
 
-    /// An unpinned `WriteWitness` keyed by its hint: two such writes hold the same honest value
+    /// A `WriteWitness` keyed by its hint: two such writes hold the same honest value
     /// and may share a slot (merging only removes adversarial freedom).
     Witness(NodeId),
     ReadGlobal(u64),

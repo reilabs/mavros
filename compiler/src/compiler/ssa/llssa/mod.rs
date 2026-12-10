@@ -919,7 +919,7 @@ impl LLStruct {
             LLFieldType::Ptr,     // 12 tables_ptr
             LLFieldType::Int(32), // 13 current_cnst_tables_off
             LLFieldType::Int(32), // 14 current_wit_tables_off
-            LLFieldType::Int(32), // 15 reserved padding
+            LLFieldType::Ptr,     // 15 witness_base
         ])
     }
 
@@ -951,6 +951,8 @@ impl LLStruct {
     /// Cursor into the post-commitment witness tables section (relative to
     /// `challenges_start`).
     pub const WITGEN_VM_CURRENT_WIT_TABLES_OFF: usize = 14;
+    /// Column 0 of the algebraic witness, which entry writes address from.
+    pub const WITGEN_VM_WITNESS_BASE: usize = 15;
 
     /// VM struct used by the reverse AD entrypoint.
     ///

@@ -40,8 +40,8 @@ fn entry_blob_and_return_checks_follow_the_abi() {
         ),
         ("fn main(x: u8) -> pub u8 { x + 1 }", "x = '3'", 1, true),
     ];
-    for (source, inputs, expected_fields, accepted) in cases {
-        run(source, inputs, expected_fields, accepted);
+    for (source, inputs, expected_cells, accepted) in cases {
+        run(source, inputs, expected_cells, accepted);
     }
 }
 
@@ -159,7 +159,7 @@ fn empty_array_unconstrained_returns_are_prepared() {
 
 #[test]
 fn zero_field_entry_parameters_need_no_witness_slots() {
-    for (params, inputs, fields, body) in [
+    for (params, inputs, cells, body) in [
         ("e: Empty", "e = {}", 0, "let _ = e;"),
         (
             "e: Empty, x: u8",
@@ -172,13 +172,13 @@ fn zero_field_entry_parameters_need_no_witness_slots() {
         run(
             &format!("struct Empty {{}} fn main({params}) {{ {body} }}"),
             inputs,
-            fields,
+            cells,
             true,
         );
     }
 }
 
-fn run(source: &str, inputs: &str, expected_fields: usize, accepted: bool) {
+fn run(source: &str, inputs: &str, expected_cells: usize, accepted: bool) {
     let dir = common::noir_project(source);
     std::fs::write(dir.path().join("Prover.toml"), inputs).unwrap();
     let (mut driver, r1cs) =
@@ -191,8 +191,8 @@ fn run(source: &str, inputs: &str, expected_fields: usize, accepted: bool) {
         })
         .unwrap();
     assert_eq!(
-        parse_program_header(&artifact.binary).entry_blob_field_count,
-        expected_fields,
+        parse_program_header(&artifact.binary).entry_blob_cell_count,
+        expected_cells,
         "{source}"
     );
     let result =
@@ -203,12 +203,8 @@ fn run(source: &str, inputs: &str, expected_fields: usize, accepted: bool) {
     };
     assert!(api::check_witgen(&r1cs, &result));
     let manifest = driver.witness_manifest(&r1cs).unwrap();
-    let checked = mavros_compiler::abi_helpers::check_witness_manifest(
-        &manifest,
-        &params,
-        declared_return.as_ref(),
-        &result.out_wit_pre_comm,
-    );
+    let checked =
+        manifest.check_witness(&params, declared_return.as_ref(), &result.out_wit_pre_comm);
     assert_eq!(checked.is_ok(), accepted, "{source}: {checked:?}");
 }
 
@@ -228,8 +224,8 @@ fn an_unread_entry_blob_survives_bytecode_dce() {
         let columns = built.driver.entry_columns().unwrap().clone();
         assert_eq!(columns.params, [None, None], "{:?}", F::ID);
         assert_eq!(
-            parse_program_header(&built.binary).entry_blob_field_count,
-            4,
+            parse_program_header(&built.binary).entry_blob_cell_count,
+            4 * F::STORAGE_CELLS,
             "{:?}",
             F::ID
         );

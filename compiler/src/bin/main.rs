@@ -642,8 +642,7 @@ fn run_package_over<F: MavrosField>(
             checks_passed = false;
         }
         Ok(manifest) => {
-            if let Err(reason) = mavros_compiler::abi_helpers::check_witness_manifest(
-                &manifest,
+            if let Err(reason) = manifest.check_witness(
                 &params,
                 declared_return.as_ref(),
                 &witgen_result.out_wit_pre_comm,
@@ -1184,7 +1183,7 @@ mod tests {
         }
     }
 
-    /// Covers LogUp slots and parameters read only by their entry range checks.
+    /// Covers LogUp slots and an unread integer parameter, which keeps its column.
     #[test]
     fn compile_writes_one_artifact() {
         use mavros_artifacts::{Artifact, ArtifactPreamble, ParamVisibility};
@@ -1212,8 +1211,8 @@ mod tests {
         let bytes = fs::read(&output).unwrap();
         let artifact: Artifact<Bn254> = Artifact::from_bytes(&bytes).unwrap();
         let manifest = artifact.manifest();
-        assert_eq!(manifest.entry_blob_field_count(), 7);
         let abi: noirc_abi::Abi = serde_json::from_slice(artifact.abi()).unwrap();
+        assert_eq!(mavros_compiler::abi_helpers::abi_param_cells(&abi), 7);
         let names: Vec<_> = abi.parameters.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["unused_u8", "x", "y"]);
         assert_eq!(
@@ -1227,12 +1226,12 @@ mod tests {
         let columns: Vec<_> = manifest
             .parameters
             .iter()
-            .map(|p| (p.name.as_str(), p.visibility, p.column_start, p.width))
+            .map(|p| (p.name.as_str(), p.visibility, p.column_start, p.columns))
             .collect();
-        // The range checks read every parameter, the unused one included, so each keeps columns.
         assert_eq!(
             columns,
             vec![
+                // An unread integer keeps its column for its range check.
                 ("unused_u8", ParamVisibility::Private, Some(4), 1),
                 ("x", ParamVisibility::Private, Some(5), 3),
                 ("y", ParamVisibility::Public, Some(1), 3)
@@ -1271,13 +1270,9 @@ mod tests {
         let mut bytecode = artifact.bytecode().to_vec();
         let witgen = api::run_witgen_from_binary(&mut bytecode, r1cs, &params, None).unwrap();
         assert!(api::check_witgen(r1cs, &witgen));
-        mavros_compiler::abi_helpers::check_witness_manifest(
-            manifest,
-            &params,
-            declared_return.as_ref(),
-            &witgen.out_wit_pre_comm,
-        )
-        .unwrap();
+        manifest
+            .check_witness(&params, declared_return.as_ref(), &witgen.out_wit_pre_comm)
+            .unwrap();
         use ark_ff::UniformRand as _;
         use rand::SeedableRng as _;
         let mut rng = rand::rngs::StdRng::seed_from_u64(42);

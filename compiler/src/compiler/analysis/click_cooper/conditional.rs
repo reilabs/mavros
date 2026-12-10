@@ -1,5 +1,5 @@
 //! Facts that are downstream of conditional expressions (asserts, equalities, disequalities, and
-//! unpinned witness forwarding).
+//! witness forwarding).
 //!
 //! These facts only hold on _accepting_ runs because a constraint establishes them. Per the
 //! module-level soundness contract they are sound only under _constraint-preserving_ use (local
@@ -171,8 +171,8 @@ pub(crate) struct ConditionalFacts {
 
     /// The honest values a free witness handle `r` is equal to.
     ///
-    /// It is derived from the two readings of one correspondence: `r = witness_of(v)` — an unpinned
-    /// `WriteWitness { result: Some(r), value: v, pinned: false }` (`r → v`) — and
+    /// It is derived from the two readings of one correspondence: `r = witness_of(v)` — a
+    /// `WriteWitness { result: Some(r), value: v }` (`r → v`) — and
     /// `v = value_of(r)` — a `Cast { value: r, target: ValueOf }` honest projection (`r → result`).
     /// Both key on the witness `r`; each `Vec` is sorted + deduplicated for determinism.
     witness_fwd: HashMap<ValueId, Vec<ValueId>>,
@@ -509,7 +509,7 @@ pub(crate) fn build(
                 OpCode::WriteWitness {
                     result: Some(r),
                     value,
-                    pinned: false,
+                    column: None,
                 } if type_info.get_value_type(*r).is_witness_of() => {
                     out.witness_fwd.entry(*r).or_default().push(*value);
                 }

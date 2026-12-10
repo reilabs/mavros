@@ -1,15 +1,12 @@
 //! The witness limb width a program is cut at.
-use std::iter::successors;
-
-use mavros_artifacts::FieldConfig;
+use mavros_artifacts::{FieldConfig, field::limbs::witness_limb_candidates_within};
 use num_bigint::BigInt;
 
 use crate::compiler::{
     analysis::{flow_analysis::FlowAnalysis, types::TypeInfo, value_range_analysis::field_modulus},
     passes::{
         shared::{
-            limbs::{limb_bits_for_modulus, widest_injective_int_bits_for_modulus},
-            unreachable::unreachable_on_this_field,
+            limbs::widest_injective_int_bits_for_modulus, unreachable::unreachable_on_this_field,
         },
         wide_witness_ints::{
             rewriter::{IdentityShape, lowered_identity},
@@ -124,10 +121,8 @@ fn choose_limb_bits_for_modulus(
 
 /// Candidate limb widths up to `max_limb_bits`; widest to narrowest.
 fn limb_candidates(modulus: &BigInt, max_limb_bits: usize) -> impl Iterator<Item = usize> {
-    successors(Some(limb_bits_for_modulus(modulus)), |bits| {
-        (bits / 2 >= 2).then_some(bits / 2)
-    })
-    .filter(move |bits| *bits <= max_limb_bits)
+    witness_limb_candidates_within(widest_injective_int_bits_for_modulus(modulus))
+        .filter(move |&bits| bits <= max_limb_bits)
 }
 
 #[cfg(test)]
@@ -136,7 +131,7 @@ mod tests {
     use crate::compiler::{
         analysis::types::Types,
         passes::{
-            shared::limbs::witness_limb_bits,
+            shared::limbs::{limb_bits_for_modulus, witness_limb_bits},
             wide_witness_ints::{
                 rewriter::EuclideanDivision,
                 test_utils::{fields, limbed_widths, operation_with, run_pass},
@@ -166,7 +161,7 @@ mod tests {
 
         assert_eq!(get_limb_width(129, Some(128)), Some(32));
 
-        assert_eq!(get_limb_width(3, Some(8)), None);
+        assert_eq!(get_limb_width(5, Some(8)), None);
     }
 
     /// Every product and division on a configured field keeps the default limb, and lowers at it.

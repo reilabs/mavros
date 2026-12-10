@@ -207,7 +207,8 @@ Integers of every width cross `main` as parameters and returns ([Inputs](#inputs
 than the widest a field element holds injectively (253 bits on bn254, 63 on Goldilocks) crosses as
 its limbs, little-endian: 64-bit limbs on bn254 and 16-bit limbs on Goldilocks, one witness column
 each, each bounded to its width. `Prover.toml` states such a value, and an expected `return`, as one
-integer, quoted past `i64::MAX`, which the host splits into the same limbs.
+integer, quoted past `i64::MAX`. The host passes a parameter in as its little-endian 64-bit words
+and the circuit cuts it into limbs.
 
 A `Field` can be cast to a wider integer, including in constrained code; the compiler decomposes the
 canonical field value into limbs.

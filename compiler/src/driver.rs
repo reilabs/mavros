@@ -4,6 +4,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     fs,
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -35,7 +36,6 @@ use crate::{
             llssa_to_llvm::WasmCompileOpts,
         },
         diagnostic::{self, Diagnostic},
-        located::synthetic_file,
         pass_manager::{PassFailure, PassManager},
         passes::{
             arg_promotion::ArgPromotion,
@@ -47,6 +47,7 @@ use crate::{
             deduplicate_phis::DeduplicatePhis,
             defunctionalize::Defunctionalize,
             elide_tuples::ElideTuples,
+            entry_columns::{EntryColumnLayout, lay_out_entry_columns},
             fix_double_jumps::FixDoubleJumps,
             instruction_lowering::InstructionLowering,
             lookup_spilling::LookupSpilling,
@@ -58,9 +59,7 @@ use crate::{
             normalize_asserts::NormalizeAsserts,
             outline_field_bit_ranges::OutlineFieldBitRanges,
             partial_redundancy_elimination::PRE,
-            prepare_entry_point::{
-                ENTRY_RETURN_ORIGIN, EntryBlobLayout, PrepareEntryPoint, entry_param_origin,
-            },
+            prepare_entry_point::{EntryBlobLayout, PrepareEntryPoint},
             purify_witness_slices::PurifyWitnessSlices,
             rc_insertion::RCInsertion,
             remove_unreachable_blocks::RemoveUnreachableBlocks,
@@ -79,7 +78,10 @@ use crate::{
             witness_write_to_fresh::WitnessWriteToFresh,
             witness_write_to_void::WitnessWriteToVoid,
         },
-        ssa::{DefaultSSAAnnotator, SourceLocation, hlssa::HLSSA},
+        ssa::{
+            DefaultSSAAnnotator, SourceLocation,
+            hlssa::{EntrySlot, HLSSA},
+        },
         untaint_control_flow::UntaintControlFlow,
     },
     error::ToolchainError,
@@ -91,8 +93,8 @@ pub struct CompiledBytecode {
     pub debug_info: Option<DebugInfo>,
 }
 
-/// First witness column of each entry parameter and of the computed return, as the R1CS
-/// generator allocated them after dead-code elimination; `None` where nothing was written.
+/// First witness column of each entry parameter and of the computed return, as the entry layout
+/// places them; `None` for a parameter DCE elided or a slot with no columns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntryColumns {
     pub params: Vec<Option<usize>>,
@@ -134,7 +136,8 @@ pub struct Driver {
     /// [`Self::with_param_visibility`].
     seeded_param_is_public: Option<Vec<bool>>,
     entry_blob_layout: Option<EntryBlobLayout>,
-    entry_columns: Option<EntryColumns>,
+    /// The entry point's witness columns, as witness spilling laid them out.
+    entry_column_layout: Option<EntryColumnLayout>,
     draw_cfg: bool,
     main_is_unconstrained: bool,
     /// Requested LogUp bits-of-security (from `--logup-soundness`); sizes the LogUp repetitions.
@@ -267,7 +270,7 @@ impl Driver {
             abi: None,
             seeded_param_is_public: None,
             entry_blob_layout: None,
-            entry_columns: None,
+            entry_column_layout: None,
             draw_cfg,
             main_is_unconstrained: false,
             logup_soundness: DEFAULT_LOGUP_SOUNDNESS_BITS,
@@ -278,7 +281,7 @@ impl Driver {
     /// Builds a driver around an already-constructed [`HLSSA`], bypassing the Noir frontend, so a
     /// feature can be prototyped before the frontend supports it.
     ///
-    /// Such a driver has no [`Self::abi`], so [`Self::entry_blob_field_count`],
+    /// Such a driver has no [`Self::abi`], so [`Self::entry_blob_cells`],
     /// [`Self::witness_manifest`], [`Self::artifact`] and the WASM metadata sidecar are
     /// unavailable, and no [`Self::package_root`]: all belong to the Noir package, which an SSA
     /// does not carry.
@@ -303,7 +306,7 @@ impl Driver {
             abi: None,
             seeded_param_is_public: None,
             entry_blob_layout: None,
-            entry_columns: None,
+            entry_column_layout: None,
             draw_cfg,
             main_is_unconstrained: false,
             logup_soundness: DEFAULT_LOGUP_SOUNDNESS_BITS,
@@ -346,8 +349,8 @@ impl Driver {
     }
 
     /// Which of a seeded driver's entry-point parameters are public, in order. Only a public one is
-    /// pinned to a column; a private one nothing reads is elided. Without this, every parameter is
-    /// public.
+    /// pinned to a column; a private one nothing reads is elided unless it holds an integer, which must be range-checked.
+    /// Without this, every parameter is public.
     ///
     /// # Panics
     ///
@@ -383,6 +386,12 @@ impl Driver {
     /// Cut wide witnessed integers into limbs of at most `bits`.
     pub fn set_max_limb_bits(&mut self, bits: usize) {
         self.max_limb_bits = Some(bits);
+    }
+
+    /// Call `main` unconstrained from the entry wrapper.
+    #[cfg(test)]
+    pub fn set_main_is_unconstrained(&mut self, unconstrained: bool) {
+        self.main_is_unconstrained = unconstrained;
     }
 
     pub fn enable_r1cs_profile(&mut self) {
@@ -851,8 +860,8 @@ impl Driver {
             .max_limb_bits
             .unwrap_or_else(|| witness_limb_bits(ssa.field()));
 
-        let mut pass_manager = PassManager::new(
-            "witness_spilling".to_string(),
+        let mut representation = PassManager::new(
+            "witness_representation".to_string(),
             self.draw_cfg,
             vec![
                 Box::new(InstructionLowering::pure_bit_decompositions()),
@@ -889,10 +898,24 @@ impl Driver {
                 Box::new(DCE::new(dead_code_elimination::Config::pre_r1c())),
                 Box::new(InstructionLowering::witness_array_access()),
                 Box::new(InstructionLowering::slice_select()),
+                Box::new(RemoveUnreachableFunctions::new()),
                 // Immediately before the lowerings that read an integer's width: a witnessed value
                 // too wide for one field element becomes its limbs here, and every lowering below
                 // this sees limbs it can work with.
                 Box::new(WideWitnessInts::new(max_limb_bits)),
+            ],
+        );
+        representation.set_debug_output_dir(self.get_debug_output_dir().clone());
+        representation
+            .run(&mut ssa)
+            .map_err(|failures| self.pass_failed(failures))?;
+
+        let entry_column_layout = lay_out_entry_columns(&mut ssa);
+
+        let mut pass_manager = PassManager::new(
+            "witness_spilling".to_string(),
+            self.draw_cfg,
+            vec![
                 // After the representation, so a value it carries as limbs has already had its
                 // narrowing rewritten into a recombination.
                 Box::new(InstructionLowering::witness_narrowing_casts()),
@@ -931,6 +954,7 @@ impl Driver {
         pass_manager
             .run(&mut ssa)
             .map_err(|failures| self.pass_failed(failures))?;
+        self.entry_column_layout = Some(entry_column_layout);
         self.witness_spilled_ssa = Some(ssa);
         Ok(())
     }
@@ -990,8 +1014,6 @@ impl Driver {
             1
         };
 
-        // Captured before `seal` consumes `r1cs_gen`: where the wrapper's writes landed.
-        self.entry_columns = Some(self.resolve_entry_columns(r1cs_gen.entry_columns()));
         let (r1cs, profile) = match r1cs_gen.seal_with_profile(logup_repetitions) {
             Ok((r1cs, profile)) => (r1cs, Some(profile)),
             Err(error) => (error.into_r1cs(), None),
@@ -1076,53 +1098,34 @@ impl Driver {
             .collect()
     }
 
-    /// A parameter without recorded columns was elided, which only a private one may be.
-    fn resolve_entry_columns(&self, recorded: &BTreeMap<Arc<str>, Vec<usize>>) -> EntryColumns {
-        let blob = self
-            .entry_blob_layout
-            .as_ref()
-            .expect("prepare_entry_point records the entry blob layout before R1CS generation");
-        let run_of = |origin: String, width: usize, what: &str| -> Option<usize> {
-            let columns = recorded.get(synthetic_file(origin).as_str())?;
-            if columns.len() != width {
-                ice!(
-                    "{what} occupies {} witness columns but flattens to {width}",
-                    columns.len()
-                );
-            }
-            if !columns.windows(2).all(|pair| pair[1] == pair[0] + 1) {
-                ice!("{what} occupies non-contiguous witness columns {columns:?}");
-            }
-            columns.first().copied()
-        };
-        let params = blob
-            .params
-            .iter()
-            .enumerate()
-            .map(|(index, slot)| {
-                let column = run_of(
-                    entry_param_origin(index),
-                    slot.width,
-                    &format!("entry parameter {index}"),
-                );
-                if column.is_none() && slot.width != 0 && slot.public {
-                    ice!("public entry parameter {index} has no witness columns");
-                }
-                column
-            })
-            .collect();
-        let returns = blob.return_width.and_then(|width| {
-            let column = run_of(ENTRY_RETURN_ORIGIN.to_string(), width, "the return");
-            if column.is_none() && width != 0 {
-                ice!("the computed return has no witness columns");
-            }
-            column
-        });
-        EntryColumns { params, returns }
+    /// The entry point's witness columns.
+    pub fn entry_column_layout(&self) -> Option<&EntryColumnLayout> {
+        self.entry_column_layout.as_ref()
     }
 
-    pub fn entry_columns(&self) -> Option<&EntryColumns> {
-        self.entry_columns.as_ref()
+    /// The width that wide integers' limbs are cut at, once witness spilling has run.
+    pub fn witness_limb_bits(&self) -> Option<usize> {
+        self.witness_spilled_ssa
+            .as_ref()
+            .and_then(HLSSA::witness_limb_bits)
+    }
+
+    /// The columns of the parameter at `index`.
+    fn param_columns(&self, layout: &EntryColumnLayout, index: usize) -> Range<usize> {
+        layout.columns(EntrySlot::Param(index)).unwrap_or_default()
+    }
+
+    /// Where each parameter and the return start in [`Self::entry_column_layout`].
+    pub fn entry_columns(&self) -> Option<EntryColumns> {
+        let layout = self.entry_column_layout.as_ref()?;
+        let blob = self.entry_blob_layout.as_ref()?;
+        let start = |columns: Range<usize>| (!columns.is_empty()).then_some(columns.start);
+        Some(EntryColumns {
+            params: (0..blob.params.len())
+                .map(|index| start(self.param_columns(layout, index)))
+                .collect(),
+            returns: layout.columns(EntrySlot::Return).and_then(start),
+        })
     }
 
     /// Compiles the program (both the witgen and AD entry points) into a single VM binary.
@@ -1173,9 +1176,9 @@ impl Driver {
         // [`Self::from_ssa`] states the entry's shape only in its HLSSA.
         if mode == WitnessMode::Ad && self.abi.is_some() {
             assert_eq!(
-                program.entry_blob_field_count,
-                self.entry_blob_field_count(),
-                "ICE: entry blob field count in program header disagrees with the Noir ABI"
+                program.entry_blob_cell_count,
+                self.entry_blob_cells(),
+                "ICE: entry blob cell count in program header disagrees with the Noir ABI"
             );
         }
         self.write_debug_text(
@@ -1217,9 +1220,9 @@ impl Driver {
                 "entry blob layout not captured; run make_struct_access_static first".to_string(),
             )
         })?;
-        let columns = self.entry_columns.as_ref().ok_or_else(|| {
+        let layout = self.entry_column_layout.as_ref().ok_or_else(|| {
             Error::WitnessManifest(
-                "entry columns not recorded; run generate_r1cs first".to_string(),
+                "entry columns not laid out; run spill_witness first".to_string(),
             )
         })?;
         // With one slot per parameter, each as wide as its parameter, the blob's total agrees too.
@@ -1231,27 +1234,21 @@ impl Driver {
             )));
         }
         for (param, slot) in abi.parameters.iter().zip(&blob.params) {
-            let elements = crate::abi_helpers::abi_type_elements(&param.typ, self.field());
-            if slot.width != elements {
+            let cells = crate::abi_helpers::abi_type_cells(&param.typ);
+            if slot.len != cells {
                 return Err(Error::WitnessManifest(format!(
-                    "parameter `{}` flattens to {elements} elements but the entry point gives \
-                     it {}",
-                    param.name, slot.width
+                    "parameter `{}` flattens to {cells} cells but the entry point gives it {}",
+                    param.name, slot.len
                 )));
             }
         }
-        let returns = match (blob.return_width, abi.return_type.as_ref()) {
-            (Some(len), Some(ret)) => {
-                let elements = crate::abi_helpers::abi_type_elements(&ret.abi_type, self.field());
-                if len != elements {
-                    return Err(Error::WitnessManifest(format!(
-                        "the return flattens to {elements} elements but the entry point gives it \
-                         {len}"
-                    )));
-                }
+        let start = |columns: &Range<usize>| (!columns.is_empty()).then_some(columns.start);
+        let returns = match (&blob.returns, abi.return_type.as_ref()) {
+            (Some(_), Some(ret)) => {
+                let columns = layout.columns(EntrySlot::Return).unwrap_or_default();
                 Some(ReturnSlot {
-                    column_start: columns.returns,
-                    len,
+                    column_start: start(&columns),
+                    len: columns.len(),
                     visibility: abi_visibility(ret.visibility),
                 })
             }
@@ -1266,16 +1263,20 @@ impl Driver {
             parameters: abi
                 .parameters
                 .iter()
-                .zip(&blob.params)
-                .zip(&columns.params)
-                .map(|((param, slot), column_start)| ManifestParam {
-                    name: param.name.clone(),
-                    visibility: abi_visibility(param.visibility),
-                    width: slot.width,
-                    column_start: *column_start,
+                .enumerate()
+                .map(|(index, param)| {
+                    let columns = self.param_columns(layout, index);
+                    ManifestParam {
+                        name: param.name.clone(),
+                        visibility: abi_visibility(param.visibility),
+                        columns: columns.len(),
+                        column_start: start(&columns),
+                        num_cells: blob.params[index].len,
+                    }
                 })
                 .collect(),
             returns,
+            limb_bits: self.witness_limb_bits(),
         };
         manifest.validate(r1cs).map_err(Error::WitnessManifest)?;
         Ok(manifest)
@@ -1296,9 +1297,9 @@ impl Driver {
             .map_err(Error::Artifact)
     }
 
-    /// The parameters only; the return is computed, not an input.
-    pub fn entry_blob_field_count(&self) -> usize {
-        crate::abi_helpers::abi_param_elements(self.abi(), self.field())
+    /// The entry blob's `u64` cells: the parameters only, as the return is computed, not an input.
+    pub fn entry_blob_cells(&self) -> usize {
+        crate::abi_helpers::abi_param_cells(self.abi())
     }
 
     /// The field every stage's SSA takes from the initial one.
@@ -1311,27 +1312,11 @@ impl Driver {
 
     /// Column 0, the surviving parameter columns and the return columns.
     pub fn protected_r1cs_cols(&self) -> Vec<usize> {
-        let blob = self
-            .entry_blob_layout
+        let layout = self
+            .entry_column_layout
             .as_ref()
-            .expect("prepare_entry_point records the entry blob layout");
-        let entry = self
-            .entry_columns
-            .as_ref()
-            .expect("generate_r1cs records the entry columns");
-        let mut columns = vec![0];
-        for (start, param) in entry.params.iter().zip(&blob.params) {
-            if let Some(start) = start {
-                columns.extend(*start..*start + param.width);
-            }
-        }
-        if let Some(start) = entry.returns {
-            let width = blob
-                .return_width
-                .expect("return columns have a return width");
-            columns.extend(start..start + width);
-        }
-        columns
+            .expect("spill_witness lays out the entry columns");
+        (0..layout.total_columns()).collect()
     }
 
     /// Builds the final multi-entry-point SSA.
@@ -1356,6 +1341,7 @@ impl Driver {
                 Box::new(InstructionLowering::guards()),
                 Box::new(WitnessWriteToVoid::new()),
                 Box::new(StripWitnessOf::new()),
+                Box::new(Simplifier::witgen()),
                 Box::new(DCE::new(dead_code_elimination::Config::post_r1c())),
             ],
         );
@@ -1532,29 +1518,30 @@ impl Driver {
             return Ok(());
         };
 
-        // Build parameter info
-        let mut parameters = Vec::new();
-        for param in &abi.parameters {
-            let element_count = crate::abi_helpers::abi_type_elements(&param.typ, self.field());
-            parameters.push(serde_json::json!({
-                "name": param.name,
-                "elementCount": element_count
-            }));
-        }
+        let manifest = self.witness_manifest(r1cs)?;
+        let parameters: Vec<_> = abi
+            .parameters
+            .iter()
+            .zip(&manifest.parameters)
+            .map(|(abi_param, param)| {
+                serde_json::json!({
+                    "name": param.name,
+                    "blobCells": crate::abi_helpers::abi_type_cells(&abi_param.typ),
+                    "columns": param.columns,
+                })
+            })
+            .collect();
+        let return_columns = manifest.returns.map_or(0, |ret| ret.len);
 
-        let return_element_count = abi.return_type.as_ref().map_or(0, |ret| {
-            crate::abi_helpers::abi_type_elements(&ret.abi_type, self.field())
-        });
-
-        let manifest = serde_json::to_value(self.witness_manifest(r1cs)?).unwrap();
+        let manifest = serde_json::to_value(manifest).unwrap();
         let metadata = serde_json::json!({
             "field": mavros_artifacts::field_tag(F::ID),
             "witnessCount": r1cs.witness_layout.size(),
             "constraintCount": r1cs.constraints.len(),
             "parameters": parameters,
             "hasReturn": abi.return_type.is_some(),
-            "returnElementCount": return_element_count,
-            "entryBlobFieldCount": self.entry_blob_field_count(),
+            "returnColumns": return_columns,
+            "entryBlobCells": self.entry_blob_cells(),
             "witnessManifest": manifest
         });
 
@@ -1602,11 +1589,11 @@ mod tests {
     use noirc_abi::{AbiType, Sign};
 
     use super::{Diagnostic, Error, FieldConfig, SourceLocation};
-    use crate::compiler::{passes::prepare_entry_point::PrepareEntryPoint, ssa::hlssa::Type};
+    use crate::compiler::ssa::hlssa::Type;
 
     /// ABI and HLSSA flattening must agree on the VM entry blob's width, on every field.
     #[test]
-    fn abi_and_hlssa_field_counts_agree() {
+    fn abi_and_hlssa_blob_cells_agree() {
         let u16 = AbiType::Integer {
             sign: Sign::Unsigned,
             width: 16,
@@ -1667,9 +1654,9 @@ mod tests {
         for field in [FieldConfig::bn254(), FieldConfig::goldilocks()] {
             for (abi, hlssa) in &cases {
                 assert_eq!(
-                    crate::abi_helpers::abi_type_elements(abi, field),
-                    PrepareEntryPoint::flattened_field_count(hlssa, field),
-                    "flattening mismatch for ABI type {abi:?} vs HLSSA type {hlssa:?} on {field:?}",
+                    crate::abi_helpers::abi_type_cells(abi),
+                    hlssa.blob_cells(field),
+                    "blob cell mismatch for ABI type {abi:?} vs HLSSA type {hlssa:?} on {field:?}",
                 );
             }
         }

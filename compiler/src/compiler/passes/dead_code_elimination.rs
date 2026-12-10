@@ -32,8 +32,8 @@ use crate::{
         ssa::{
             BlockId, FunctionId, Instruction, SourceLocation, Terminator, ValueId,
             hlssa::{
-                ArithGroup, BinaryArithOpKind, CallTarget, CastTarget, Constant, HLFunction, HLSSA,
-                LocatedOpCode, OpCode, Type, TypeExpr, builder::HLEmitter,
+                ArithGroup, BinaryArithOpKind, CallTarget, CastTarget, Constant, EntrySlot,
+                HLFunction, HLSSA, LocatedOpCode, OpCode, Type, TypeExpr, builder::HLEmitter,
             },
         },
         util::ice_non_elided_tuple,
@@ -437,8 +437,27 @@ impl DCE {
             | OpCode::Todo { .. }
             | OpCode::InitGlobal { .. }
             | OpCode::DropGlobal { .. } => true,
-            OpCode::WriteWitness { pinned, .. } => self.config.witness_shape_frozen || *pinned,
-            OpCode::FreshWitness { .. } => self.config.witness_shape_frozen,
+            OpCode::WriteWitness {
+                column: Some(_), ..
+            }
+            | OpCode::FreshWitness {
+                column: Some(_), ..
+            }
+            | OpCode::ReserveEntryColumns { .. } => true,
+            OpCode::WriteWitnesses {
+                pinned,
+                slot,
+                layout,
+                ..
+            } => {
+                // Private integers should keep their slot
+                self.config.witness_shape_frozen
+                    || *pinned
+                    || (matches!(slot, EntrySlot::Param(_))
+                        && layout.iter().any(Type::has_int_leaf))
+            }
+            OpCode::WriteWitness { column: None, .. }
+            | OpCode::FreshWitness { column: None, .. } => self.config.witness_shape_frozen,
             OpCode::ToBits { .. } | OpCode::ToRadix { .. } => !self.config.witness_shape_frozen,
             OpCode::Load { .. }
             | OpCode::BinaryArithOp { .. }
@@ -455,13 +474,13 @@ impl DCE {
             | OpCode::MkSeq { .. }
             | OpCode::MkSeqOfBlob { .. }
             | OpCode::MkRepeated { .. }
-            | OpCode::IntFromLimbs { .. }
             | OpCode::Cast { .. }
             | OpCode::SExt { .. }
             | OpCode::BitRange { .. }
             | OpCode::Not { .. }
             | OpCode::MulConst { .. }
             | OpCode::ReadGlobal { .. } => false,
+            OpCode::BlobRead { .. } => self.config.preserve_entry_params,
             OpCode::Spread { .. } | OpCode::Unspread { .. } => self.rewrites_dead_partial_ops(),
             OpCode::TupleProj { .. } | OpCode::TupleRefProj { .. } | OpCode::MkTuple { .. } => {
                 ice_non_elided_tuple()

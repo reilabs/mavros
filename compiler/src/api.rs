@@ -152,11 +152,11 @@ pub fn run_witgen_from_binary<F: MavrosField>(
     params: &[InputValueOrdered<F>],
     debug_info: Option<DebugInfo>,
 ) -> Result<interpreter::WitgenResult<F>, interpreter::TrapError> {
-    interpreter::run(
+    interpreter::run::<F>(
         binary,
         r1cs.witness_layout,
         r1cs.constraints_layout,
-        &interpreter::flatten_param_vec(params),
+        &InputValueOrdered::as_cells(params),
         debug_info,
     )
 }
@@ -173,11 +173,11 @@ pub fn run_witgen_profiled_from_binary<F: MavrosField>(
     ),
     interpreter::TrapError,
 > {
-    interpreter::run_profiled(
+    interpreter::run_profiled::<F>(
         binary,
         r1cs.witness_layout,
         r1cs.constraints_layout,
-        &interpreter::flatten_param_vec(params),
+        &InputValueOrdered::as_cells(params),
         debug_info,
     )
 }
@@ -190,11 +190,11 @@ pub fn run_witgen_phase1<F: MavrosField>(
     params: &[InputValueOrdered<F>],
     debug_info: Option<DebugInfo>,
 ) -> Result<interpreter::Phase1Result<F>, interpreter::TrapError> {
-    interpreter::run_phase1(
+    interpreter::run_phase1::<F>(
         binary,
         r1cs.witness_layout,
         r1cs.constraints_layout,
-        &interpreter::flatten_param_vec(params),
+        &InputValueOrdered::as_cells(params),
         debug_info,
     )
 }

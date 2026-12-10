@@ -56,7 +56,7 @@ impl LowerSideEffectFreeGuards {
             | OpCode::SExt { .. }
             | OpCode::BitRange { .. }
             | OpCode::Not { .. }
-            | OpCode::IntFromLimbs { .. }
+            | OpCode::BlobRead { .. }
             | OpCode::MkSeq { .. }
             | OpCode::MkSeqOfBlob { .. }
             | OpCode::MkRepeated { .. }
@@ -66,7 +66,9 @@ impl LowerSideEffectFreeGuards {
             | OpCode::SliceLen { .. }
             | OpCode::Select { .. }
             | OpCode::WriteWitness { .. }
+            | OpCode::WriteWitnesses { .. }
             | OpCode::FreshWitness { .. }
+            | OpCode::ReserveEntryColumns { .. }
             | OpCode::NextDCoeff { .. }
             | OpCode::BumpD { .. }
             | OpCode::MulConst { .. }

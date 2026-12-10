@@ -8,6 +8,7 @@ use std::fs;
 
 use mavros_artifacts::{Bn254, Goldilocks, InputValueOrdered, MavrosField};
 use mavros_compiler::{api, compiler::codegen::CodeGenOptions, driver::Driver};
+use mavros_int_semantics::IntBits;
 
 /// `(op a b)` on 8-bit operands, as unsigned patterns, and Lean's result.
 const CASES: &[(&str, u8, u8, u8)] = &[
@@ -63,7 +64,7 @@ fn accepts<F: MavrosField>(op: &str, a: u8, b: u8, input: u8) -> bool {
             include_debug_info: false,
         })
         .unwrap();
-    let input = InputValueOrdered::Field(F::from(u64::from(input)));
+    let input = InputValueOrdered::Int(IntBits::from_u128(8, u128::from(input)));
     api::run_witgen_from_binary(&mut binary, &r1cs, &[input], None)
         .is_ok_and(|result| api::check_witgen(&r1cs, &result))
 }

@@ -1,7 +1,7 @@
 mod common;
 
 use mavros_artifacts::{Bn254, FieldConfig};
-use mavros_compiler::{abi_helpers, api, compiler::codegen::CodeGenOptions, driver::Error};
+use mavros_compiler::{api, compiler::codegen::CodeGenOptions, driver::Error};
 
 /// Exercise source parsing, monomorphization, input decoding, witness generation and R1CS.
 /// Check a declared return as well so a missing high limb cannot pass unnoticed.
@@ -30,13 +30,15 @@ fn check(source: &str, inputs: &str) {
     let (params, declared_return) = api::read_prover_inputs(dir.path(), driver.abi()).unwrap();
     let result = api::run_witgen_from_binary(&mut binary, &r1cs, &params, None).unwrap();
     assert!(api::check_witgen(&r1cs, &result));
-    abi_helpers::check_witness_manifest(
-        &driver.witness_manifest(&r1cs).unwrap(),
-        &params,
-        Some(&declared_return.expect("the inputs declare a return")),
-        &result.out_wit_pre_comm,
-    )
-    .unwrap();
+    driver
+        .witness_manifest(&r1cs)
+        .unwrap()
+        .check_witness(
+            &params,
+            Some(&declared_return.expect("the inputs declare a return")),
+            &result.out_wit_pre_comm,
+        )
+        .unwrap();
 }
 
 fn check_both_modes(source: &str, inputs: &str) {
@@ -405,13 +407,13 @@ fn wide_arithmetic_still_rejects_overflow_and_zero_divisors() {
             );
             if accepted {
                 assert!(api::check_witgen(&r1cs, &result));
-                abi_helpers::check_witness_manifest(
-                    &manifest,
-                    &params,
-                    Some(&declared_return.expect("valid inputs declare a return")),
-                    &result.out_wit_pre_comm,
-                )
-                .unwrap_or_else(|error| panic!("{body}: {input}: {error}"));
+                manifest
+                    .check_witness(
+                        &params,
+                        Some(&declared_return.expect("valid inputs declare a return")),
+                        &result.out_wit_pre_comm,
+                    )
+                    .unwrap_or_else(|error| panic!("{body}: {input}: {error}"));
             }
         }
     }
@@ -446,13 +448,9 @@ fn wide_abi_checks_input_ranges_and_declared_returns() {
     assert!(api::check_witgen(&r1cs, &result));
     let manifest = driver.witness_manifest(&r1cs).unwrap();
     let high_column = manifest.returns.unwrap().column_start.unwrap() + 1;
-    let error = abi_helpers::check_witness_manifest(
-        &manifest,
-        &params,
-        declared_return.as_ref(),
-        &result.out_wit_pre_comm,
-    )
-    .expect_err("wrong high return limb must fail the declared-return check");
+    let error = manifest
+        .check_witness(&params, declared_return.as_ref(), &result.out_wit_pre_comm)
+        .expect_err("wrong high return limb must fail the declared-return check");
     assert!(
         error.contains("declared return") && error.contains(&format!("witness[{high_column}]")),
         "{error}"
@@ -525,7 +523,7 @@ fn entry_integers_of_any_width_up_to_the_field_cross() {
     let widths: Vec<_> = manifest
         .parameters
         .iter()
-        .map(|param| param.width)
+        .map(|param| param.columns)
         .collect();
     assert_eq!(widths, [1, 1, 2, 1], "one element per integer");
     assert_eq!(manifest.returns.unwrap().len, 1);

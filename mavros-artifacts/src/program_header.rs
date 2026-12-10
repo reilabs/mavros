@@ -27,7 +27,7 @@ pub const PROGRAM_MAGIC: u64 = u64::from_be_bytes(*b"MAVROSVM");
 /// bump this.
 /// Appending opcodes without changing existing production encodings does not require a bump.
 /// The third word names the program's field ([`FieldId::code`]).
-pub const PROGRAM_FORMAT_VERSION: u64 = 5;
+pub const PROGRAM_FORMAT_VERSION: u64 = 6;
 
 /// Buffer layouts bound to the compiled constraint traversal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,8 +64,8 @@ pub struct ProgramHeader {
     /// Interned constant pool (flat words), read at runtime by `mov_const_pool`.
     pub constant_pool: Vec<u64>,
     pub global_frame_size: usize,
-    /// The exact number of input fields the caller must supply.
-    pub entry_blob_field_count: usize,
+    /// The exact number of `u64` input cells the caller must supply.
+    pub entry_blob_cell_count: usize,
     /// Absolute word offsets of each entry point's function marker, in entry-table order
     /// ([`ENTRY_WITGEN`], [`ENTRY_AD`], ...). The entry's frame size lives at `offset + 1` and
     /// its first opcode at `offset + 2`. [`NO_ENTRY_POINT`] marks an absent entry.
@@ -81,7 +81,7 @@ impl ProgramHeader {
     }
 
     /// Decodes a program binary's field, layouts, constant pool, global frame size, entry blob
-    /// field count and entry-point table.
+    /// cell count and entry-point table.
     ///
     /// # Errors
     ///
@@ -124,7 +124,7 @@ impl ProgramHeader {
         let constant_pool = words(off + 1, word(off)?)?.to_vec();
         let off = off + 1 + constant_pool.len();
         let global_frame_size = to_usize(word(off)?, "global frame size")?;
-        let entry_blob_field_count = to_usize(word(off + 1)?, "entry blob field count")?;
+        let entry_blob_cell_count = to_usize(word(off + 1)?, "entry blob cell count")?;
         let entry_words = words(off + 3, word(off + 2)?)?;
         let code_start = off + 3 + entry_words.len();
         let mut entry_points = Vec::with_capacity(entry_words.len());
@@ -156,7 +156,7 @@ impl ProgramHeader {
             constraint_layouts,
             constant_pool,
             global_frame_size,
-            entry_blob_field_count,
+            entry_blob_cell_count,
             entry_points,
             code_start,
         })

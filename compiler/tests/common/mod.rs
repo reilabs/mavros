@@ -2,7 +2,7 @@ use mavros_artifacts::{
     Bn254, FieldConfig, Goldilocks, InputValueOrdered, MavrosField, SealedR1CS,
 };
 use mavros_compiler::{
-    Project, abi_helpers, api,
+    Project, api,
     compiler::{
         codegen::CodeGenOptions,
         ssa::{
@@ -195,12 +195,10 @@ impl<F: MavrosField> Compiled<F> {
         if !api::check_witgen(&self.r1cs, &result) {
             return Err("the witness breaks a constraint".to_string());
         }
-        abi_helpers::check_witness_manifest(
-            &self.driver.witness_manifest(&self.r1cs).unwrap(),
-            params,
-            declared_return,
-            &result.out_wit_pre_comm,
-        )
+        self.driver
+            .witness_manifest(&self.r1cs)
+            .unwrap()
+            .check_witness(params, declared_return, &result.out_wit_pre_comm)
     }
 }
 

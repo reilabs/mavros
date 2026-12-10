@@ -1,4 +1,4 @@
-use mavros_artifacts::Bn254;
+use mavros_artifacts::{Bn254, WitnessManifest};
 use noirc_abi::{Abi, AbiParameter, AbiReturnType, AbiType, AbiVisibility, Sign};
 
 use super::*;
@@ -50,19 +50,9 @@ fn missing_parameter_is_an_error() {
     );
 }
 
-/// The elements of `value` split at `widths`, little-endian.
-fn limb_elements<F: MavrosField>(value: u128, widths: &[usize]) -> InputValueOrdered<F> {
-    let mut low = 0;
-    InputValueOrdered::Vec(
-        widths
-            .iter()
-            .map(|width| {
-                let limb = (value >> low) & ((1u128 << width) - 1);
-                low += width;
-                InputValueOrdered::Field(F::from(limb))
-            })
-            .collect(),
-    )
+/// The `bits`-wide integer leaf holding `pattern`.
+fn int<F>(bits: usize, pattern: u128) -> InputValueOrdered<F> {
+    InputValueOrdered::Int(IntBits::from_u128(bits, pattern))
 }
 
 #[test]
@@ -76,20 +66,19 @@ fn integers_cross_as_their_bit_pattern_and_never_reduce() {
     for value in [0, 1, u63_max] {
         assert_eq!(
             elements(Sign::Unsigned, 63, value.into()).unwrap(),
-            vec![InputValueOrdered::Field(Goldilocks::from(value))],
+            vec![int(63, value as u128)]
         );
     }
     assert_eq!(
         elements(Sign::Signed, 8, BigInt::from(-1)).unwrap(),
-        vec![InputValueOrdered::Field(Goldilocks::from(255u64))],
+        vec![int(8, 255)],
     );
     assert_eq!(
         elements(Sign::Signed, 8, BigInt::from(-128)).unwrap(),
-        vec![InputValueOrdered::Field(Goldilocks::from(128u64))],
+        vec![int(8, 128)],
     );
-    // Wider than one element carries, the pattern crosses as its limbs, so the modulus, and `-1` as
+    // Wider than one element carries, the pattern crosses whole, so the modulus, and `-1` as
     // an `i64` (pattern `2^64 - 1`), keep their patterns.
-    let widths = |bits| int_limb_widths(bits, Goldilocks::CONFIG);
     for (sign, width, value, pattern) in [
         (Sign::Unsigned, 64, BigInt::from(MODULUS), MODULUS as u128),
         (Sign::Signed, 64, BigInt::from(-1), u64::MAX as u128),
@@ -102,7 +91,7 @@ fn integers_cross_as_their_bit_pattern_and_never_reduce() {
     ] {
         assert_eq!(
             elements(sign, width, value).unwrap(),
-            vec![limb_elements(pattern, &widths(width as usize))],
+            vec![int(width as usize, pattern)]
         );
     }
     for (sign, value) in [
@@ -146,7 +135,8 @@ fn structs_and_tuples_keep_declaration_order_and_name_nested_refusals() {
             Value::Seq(vec![Value::Int(first.into()), Value::Int(second.into())]),
         ])
     };
-    let scalar = |value: u64| InputValueOrdered::Field(Goldilocks::from(value));
+    let flag = |value: u128| int::<Goldilocks>(1, value);
+    let scalar = |value: u128| int::<Goldilocks>(32, value);
     let elements = |first, last| {
         ordered_params::<Goldilocks>(
             &abi,
@@ -166,11 +156,11 @@ fn structs_and_tuples_keep_declaration_order_and_name_nested_refusals() {
         elements(4, 5).unwrap(),
         vec![InputValueOrdered::Vec(vec![
             InputValueOrdered::Struct(vec![
-                ("b".to_string(), scalar(1)),
+                ("b".to_string(), flag(1)),
                 ("a".to_string(), tuple(2, 3)),
             ]),
             InputValueOrdered::Struct(vec![
-                ("b".to_string(), scalar(0)),
+                ("b".to_string(), flag(0)),
                 ("a".to_string(), tuple(4, 5)),
             ]),
         ])],
@@ -180,7 +170,7 @@ fn structs_and_tuples_keep_declaration_order_and_name_nested_refusals() {
 }
 
 #[test]
-fn booleans_and_strings_cross_one_element_per_scalar() {
+fn booleans_and_strings_cross_one_integer_per_scalar() {
     use mavros_artifacts::Goldilocks;
 
     let mut abi = string_abi(&["x", "pub_y"], false);
@@ -189,11 +179,8 @@ fn booleans_and_strings_cross_one_element_per_scalar() {
     assert_eq!(
         elements.unwrap(),
         vec![
-            InputValueOrdered::Vec(vec![
-                InputValueOrdered::Field(Goldilocks::from(b'a' as u64)),
-                InputValueOrdered::Field(Goldilocks::from(b'b' as u64)),
-            ]),
-            InputValueOrdered::Field(Goldilocks::from(1u64)),
+            InputValueOrdered::Vec(vec![int(8, b'a' as u128), int(8, b'b' as u128)]),
+            int(1, 1),
         ],
     );
     assert!(ordered_params::<Goldilocks>(&abi, &[str_value("ab")]).is_err());
@@ -207,25 +194,21 @@ fn booleans_and_strings_cross_one_element_per_scalar() {
     );
 }
 
-/// An integer type one element holds injectively crosses whole; a wider one crosses as its limbs,
-/// whatever the value, from `Prover.toml` and from a byte blob alike.
+/// An integer crosses whole on every field, from `Prover.toml` and from a byte blob alike.
 #[test]
-fn a_u64_crosses_whole_on_bn254_and_as_limbs_on_goldilocks() {
+fn a_u64_crosses_whole_on_bn254_and_goldilocks() {
     use mavros_artifacts::{Goldilocks, field::goldilocks::MODULUS};
 
     let dir = tempfile::tempdir().unwrap();
     let abi = int_abi(Sign::Unsigned, 64);
     std::fs::write(dir.path().join("Prover.toml"), format!("x = '{MODULUS}'\n")).unwrap();
     let (params, _) = crate::api::read_prover_inputs::<Bn254>(dir.path(), &abi).unwrap();
-    assert_eq!(params, vec![InputValueOrdered::Field(Bn254::from(MODULUS))]);
-    let limbs = vec![limb_elements::<Goldilocks>(
-        MODULUS as u128,
-        &int_limb_widths(64, Goldilocks::CONFIG),
-    )];
+    assert_eq!(params, vec![int(64, MODULUS as u128)]);
+    let whole = int::<Goldilocks>(64, MODULUS as u128);
     let (params, _) = crate::api::read_prover_inputs::<Goldilocks>(dir.path(), &abi).unwrap();
-    assert_eq!(params, limbs);
+    assert_eq!(params, vec![whole.clone()]);
     let blob = crate::api::decode_param_bytes::<Goldilocks>(&abi, &MODULUS.to_le_bytes()).unwrap();
-    assert_eq!(blob, limbs);
+    assert_eq!(blob, vec![whole]);
 }
 
 #[test]
@@ -288,10 +271,10 @@ fn the_return_is_not_an_input() {
     assert_eq!(ordered_params::<Bn254>(&abi, &[]).unwrap(), vec![]);
     assert_eq!(declared_return::<Bn254>(&abi, None).unwrap(), None);
     assert_eq!(
-        declared_return(&abi, Some(&str_value("ab"))).unwrap(),
+        declared_return::<Bn254>(&abi, Some(&str_value("ab"))).unwrap(),
         Some(InputValueOrdered::Vec(vec![
-            InputValueOrdered::Field(Bn254::from(b'a' as u64)),
-            InputValueOrdered::Field(Bn254::from(b'b' as u64)),
+            int(8, b'a' as u128),
+            int(8, b'b' as u128),
         ]))
     );
     let no_return = string_abi(&[], false);
@@ -314,12 +297,13 @@ fn string_manifest(abi: &Abi) -> WitnessManifest {
             } else {
                 ParamVisibility::Private
             },
-            width: 2,
+            columns: 2,
             column_start: Some(if param.visibility == AbiVisibility::Public {
                 1
             } else {
                 3
             }),
+            num_cells: abi_type_cells(&param.typ),
         })
         .collect::<Vec<_>>();
     WitnessManifest {
@@ -329,6 +313,7 @@ fn string_manifest(abi: &Abi) -> WitnessManifest {
             len: 2,
             visibility: ParamVisibility::Public,
         }),
+        limb_bits: None,
     }
 }
 
@@ -345,7 +330,7 @@ fn witness_manifest_check_compares_every_named_column() {
     witness.push(Bn254::from(99u64));
     witness.extend(b"ef".iter().map(|b| field(*b)));
     let check = |declared: Option<&InputValueOrdered<Bn254>>, witness: &[Bn254]| {
-        check_witness_manifest(&manifest, &params, declared, witness)
+        manifest.check_witness(&params, declared, witness)
     };
     assert_eq!(check(declared.as_ref(), &witness), Ok(()));
     let mut wrong = witness.clone();
@@ -365,6 +350,53 @@ fn witness_manifest_check_compares_every_named_column() {
     let error = check(declared.as_ref(), &witness[..4]).unwrap_err();
     assert!(error.contains("no column"), "{error}");
 
-    let error = check_witness_manifest(&manifest, &params[..1], None, &witness).unwrap_err();
-    assert!(error.contains("entry blob"), "{error}");
+    let error = manifest
+        .check_witness(&params[..1], None, &witness)
+        .unwrap_err();
+    assert!(error.contains("inputs supplied"), "{error}");
+}
+
+#[test]
+fn witness_manifest_check_compares_every_limb() {
+    use mavros_artifacts::{Goldilocks, ManifestParam, ParamVisibility};
+
+    let abi = int_abi(Sign::Unsigned, 64);
+    let value = BigInt::from(0x0004_0003_0002_0001u64);
+    let params = ordered_params::<Goldilocks>(&abi, &[Value::Int(value)]).unwrap();
+    let manifest = WitnessManifest {
+        parameters: vec![ManifestParam {
+            name: "x".into(),
+            visibility: ParamVisibility::Private,
+            columns: 4,
+            column_start: Some(1),
+            num_cells: abi_type_cells(&abi.parameters[0].typ),
+        }],
+        returns: None,
+        limb_bits: Some(16),
+    };
+    let witness: Vec<_> = [1u64, 1, 2, 3, 4].map(Goldilocks::from).to_vec();
+    assert_eq!(manifest.check_witness(&params, None, &witness), Ok(()));
+
+    for column in 1..=4 {
+        let mut wrong = witness.clone();
+        wrong[column] = Goldilocks::from(9u64);
+        let error = manifest.check_witness(&params, None, &wrong).unwrap_err();
+        assert!(
+            error.contains("parameter `x`") && error.contains(&format!("witness[{column}]")),
+            "{error}"
+        );
+    }
+
+    let mut wider = manifest.clone();
+    wider.limb_bits = Some(32);
+    let error = wider.check_witness(&params, None, &witness).unwrap_err();
+    assert!(
+        error.contains("is written to 2 columns but the manifest gives it 4"),
+        "{error}"
+    );
+
+    let mut uncut = manifest.clone();
+    uncut.limb_bits = None;
+    let error = uncut.check_witness(&params, None, &witness).unwrap_err();
+    assert!(error.contains("manifest records no limb width"), "{error}");
 }

@@ -14,7 +14,7 @@ use cargo_metadata::MetadataCommand;
 
 use mavros_artifacts::{Bn254, FieldId, Goldilocks, MavrosField, WitnessManifest};
 use mavros_compiler::{
-    Project, abi_helpers, api,
+    Project, api,
     collections::{HashMap, HashSet},
     compiler::codegen::{
         CodeGenOptions,

@@ -1,5 +1,5 @@
 use super::{
-    int_limb_widths, multi_cell_int_bits,
+    multi_cell_int_bits,
     test_utils::{
         bn254, emitted, fields, guard_every_instruction, limbed_widths, operation_with, run_pass,
     },
@@ -16,8 +16,9 @@ use num_traits::{One, Zero};
 
 use crate::collections::HashMap;
 use crate::compiler::{
-    analysis::{flow_analysis::FlowAnalysis, types::Types, value_range_analysis::field_modulus},
+    analysis::value_range_analysis::field_modulus,
     passes::{
+        entry_columns::lay_out_entry_columns,
         shared::limbs::{
             ceil_log2, widest_cell_sum_bits, widest_injective_int_bits, witness_half_limb_bits,
             witness_limb_bits,
@@ -27,15 +28,15 @@ use crate::compiler::{
     ssa::{
         BlockId, Instruction, Located, Terminator, ValueId,
         hlssa::{
-            BinaryArithOpKind, CastTarget, CmpKind, Constant, HLSSA, LookupTarget, OpCode, Type,
-            TypeExpr, builder::HLEmitter,
+            BinaryArithOpKind, CastTarget, CmpKind, Constant, EntrySlot, HLSSA, LookupTarget,
+            OpCode, Type, TypeExpr, builder::HLEmitter,
         },
     },
 };
 
 use crate::{
     compiler::{
-        passes::{prepare_entry_point::ENTRY_RETURN_ORIGIN, shared::limbs::narrow_int_bits},
+        passes::shared::limbs::narrow_int_bits,
         ssa::{
             SourceLocation,
             hlssa::{
@@ -291,165 +292,6 @@ fn a_pure_value_injected_into_the_representation_is_bounded_per_limb() {
     }
 }
 
-/// `main(limbs..)` answering the `int(bits)` its limbs spell, all witnessed or all pure.
-fn program_spelling(field: FieldConfig, bits: usize, witnessed: bool) -> (HLSSA, Vec<ValueId>) {
-    let wrap = |ty: Type| if witnessed { Type::witness_of(ty) } else { ty };
-    let mut ssa = HLSSA::with_main(field, "main".to_string());
-    let main = ssa.get_unique_entrypoint_id();
-    let limbs: Vec<ValueId> = int_limb_widths(bits, field)
-        .iter()
-        .map(|_| ssa.fresh_value())
-        .collect();
-    let mut builder = HLSSABuilder::new(&mut ssa);
-    builder.modify_function(main, |fb| {
-        fb.function.add_return_type(wrap(Type::int(bits)));
-        let entry = fb.function.get_entry_id();
-        for (limb, width) in limbs.iter().zip(int_limb_widths(bits, field)) {
-            fb.function
-                .get_block_mut(entry)
-                .push_parameter(*limb, wrap(Type::int(width)));
-        }
-        let mut block = fb.test_block(entry);
-        let value = block.int_from_limbs(limbs.clone(), bits);
-        block.terminate_return(vec![value]);
-    });
-    (ssa, limbs)
-}
-
-/// Witnessed limbs **are** the value: each answer limb is its operand, and nothing is written,
-/// bounded or constrained, as the limbs' emitter bounds them.
-#[test]
-fn witnessed_limbs_are_the_value_they_spell() {
-    for field in fields() {
-        for bits in limbed_widths(field) {
-            let (mut ssa, limbs) = program_spelling(field, bits, true);
-            run_pass(&mut ssa);
-
-            let ops = emitted(&ssa);
-            let sources: Vec<ValueId> = ops
-                .iter()
-                .map(|op| match op {
-                    OpCode::Cast {
-                        value,
-                        target: CastTarget::Nop,
-                        ..
-                    } => *value,
-                    other => panic!("{:?}: int{bits} spelled by {other:?}", field.id()),
-                })
-                .collect();
-            assert_eq!(sources, limbs, "{:?}: int{bits}", field.id());
-
-            let main = ssa.get_function(ssa.get_unique_entrypoint_id());
-            let Some(Terminator::Return(returned)) =
-                main.get_block(main.get_entry_id()).get_terminator()
-            else {
-                panic!("main returns the value");
-            };
-            let results: Vec<ValueId> = ops
-                .iter()
-                .flat_map(|op| op.get_results().copied().collect::<Vec<_>>())
-                .collect();
-            assert_eq!(returned, &results, "{:?}: int{bits}", field.id());
-        }
-    }
-}
-
-/// Pure limbs are recombined, as the pure lane holds a value whole: each widened to the value's
-/// width, shifted to its place and or-ed in, with nothing witnessed.
-#[test]
-fn pure_limbs_are_recombined_into_the_value_they_spell() {
-    for field in fields() {
-        for bits in limbed_widths(field) {
-            let id = field.id();
-            let (mut ssa, limbs) = program_spelling(field, bits, false);
-            run_pass(&mut ssa);
-
-            let ops = emitted(&ssa);
-            assert!(
-                !ops.iter().any(|op| matches!(
-                    op,
-                    OpCode::IntFromLimbs { .. }
-                        | OpCode::WriteWitness { .. }
-                        | OpCode::Rangecheck { .. }
-                        | OpCode::Constrain { .. }
-                )),
-                "{id:?}: int{bits}: {ops:?}"
-            );
-            let widened: Vec<ValueId> = ops
-                .iter()
-                .filter_map(|op| match op {
-                    OpCode::Cast {
-                        value,
-                        target: CastTarget::Int(to),
-                        ..
-                    } if *to == bits => Some(*value),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(widened, limbs, "{id:?}: int{bits}: each limb, in order");
-            let places: Vec<usize> = ops
-                .iter()
-                .filter_map(|op| match op {
-                    OpCode::BinaryArithOp {
-                        kind: BinaryArithOpKind::UShl,
-                        rhs,
-                        ..
-                    } => match ssa.get_const(*rhs).as_deref() {
-                        Some(Constant::Int(amount)) => Some(amount.limbs()[0] as usize),
-                        _ => None,
-                    },
-                    _ => None,
-                })
-                .collect();
-            let h = witness_limb_bits(field);
-            let expected: Vec<usize> = (1..limbs.len()).map(|index| index * h).collect();
-            assert_eq!(
-                places, expected,
-                "{id:?}: int{bits}: each limb at its place"
-            );
-            let ors = ops
-                .iter()
-                .filter(|op| {
-                    matches!(
-                        op,
-                        OpCode::BinaryArithOp {
-                            kind: BinaryArithOpKind::Or,
-                            ..
-                        }
-                    )
-                })
-                .count();
-            assert_eq!(ors, limbs.len() - 1, "{id:?}: int{bits}");
-        }
-    }
-}
-
-/// The limbs must be those of the width they spell, on the program's field.
-#[test]
-fn int_from_limbs_of_the_wrong_limb_count_is_refused() {
-    let field = bn254();
-    let mut ssa = HLSSA::with_main(field, "main".to_string());
-    let main = ssa.get_unique_entrypoint_id();
-    let limb = ssa.fresh_value();
-    let mut builder = HLSSABuilder::new(&mut ssa);
-    builder.modify_function(main, |fb| {
-        let entry = fb.function.get_entry_id();
-        fb.function
-            .get_block_mut(entry)
-            .push_parameter(limb, Type::witness_of(Type::int(64)));
-        let mut block = fb.test_block(entry);
-        let value = block.int_from_limbs(vec![limb; 3], 320);
-        block.terminate_return(vec![value]);
-    });
-    let flow = FlowAnalysis::run(&ssa);
-    let refusal = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        Types::new().run(&ssa, &flow);
-    }))
-    .expect_err("three limbs do not spell an int320");
-    let message = refusal.downcast_ref::<String>().map_or("", String::as_str);
-    assert!(message.contains("an int320 is 5 limbs, not 3"), "{message}");
-}
-
 /// `main(shadow, table, index, flag)`, the part of `witness_array_access`'s output that this
 /// arm reads: a hint out of the pure shadow, across the field boundary, into a column, and a
 /// lookup tying that column to the table.
@@ -486,7 +328,7 @@ fn program_reading_a_sequence_at_a_witness_index(bits: usize, slots: usize) -> H
         block.emit(OpCode::WriteWitness {
             result: Some(column),
             value: image,
-            pinned: false,
+            column: None,
         });
         block.emit(OpCode::Lookup {
             target: LookupTarget::Array(table),
@@ -600,19 +442,81 @@ fn the_field_image_of_a_pure_read_is_cast_from_the_limbs_it_was_read_as() {
     );
 }
 
-/// A pinned write of a value stripped from a wide witness, which every witnessed entry-point
-/// return is, writes each limb from the limb it was stripped from.
+/// `main(x: int(bits))`, witnessed or pure, writing `x`'s value in a pinned group for `slot`, as
+/// the entry point writes a parameter or its return.
+fn pinned_group_write_of(
+    field: FieldConfig,
+    bits: usize,
+    witnessed: bool,
+    slot: EntrySlot,
+) -> HLSSA {
+    let mut ssa = HLSSA::with_main(field, "main".to_string());
+    let main = ssa.get_unique_entrypoint_id();
+    let (param, pure, written) = (ssa.fresh_value(), ssa.fresh_value(), ssa.fresh_value());
+    HLSSABuilder::new(&mut ssa).modify_function(main, |fb| {
+        let entry = fb.function.get_entry_id();
+        let param_type = match witnessed {
+            true => Type::witness_of(Type::int(bits)),
+            false => Type::int(bits),
+        };
+        fb.function
+            .get_block_mut(entry)
+            .push_parameter(param, param_type);
+        let mut block = fb.block(entry).with_source_location(SourceLocation::test());
+        let value = if witnessed {
+            block.emit(OpCode::Cast {
+                result: pure,
+                value: param,
+                target: CastTarget::ValueOf,
+            });
+            pure
+        } else {
+            param
+        };
+        block.emit(OpCode::WriteWitnesses {
+            results: vec![written],
+            values: vec![value],
+            layout: vec![Type::int(bits)],
+            pinned: true,
+            slot,
+        });
+        block.terminate_return(vec![]);
+    });
+    ssa
+}
+
+/// The group in `ops`, the only one.
+fn the_group(ops: &[OpCode]) -> (usize, &[ValueId], &[ValueId], &[Type]) {
+    let (index, op) = ops
+        .iter()
+        .enumerate()
+        .find(|(_, op)| matches!(op, OpCode::WriteWitnesses { .. }))
+        .expect("the group survives the pass");
+    let OpCode::WriteWitnesses {
+        results,
+        values,
+        layout,
+        ..
+    } = op
+    else {
+        unreachable!()
+    };
+    (index, results, values, layout)
+}
+
+/// A group writing a value stripped from a wide witness, which every witnessed entry-point return
+/// is, writes each limb from the limb it was stripped from.
 ///
 /// The strip recombines the limbs for users that want the whole value. Splitting it again would
 /// cost a logical right shift and a narrowing per limb at the full width, all in witness
-/// generation, so the write takes the stripped limbs: every `Field` cast takes one of the strip's
-/// results, and nothing shifts right or divides.
+/// generation, so the group takes the stripped limbs as its values, and nothing shifts right or
+/// divides.
 #[test]
-fn a_pinned_write_of_a_stripped_witness_writes_the_limbs_it_was_stripped_from() {
+fn a_group_write_of_a_stripped_witness_writes_the_limbs_it_was_stripped_from() {
     for field in fields() {
         let id = field.id();
         let bits = limbed_widths(field)[0];
-        let mut ssa = pinned_write_of(field, bits, true, entry_return());
+        let mut ssa = pinned_group_write_of(field, bits, true, EntrySlot::Return);
         run_pass(&mut ssa);
         let ops = emitted(&ssa);
 
@@ -632,26 +536,11 @@ fn a_pinned_write_of_a_stripped_witness_writes_the_limbs_it_was_stripped_from() 
             limb_widths(bits, witness_limb_bits(field)).len(),
             "{id:?}: one strip per limb"
         );
-        let imaged: Vec<ValueId> = ops
-            .iter()
-            .filter_map(|op| match op {
-                OpCode::Cast {
-                    value,
-                    target: CastTarget::Field,
-                    ..
-                } => Some(*value),
-                _ => None,
-            })
-            .collect();
+        let (_, _, values, _) = the_group(&ops);
         assert_eq!(
-            imaged, stripped,
-            "{id:?}: each written limb is cast from a stripped limb, not split out of the whole value"
+            values, stripped,
+            "{id:?}: each written limb is a stripped limb, not split out of the whole value"
         );
-        let pinned = ops
-            .iter()
-            .filter(|op| matches!(op, OpCode::WriteWitness { pinned: true, .. }))
-            .count();
-        assert_eq!(pinned, stripped.len(), "{id:?}: one pinned column per limb");
         assert!(
             !ops.iter().any(|op| matches!(
                 op,
@@ -665,81 +554,71 @@ fn a_pinned_write_of_a_stripped_witness_writes_the_limbs_it_was_stripped_from() 
     }
 }
 
-/// `main(x: int(bits))`, witnessed or pure, writing `x`'s value to a pinned column at `location`.
-fn pinned_write_of(
-    field: FieldConfig,
-    bits: usize,
-    witnessed: bool,
-    location: SourceLocation,
-) -> HLSSA {
-    let mut ssa = HLSSA::with_main(field, "main".to_string());
-    let main = ssa.get_unique_entrypoint_id();
-    let (param, pure, written) = (ssa.fresh_value(), ssa.fresh_value(), ssa.fresh_value());
-    HLSSABuilder::new(&mut ssa).modify_function(main, |fb| {
-        let entry = fb.function.get_entry_id();
-        let param_type = match witnessed {
-            true => Type::witness_of(Type::int(bits)),
-            false => Type::int(bits),
-        };
-        fb.function
-            .get_block_mut(entry)
-            .push_parameter(param, param_type);
-        let mut block = fb.block(entry).with_source_location(location);
-        let value = if witnessed {
-            block.emit(OpCode::Cast {
-                result: pure,
-                value: param,
-                target: CastTarget::ValueOf,
-            });
-            pure
-        } else {
-            param
-        };
-        block.emit(OpCode::WriteWitness {
-            result: Some(written),
-            value,
-            pinned: true,
-        });
-        block.terminate_return(vec![]);
-    });
-    ssa
-}
-
-/// Where `bind_return_deep` writes the entry point's return.
-fn entry_return() -> SourceLocation {
-    SourceLocation::synthetic(ENTRY_RETURN_ORIGIN)
-}
-
-/// A pure value has no strip to take limbs from, so each pinned column is written from the limb
-/// split out of the value.
+/// A parameter's group writes a wide value as its limbs, each bounded where it is written: the
+/// prover chooses them. A return's group bounds none, as its equality with the value bounds it.
 #[test]
-fn a_pinned_write_of_a_pure_value_writes_one_column_per_limb() {
+fn a_group_writes_a_wide_value_as_limbs_bounded_where_they_are_written() {
     for field in fields() {
         let id = field.id();
         let bits = limbed_widths(field)[0];
-        let mut ssa = pinned_write_of(field, bits, false, entry_return());
+        let widths = limb_widths(bits, witness_limb_bits(field));
+
+        let mut ssa = pinned_group_write_of(field, bits, false, EntrySlot::Return);
         run_pass(&mut ssa);
-        let pinned = emitted(&ssa)
-            .iter()
-            .filter(|op| matches!(op, OpCode::WriteWitness { pinned: true, .. }))
-            .count();
+        lay_out_entry_columns(&mut ssa);
+        assert!(
+            !emitted(&ssa)
+                .iter()
+                .any(|op| matches!(op, OpCode::Rangecheck { .. })),
+            "{id:?}: a return's limbs take no range check"
+        );
+
+        let mut ssa = pinned_group_write_of(field, bits, false, EntrySlot::Param(0));
+        run_pass(&mut ssa);
+        let ops = emitted(&ssa);
+        let (_, results, _, layout) = the_group(&ops);
+        assert_eq!(results.len(), widths.len(), "{id:?}: one column per limb");
         assert_eq!(
-            pinned,
-            limb_widths(bits, witness_limb_bits(field)).len(),
-            "{id:?}: one pinned column per limb"
+            layout,
+            [Type::tuple_of(
+                widths.iter().map(|width| Type::int(*width)).collect()
+            )],
+            "{id:?}: the layout holds the limbs"
+        );
+        assert!(
+            !ops.iter().any(|op| matches!(op, OpCode::Rangecheck { .. })),
+            "{id:?}: the pass bounds no limb of a group itself"
+        );
+
+        lay_out_entry_columns(&mut ssa);
+        let ops = emitted(&ssa);
+        let checks: Vec<usize> = ops
+            .iter()
+            .filter_map(|op| match op {
+                OpCode::Rangecheck { max_bits, .. } => Some(*max_bits),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(checks, widths, "{id:?}: each limb is checked at its width");
+        let order: Vec<bool> = ops
+            .iter()
+            .filter_map(|op| match op {
+                OpCode::WriteWitness {
+                    column: Some(_), ..
+                } => Some(true),
+                OpCode::Rangecheck { .. } => Some(false),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            order,
+            widths
+                .iter()
+                .flat_map(|_| [true, false])
+                .collect::<Vec<_>>(),
+            "{id:?}: each limb is checked after its write and before the next"
         );
     }
-}
-
-/// A pinned wide write takes no range check, which only the entry point's return binding makes
-/// sound, so one anywhere else is refused.
-#[test]
-#[should_panic(expected = "a pinned write of a wide value outside the entry point's return")]
-fn a_pinned_wide_write_outside_the_return_is_refused() {
-    let field = bn254();
-    let bits = limbed_widths(field)[0];
-    let mut ssa = pinned_write_of(field, bits, true, SourceLocation::test());
-    run_pass(&mut ssa);
 }
 
 /// A `Field` cast of a wide witnessed value is its residue as one element: the sum of the limbs at
@@ -1114,7 +993,7 @@ fn check_a_read_takes_only_its_element<F: MavrosField>(field: FieldConfig, bits:
             let low = e.cast_to(CastTarget::Int(32), element);
             e.terminate_return(vec![low]);
         });
-        let input = InputValueOrdered::Field(F::from_element(field.constant(0u128)));
+        let input = InputValueOrdered::Int(IntBits::zero(32));
         forgery::accepts_the_forgery::<F>(ssa, &[input], |ssa| {
             // A constant array is split into one per limb, in limb order, each read at the hinted
             // index: those reads are the hints.

@@ -19,28 +19,29 @@
 //! manifest must agree with the R1CS and the bytecode's header with both, and no bytes may follow
 //! the body.
 //!
-//! The manifest records only what the R1CS cannot say: each parameter's name, visibility, width and
-//! witness columns, and the return's. Witness and constraint counts come from the R1CS layouts, and
-//! LogUp challenge `i` sits at `witness_layout.challenges_start() + i`, which is offset `i` into
-//! the post-commitment witness. The argument repeats `logup_repetitions` times: repetition `k`
-//! reads challenges `k·c` to `k·c + c − 1`, where `c = challenges_size / logup_repetitions` is 2
-//! when a table has a value column and 1 otherwise. The prover draws every challenge independently.
+//! The manifest records only what the R1CS cannot say: each parameter's name, visibility, entry
+//! blob cells and witness columns, the return's columns, and the limb width the compiler cut wide
+//! integers at. Witness and constraint counts come from the R1CS layouts, and LogUp challenge `i`
+//! sits at `witness_layout.challenges_start() + i`, which is offset `i` into the post-commitment
+//! witness. The argument repeats `logup_repetitions` times: repetition `k` reads challenges `k·c`
+//! to `k·c + c − 1`, where `c = challenges_size / logup_repetitions` is 2 when a table has a value
+//! column and 1 otherwise. The prover draws every challenge independently.
 //!
-//! The entry blob holds the parameters only, in ABI order. Witness columns follow the wrapper's
-//! write order instead: column 0 is the constant one, then the public parameters in ABI order,
-//! then the private parameters that survived dead-code elimination in ABI order, and the computed
-//! return after `main`'s internal columns.
+//! The entry blob is  a buffer of `u64` cells holding the parameters only, in ABI order. Witness columns follow the wrapper's write order instead: column 0
+//! is the constant one, then the public parameters in ABI order, then the private parameters in
+//! ABI order, and the computed return after `main`'s internal columns.
 //!
 //! [`PROGRAM_FORMAT_VERSION`]: crate::program_header::PROGRAM_FORMAT_VERSION
 
-use std::ops::Range;
-
 use bincode::Options as _;
+use mavros_int_semantics::IntBits;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    FieldId, LogupStrides, MavrosField, R1CS, SealedR1CS, field_tag,
+    FieldId, InputValueOrdered, LogupStrides, MavrosField, R1CS, SealedR1CS,
+    field::limbs::{limb_widths, witness_limb_candidates_within},
+    field_tag,
     program_header::{ENTRY_AD, ENTRY_WITGEN, NO_ENTRY_POINT, ProgramHeader},
 };
 
@@ -57,17 +58,18 @@ impl ParamVisibility {
     }
 }
 
-/// The entry blob slot is the sum of the widths before it: [`WitnessManifest::blob_slots`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManifestParam {
     pub name: String,
     pub visibility: ParamVisibility,
-    /// The parameter's entry-blob elements: one per scalar or string byte, and one per limb of an
-    /// integer too wide for one element.
-    pub width: usize,
+    /// The parameter's witness columns: one per scalar or string byte, and one per limb of an
+    /// integer too wide for one element. Zero for an elided parameter, which has none.
+    pub columns: usize,
     /// `None` for an elided private or zero-width parameter.
     pub column_start: Option<usize>,
+    /// The parameter's `u64` cells in the entry blob.
+    pub num_cells: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,7 +83,7 @@ pub struct ReturnSlot {
     pub visibility: ParamVisibility,
 }
 
-/// Where `main`'s parameters and return sit in the entry blob and the witness.
+/// Where `main`'s parameters and return sit in the witness.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WitnessManifest {
@@ -89,27 +91,32 @@ pub struct WitnessManifest {
     pub parameters: Vec<ManifestParam>,
     /// Present exactly when the ABI declares a return.
     pub returns: Option<ReturnSlot>,
+    /// Number of bits per limb. `None` if the `WideWitnessInts` pass did not run.
+    pub limb_bits: Option<usize>,
 }
 
 impl WitnessManifest {
-    /// Flattened width of the entry blob: the parameters in ABI order.
-    pub fn entry_blob_field_count(&self) -> usize {
-        self.parameters.iter().map(|param| param.width).sum()
-    }
-
-    /// Each parameter with the entry blob slots it occupies, in ABI order.
-    pub fn blob_slots(&self) -> impl Iterator<Item = (&ManifestParam, Range<usize>)> {
-        let mut offset = 0;
-        self.parameters.iter().map(move |param| {
-            let start = offset;
-            offset += param.width;
-            (param, start..offset)
-        })
+    /// The number of entry blob's `u64` cells, or `None` on overflow.
+    pub fn entry_blob_cells(&self) -> Option<usize> {
+        self.parameters
+            .iter()
+            .try_fold(0usize, |total, param| total.checked_add(param.num_cells))
     }
 
     /// Checks the parameter and return columns against `r1cs`'s witness layout.
     pub fn validate<F: MavrosField>(&self, r1cs: &R1CS<F>) -> Result<(), String> {
         let layout = r1cs.witness_layout;
+        if self.entry_blob_cells().is_none() {
+            return Err("witness manifest entry blob cells overflow".to_string());
+        }
+        if let Some(b) = self.limb_bits
+            && !witness_limb_candidates_within(F::CONFIG.widest_injective_int_bits())
+                .any(|limb_bits| limb_bits == b)
+        {
+            return Err(format!(
+                "witness manifest disagrees with the field: limb width {b}"
+            ));
+        }
         let check = |ok: bool, what: &str| {
             ok.then_some(())
                 .ok_or_else(|| format!("witness manifest disagrees with the R1CS: {what}"))
@@ -119,10 +126,6 @@ impl WitnessManifest {
                 format!("witness manifest disagrees with the R1CS: {what} overflows")
             })
         };
-        self.parameters
-            .iter()
-            .try_fold(0, |total, param| add(total, param.width, "entry blob"))?;
-
         // Columns after the constant one: public parameters, then the surviving private ones.
         let mut column = 1;
         for public in [true, false] {
@@ -130,7 +133,7 @@ impl WitnessManifest {
                 if param.visibility.is_public() != public {
                     continue;
                 }
-                if param.width == 0 {
+                if param.columns == 0 {
                     check(param.column_start.is_none(), "zero-width parameter column")?;
                     continue;
                 }
@@ -138,7 +141,7 @@ impl WitnessManifest {
                     None => check(!public, "public parameter without columns")?,
                     Some(start) => {
                         check(start == column, "parameter column")?;
-                        column = add(column, param.width, "parameter columns")?;
+                        column = add(column, param.columns, "parameter columns")?;
                     }
                 }
             }
@@ -162,20 +165,163 @@ impl WitnessManifest {
         }
         Ok(())
     }
+
+    /// Checks that each input and any declared return witnesses are held correctly in their columns.
+    pub fn check_witness<F: MavrosField>(
+        &self,
+        params: &[InputValueOrdered<F>],
+        declared_return: Option<&InputValueOrdered<F>>,
+        wit_pre_comm: &[F],
+    ) -> Result<(), String> {
+        if params.len() != self.parameters.len() {
+            return Err(format!(
+                "{} inputs supplied but the manifest has {} parameters",
+                params.len(),
+                self.parameters.len()
+            ));
+        }
+        for (param, value) in self.parameters.iter().zip(params) {
+            check_columns(
+                &format!("parameter `{}`", param.name),
+                value,
+                param.columns,
+                param.column_start,
+                self.limb_bits,
+                wit_pre_comm,
+            )?;
+        }
+        if let Some(declared) = declared_return {
+            self.check_declared_return(declared, wit_pre_comm)?;
+        }
+        Ok(())
+    }
+
+    /// Checks that the return columns hold `declared_return`.
+    ///
+    /// The manifest must already be validated against the R1CS.
+    pub fn check_declared_return<F: MavrosField>(
+        &self,
+        declared_return: &InputValueOrdered<F>,
+        wit_pre_comm: &[F],
+    ) -> Result<(), String> {
+        let Some(ret) = self.returns else {
+            return Err(
+                "declared return: the inputs declare `return` but the program has no return"
+                    .to_string(),
+            );
+        };
+        check_columns(
+            "declared return",
+            declared_return,
+            ret.len,
+            ret.column_start,
+            self.limb_bits,
+            wit_pre_comm,
+        )
+    }
+}
+
+/// The witness columns `value` is written to.
+pub fn column_values<F: MavrosField>(
+    value: &InputValueOrdered<F>,
+    limb_bits: Option<usize>,
+) -> Result<Vec<F>, String> {
+    let mut columns = Vec::new();
+    push_column_values(value, limb_bits, &mut columns)?;
+    Ok(columns)
+}
+
+fn push_column_values<F: MavrosField>(
+    value: &InputValueOrdered<F>,
+    limb_bits: Option<usize>,
+    columns: &mut Vec<F>,
+) -> Result<(), String> {
+    let to_element = |pattern: &IntBits| {
+        F::try_from_canonical_limbs(pattern.limbs())
+            .expect("an injective width is below the modulus")
+    };
+    match value {
+        InputValueOrdered::Field(element) => columns.push(*element),
+        InputValueOrdered::Int(pattern) if pattern.bits() > F::CONFIG.multi_cell_int_bits() => {
+            let limb_bits = limb_bits.ok_or_else(|| {
+                format!(
+                    "an int{} is written as limbs but the manifest records no limb width",
+                    pattern.bits()
+                )
+            })?;
+            let mut low = 0;
+            for limb_width in limb_widths(pattern.bits(), limb_bits) {
+                columns.push(to_element(&pattern.bit_range(low, limb_width)));
+                low += limb_width;
+            }
+        }
+        InputValueOrdered::Int(pattern) => columns.push(to_element(pattern)),
+        InputValueOrdered::Vec(elements) => {
+            for element in elements {
+                push_column_values(element, limb_bits, columns)?;
+            }
+        }
+        InputValueOrdered::Struct(fields) => {
+            for (_, value) in fields {
+                push_column_values(value, limb_bits, columns)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks that `value` is written to `len` columns from `column_start`, unless it has no columns.
+fn check_columns<F: MavrosField>(
+    what: &str,
+    value: &InputValueOrdered<F>,
+    len: usize,
+    column_start: Option<usize>,
+    limb_bits: Option<usize>,
+    wit_pre_comm: &[F],
+) -> Result<(), String> {
+    // An elided or zero-width value is not in the witness, so there is nothing to check.
+    let Some(column_start) = column_start else {
+        return Ok(());
+    };
+    let expected = column_values(value, limb_bits).map_err(|error| format!("{what}: {error}"))?;
+    if expected.len() != len {
+        return Err(format!(
+            "{what} is written to {} columns but the manifest gives it {len}",
+            expected.len()
+        ));
+    }
+    for (j, expected) in expected.iter().enumerate() {
+        let column = column_start + j;
+        match wit_pre_comm.get(column) {
+            Some(actual) if actual == expected => {}
+            Some(actual) => {
+                return Err(format!(
+                    "{what}: witness[{column}] holds {actual} but the input is {expected}"
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "{what}: witness has no column {column} (pre-commitment witness has {} \
+                     values)",
+                    wit_pre_comm.len()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub const ARTIFACT_MAGIC: [u8; 8] = *b"MAVR1CS\0";
 /// Format version this crate writes and the only one it reads.
-pub const ARTIFACT_FORMAT_VERSION: u32 = 4;
+pub const ARTIFACT_FORMAT_VERSION: u32 = 5;
 /// The first format version with a compiler field.
 const COMPILER_SINCE_VERSION: u32 = 3;
 
-/// Domain separator of [`Artifact::circuit_digest`], the one `r1cs.bin`'s digest used, so that a
-/// circuit keeps its digest. Bump when its preimage encoding changes.
-pub const CIRCUIT_DIGEST_DOMAIN: &[u8] = b"mavros-r1cs-artifact-v1\0";
+/// Domain separator of [`Artifact::circuit_digest`]. Bump when its preimage encoding changes.
+pub const CIRCUIT_DIGEST_DOMAIN: &[u8] = b"mavros-r1cs-artifact-v2\0";
 
 /// Domain separator of [`Artifact::digest`]. Bump when its preimage encoding changes.
-pub const ARTIFACT_DIGEST_DOMAIN: &[u8] = b"mavros-artifact-v1\0";
+pub const ARTIFACT_DIGEST_DOMAIN: &[u8] = b"mavros-artifact-v2\0";
 
 const VERSION_OFFSET: usize = ARTIFACT_MAGIC.len();
 const COMPILER_LEN_OFFSET: usize = VERSION_OFFSET + 4;
@@ -352,8 +498,7 @@ impl<F: MavrosField> Artifact<F> {
         }
     }
 
-    /// Checks the manifest and LogUp layout against the R1CS, and the bytecode's header against
-    /// both.
+    /// Checks the manifest, the LogUp layout and the bytecode's header against the R1CS.
     fn check(
         manifest: &WitnessManifest,
         r1cs: &R1CS<F>,
@@ -491,7 +636,8 @@ impl<F: MavrosField> Artifact<F> {
     }
 }
 
-/// Checks the bytecode's header against the R1CS and manifest. The opcode stream is not validated.
+/// Checks the bytecode's header against the R1CS and the manifest. The opcode stream is not
+/// validated.
 fn check_bytecode<F: MavrosField>(
     bytecode: &[u64],
     r1cs: &R1CS<F>,
@@ -519,11 +665,13 @@ fn check_bytecode<F: MavrosField>(
             ));
         }
     }
-    let blob = manifest.entry_blob_field_count();
-    if header.entry_blob_field_count != blob {
+    let num_entry_cells = manifest
+        .entry_blob_cells()
+        .ok_or("the manifest's entry blob cells overflow")?;
+    if num_entry_cells != header.entry_blob_cell_count {
         return Err(format!(
-            "the bytecode reads an entry blob of {} fields but the manifest has {blob}",
-            header.entry_blob_field_count
+            "the bytecode's entry blob has {} cells but the manifest's parameters have {num_entry_cells}",
+            header.entry_blob_cell_count
         ));
     }
     Ok(())
@@ -531,6 +679,8 @@ fn check_bytecode<F: MavrosField>(
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
+
     use super::*;
     use crate::{
         Bn254, ConstraintsLayout, Goldilocks, MAX_LOGUP_REPETITIONS, R1C, WitnessLayout,
@@ -571,14 +721,16 @@ mod tests {
                 ManifestParam {
                     name: "x".into(),
                     visibility: ParamVisibility::Private,
-                    width: 1,
+                    columns: 1,
                     column_start: Some(2),
+                    num_cells: 4,
                 },
                 ManifestParam {
                     name: "y".into(),
                     visibility: ParamVisibility::Public,
-                    width: 1,
+                    columns: 1,
                     column_start: Some(1),
+                    num_cells: 4,
                 },
             ],
             returns: Some(ReturnSlot {
@@ -586,12 +738,14 @@ mod tests {
                 len: 1,
                 visibility: ParamVisibility::Public,
             }),
+            limb_bits: None,
         }
     }
 
-    /// A header agreeing with `manifest` and `r1cs`: no constant pool or globals, witgen and AD
-    /// entries at the one function that follows, which is a marker, a frame size and one opcode.
-    fn bytecode(manifest: &WitnessManifest, r1cs: &R1CS<Bn254>) -> Vec<u64> {
+    /// A header agreeing with `r1cs`: no constant pool or globals, an entry blob of the two bn254
+    /// parameters' 8 cells, and witgen and AD entries at the one function that follows, which is a
+    /// marker, a frame size and one opcode.
+    fn bytecode(r1cs: &R1CS<Bn254>) -> Vec<u64> {
         let mut words = vec![
             PROGRAM_MAGIC,
             PROGRAM_FORMAT_VERSION,
@@ -600,14 +754,7 @@ mod tests {
         ];
         words.extend(ConstraintLayouts::new(r1cs.witness_layout, r1cs.constraints_layout).words());
         let marker = words.len() as u64 + 6;
-        words.extend([
-            0,
-            0,
-            manifest.entry_blob_field_count() as u64,
-            2,
-            marker,
-            marker,
-        ]);
+        words.extend([0, 0, 8, 2, marker, marker]);
         words.extend([FUNCTION_MARKER, 0, 0]);
         words
     }
@@ -633,7 +780,7 @@ mod tests {
     }
 
     fn artifact(manifest: WitnessManifest, r1cs: R1CS<Bn254>) -> Artifact<Bn254> {
-        let bytecode = bytecode(&manifest, &r1cs);
+        let bytecode = bytecode(&r1cs);
         build(manifest, r1cs, bytecode, abi())
     }
 
@@ -655,7 +802,7 @@ mod tests {
             "test".into(),
             manifest.clone(),
             SealedR1CS::new(r1cs.clone()),
-            bytecode(&manifest, &r1cs),
+            bytecode(&r1cs),
             abi(),
         );
         let decoded = read(&bytes_of(manifest, r1cs));
@@ -688,7 +835,7 @@ mod tests {
             |m, _| m.parameters[0].column_start = None,
             // A zero-width parameter has none either.
             |m, _| {
-                m.parameters[0].width = 0;
+                m.parameters[0].columns = 0;
                 m.parameters[0].column_start = None;
             },
         ];
@@ -709,7 +856,7 @@ mod tests {
             assert_ne!(decoded.digest(), decoded.circuit_digest());
             assert_ne!(decoded.circuit_digest(), decoded.r1cs().digest());
             assert_eq!(decoded.manifest(), &m);
-            assert_eq!(decoded.bytecode(), bytecode(&m, &r));
+            assert_eq!(decoded.bytecode(), bytecode(&r));
             assert_eq!(decoded.abi(), abi());
             assert_eq!(decoded.compiler(), "test");
             assert_eq!(
@@ -897,15 +1044,13 @@ mod tests {
     #[test]
     fn artifact_rejects_overflowing_ranges_and_totals() {
         let cases: [fn(&mut WitnessManifest, &mut R1CS<Bn254>); 2] = [
-            |m, _| m.parameters[0].width = usize::MAX,
+            |m, _| m.parameters[1].columns = usize::MAX,
             |m, _| m.returns.as_mut().unwrap().len = usize::MAX,
         ];
         for (case, mutate) in cases.into_iter().enumerate() {
             let (mut m, mut r) = (manifest(), r1cs());
             mutate(&mut m, &mut r);
-            let bytes = build(m, r, bytecode(&manifest(), &r1cs()), abi())
-                .to_bytes()
-                .unwrap();
+            let bytes = build(m, r, bytecode(&r1cs()), abi()).to_bytes().unwrap();
             assert!(
                 matches!(read(&bytes), Err(ArtifactError::Invalid(_))),
                 "overflow case {case}"
@@ -943,7 +1088,6 @@ mod tests {
                 |b| b[4] += 1,
                 "constraint layouts disagree",
             ),
-            ("another entry blob", |b| b[15] += 1, "entry blob of"),
             (
                 "ends inside the header",
                 |b| b.truncate(3),
@@ -954,6 +1098,7 @@ mod tests {
                 |b| b[13] = u64::MAX,
                 "ends inside its header",
             ),
+            ("another entry blob", |b| b[15] += 1, "entry blob has"),
             (
                 "entry table past the end",
                 |b| b[16] = u64::MAX,
@@ -1016,7 +1161,7 @@ mod tests {
             ),
         ];
         for (case, mutate, expected) in cases {
-            let mut words = bytecode(&manifest(), &r1cs());
+            let mut words = bytecode(&r1cs());
             mutate(&mut words);
             let built = Artifact::new(
                 "test".into(),
@@ -1046,14 +1191,13 @@ mod tests {
             "19a818fdfde1381d0a34923b663aeb61e431643eaf0cc3d8e435cd944a7289f4"
         );
         let pinned = artifact(manifest(), r1cs());
-        // The digest the r1cs.bin artifact carried for this circuit.
         assert_eq!(
             pinned.circuit_digest_hex(),
-            "2192560a2e938f3ae252363dad5eedb0f1c5de48c88201be9d5f51bd2c19229e"
+            "d0df127650e8d8338ed52329bb493b7c87570b385da6cf4828092e4046ba2156"
         );
         assert_eq!(
             hex(&pinned.digest()),
-            "102d64fce93fcfd06a24434db0568142ea92ec39e04078c99cc47e6274b08545"
+            "e430bb28f2cb3e8f8c558c7ed89ca0119e10e1197854a572a1a6657443102e46"
         );
 
         // The compiler version stays outside both digests.
@@ -1061,7 +1205,7 @@ mod tests {
             "other".into(),
             manifest(),
             SealedR1CS::new(r1cs()),
-            bytecode(&manifest(), &r1cs()),
+            bytecode(&r1cs()),
             abi(),
         )
         .unwrap();
@@ -1073,16 +1217,11 @@ mod tests {
         );
 
         // Bytecode and ABI move the artifact digest only; the circuit moves both.
-        let mut words = bytecode(&manifest(), &r1cs());
+        let mut words = bytecode(&r1cs());
         *words.last_mut().unwrap() = 7;
         for other in [
             build(manifest(), r1cs(), words, abi()),
-            build(
-                manifest(),
-                r1cs(),
-                bytecode(&manifest(), &r1cs()),
-                b"{ }".to_vec(),
-            ),
+            build(manifest(), r1cs(), bytecode(&r1cs()), b"{ }".to_vec()),
         ] {
             assert_eq!(other.circuit_digest(), pinned.circuit_digest());
             assert_ne!(other.digest(), pinned.digest());
@@ -1125,14 +1264,14 @@ mod tests {
         let with_parts = |bytecode: Vec<u64>, abi: Vec<u8>| {
             build(manifest(), r1cs(), bytecode, abi).to_bytes().unwrap()
         };
-        let mut words = bytecode(&manifest(), &r1cs());
+        let mut words = bytecode(&r1cs());
         *words.last_mut().unwrap() = 7;
         rejects(
             &with_honest_digest(with_parts(words, abi())),
             "changed bytecode word",
         );
         rejects(
-            &with_honest_digest(with_parts(bytecode(&manifest(), &r1cs()), b"{ }".to_vec())),
+            &with_honest_digest(with_parts(bytecode(&r1cs()), b"{ }".to_vec())),
             "changed ABI byte",
         );
 

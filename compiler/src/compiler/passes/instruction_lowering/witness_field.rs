@@ -185,7 +185,7 @@ impl LowerWitnessFieldOps {
         b.emit(OpCode::WriteWitness {
             result: Some(result),
             value: quotient_hint_field,
-            pinned: false,
+            column: None,
         });
         b.constrain(result, rhs, lhs);
         true
@@ -233,7 +233,7 @@ impl LowerWitnessFieldOps {
         b.emit(OpCode::WriteWitness {
             result: Some(result),
             value: quotient_hint_field,
-            pinned: false,
+            column: None,
         });
 
         let lhs_gated = if lhs_witness && condition_type.is_witness_of() {
@@ -706,7 +706,7 @@ mod tests {
             }
             let mut inputs = vec![InputValueOrdered::Field(F::from_element(value))];
             if guarded {
-                inputs.push(InputValueOrdered::Field(F::ONE));
+                inputs.push(InputValueOrdered::Int(IntBits::one(1)));
             }
             accepts_the_forgery::<F>(ssa.clone(), &inputs, |ssa| {
                 forge_radix_byte_hints(ssa, &table)
