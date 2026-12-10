@@ -646,6 +646,26 @@
 | noir_failure_tests/zst_slice_remove_oob_fails | ✅ | ✅ | 91 | 119 | 5392 | 2478 | 24934 | 265866 | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | ✅ | ✅ | N/A | N/A | ✅ | ✅ | ✅ | goldilocks |
 | noir_failure_tests/zst_slice_set_oob_fails | ✅ | ✅ | 33 | 61 | 5800 | 2476 | 36800 | 277754 | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | ✅ | ✅ | N/A | N/A | ✅ | ✅ | ✅ | bn254 |
 | noir_failure_tests/zst_slice_set_oob_fails | ✅ | ✅ | 91 | 119 | 5392 | 2473 | 24934 | 265866 | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | ✅ | ✅ | N/A | N/A | ✅ | ✅ | ✅ | goldilocks |
+| freiwire_tests/add_xor | ✅ | ✅ | 134 | 248 | 17480 | 4745 | 54938 | 296875 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | bn254 |
+| freiwire_tests/add_xor | ✅ | ✅ | 368 | 484 | 16576 | 4739 | 34918 | 276956 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | goldilocks |
+| freiwire_tests/blake2s_32 | ✅ | ✅ | 30884 | 56811 | 74000 | 74085 | 149222 | 403992 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | bn254 |
+| freiwire_tests/blake2s_32 | ✅ | ✅ | 90572 | 116495 | 72864 | 74076 | 112200 | 366922 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | goldilocks |
+| freiwire_tests/rot | ✅ | ✅ | 142 | 270 | 19384 | 5378 | 60102 | 302092 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | bn254 |
+| freiwire_tests/rot | ✅ | ✅ | 416 | 544 | 18288 | 5370 | 38509 | 280505 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | goldilocks |
+| freiwire_tests/tail_proj | ✅ | ✅ | 53 | 51 | 14664 | 3898 | 48114 | 289752 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | bn254 |
+| freiwire_tests/tail_proj | ✅ | ✅ | 53 | 51 | 13904 | 3893 | 30022 | 271728 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | goldilocks |
+| freiwire_tests/unit_array | ✅ | ✅ | 9 | 10 | 4912 | 2724 | 32647 | 273328 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | bn254 |
+| freiwire_tests/unit_array | ✅ | ✅ | 9 | 10 | 4680 | 2721 | 21970 | 262635 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | goldilocks |
+| freiwire_tests/wide_mul | ✅ | ✅ | 207 | 381 | 31720 | 3956 | 85850 | 327517 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | bn254 |
+| freiwire_tests/wide_mul | ✅ | ✅ | 648 | 801 | 222416 | 3973 | 302565 | 549200 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | goldilocks |
+| freiwire_failure_tests/add_xor_wrong_return | ✅ | ✅ | 134 | 248 | 17480 | 4766 | 54938 | 296875 | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | ✅ | ✅ | N/A | N/A | ✅ | ✅ | ✅ | bn254 |
+| freiwire_failure_tests/add_xor_wrong_return | ✅ | ✅ | 368 | 484 | 16576 | 4760 | 34918 | 276956 | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | ✅ | ✅ | N/A | N/A | ✅ | ✅ | ✅ | goldilocks |
+| freiwire_failure_tests/blake2s_32_wrong_digest | ✅ | ✅ | 30884 | 56811 | 74000 | 74106 | 149222 | 403992 | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | ✅ | ✅ | N/A | N/A | ✅ | ✅ | ✅ | bn254 |
+| freiwire_failure_tests/blake2s_32_wrong_digest | ✅ | ✅ | 90572 | 116495 | 72864 | 74097 | 112200 | 366922 | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | ✅ | ✅ | N/A | N/A | ✅ | ✅ | ✅ | goldilocks |
+| freiwire_failure_tests/rot_wrong_input | ✅ | ✅ | 142 | 270 | 19384 | 5398 | 60102 | 302092 | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | ✅ | ✅ | N/A | N/A | ✅ | ✅ | ✅ | bn254 |
+| freiwire_failure_tests/rot_wrong_input | ✅ | ✅ | 416 | 544 | 18288 | 5390 | 38509 | 280505 | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | ✅ | ✅ | N/A | N/A | ✅ | ✅ | ✅ | goldilocks |
+| freiwire_failure_tests/wide_mul_overflow | ✅ | ✅ | 207 | 381 | 31720 | 3973 | 85850 | 327517 | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | ✅ | ✅ | N/A | N/A | ✅ | ✅ | ✅ | bn254 |
+| freiwire_failure_tests/wide_mul_overflow | ✅ | ✅ | 648 | 801 | 222416 | 3990 | 302565 | 549200 | ✅ | ✅ | N/A | N/A | N/A | N/A | N/A | ✅ | ✅ | N/A | N/A | ✅ | ✅ | ✅ | goldilocks |
 | noir/test_programs/execution_success/a_1327_concrete_in_generic | ✅ | ✅ | 150 | 294 | 17384 | 6990 | 54040 | 297326 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | bn254 |
 | noir/test_programs/execution_success/a_1327_concrete_in_generic | ✅ | ✅ | 156 | 204 | 11744 | 6974 | 30352 | 273426 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | goldilocks |
 | noir/test_programs/execution_success/a_1_mul | ✅ | ✅ | 78 | 146 | 7128 | 4002 | 39898 | 281328 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | bn254 |
@@ -1779,5 +1799,5 @@
 
 Success rates count passed or not-applicable stages; ignored tests are excluded.
 
-- **bn254 success rate: 100.0%** (14176/14176 stages)
-- **goldilocks success rate: 91.9%** (13026/14176 stages)
+- **bn254 success rate: 100.0%** (14336/14336 stages)
+- **goldilocks success rate: 92.0%** (13186/14336 stages)
