@@ -1,4 +1,4 @@
-use mavros_artifacts::Bn254;
+use mavros_artifacts::{Bn254, WitnessManifest};
 use noirc_abi::{Abi, AbiParameter, AbiReturnType, AbiType, AbiVisibility, Sign};
 
 use super::*;
@@ -282,4 +282,121 @@ fn the_return_is_not_an_input() {
         declared_return::<Bn254>(&no_return, Some(&str_value("ab"))).unwrap(),
         None
     );
+}
+
+/// `fn main(x: str<2>, pub_y: pub str<2>) -> pub str<2>`: columns `[1, y, x, ..., ret]`.
+fn string_manifest(abi: &Abi) -> WitnessManifest {
+    use mavros_artifacts::{ManifestParam, ParamVisibility, ReturnSlot};
+    let parameters = abi
+        .parameters
+        .iter()
+        .map(|param| ManifestParam {
+            name: param.name.clone(),
+            visibility: if param.visibility == AbiVisibility::Public {
+                ParamVisibility::Public
+            } else {
+                ParamVisibility::Private
+            },
+            columns: 2,
+            column_start: Some(if param.visibility == AbiVisibility::Public {
+                1
+            } else {
+                3
+            }),
+            num_cells: abi_type_cells(&param.typ),
+        })
+        .collect::<Vec<_>>();
+    WitnessManifest {
+        parameters,
+        returns: Some(ReturnSlot {
+            column_start: Some(6),
+            len: 2,
+            visibility: ParamVisibility::Public,
+        }),
+        limb_bits: None,
+    }
+}
+
+#[test]
+fn witness_manifest_check_compares_every_named_column() {
+    let abi = string_abi(&["x", "pub_y"], true);
+    let params = ordered_params(&abi, &[str_value("ab"), str_value("cd")]).unwrap();
+    let declared = declared_return(&abi, Some(&str_value("ef"))).unwrap();
+    let manifest = string_manifest(&abi);
+    let field = |byte: u8| Bn254::from(byte as u64);
+    // witness[0] = 1, then the public y, the private x, an internal column, the return.
+    let mut witness = vec![Bn254::from(1u64)];
+    witness.extend(b"cdab".iter().map(|b| field(*b)));
+    witness.push(Bn254::from(99u64));
+    witness.extend(b"ef".iter().map(|b| field(*b)));
+    let check = |declared: Option<&InputValueOrdered<Bn254>>, witness: &[Bn254]| {
+        manifest.check_witness(&params, declared, witness)
+    };
+    assert_eq!(check(declared.as_ref(), &witness), Ok(()));
+    let mut wrong = witness.clone();
+    wrong[1] = field(b'z');
+    let error = check(declared.as_ref(), &wrong).unwrap_err();
+    assert!(
+        error.contains("parameter `pub_y`") && error.contains("witness[1]"),
+        "{error}"
+    );
+
+    let mut wrong = witness.clone();
+    wrong.swap(6, 7);
+    let error = check(declared.as_ref(), &wrong).unwrap_err();
+    assert!(error.contains("declared return"), "{error}");
+    assert_eq!(check(None, &wrong), Ok(()));
+
+    let error = check(declared.as_ref(), &witness[..4]).unwrap_err();
+    assert!(error.contains("no column"), "{error}");
+
+    let error = manifest
+        .check_witness(&params[..1], None, &witness)
+        .unwrap_err();
+    assert!(error.contains("inputs supplied"), "{error}");
+}
+
+#[test]
+fn witness_manifest_check_compares_every_limb() {
+    use mavros_artifacts::{Goldilocks, ManifestParam, ParamVisibility};
+
+    let abi = int_abi(Sign::Unsigned, 64);
+    let value = BigInt::from(0x0004_0003_0002_0001u64);
+    let params = ordered_params::<Goldilocks>(&abi, &[Value::Int(value)]).unwrap();
+    let manifest = WitnessManifest {
+        parameters: vec![ManifestParam {
+            name: "x".into(),
+            visibility: ParamVisibility::Private,
+            columns: 4,
+            column_start: Some(1),
+            num_cells: abi_type_cells(&abi.parameters[0].typ),
+        }],
+        returns: None,
+        limb_bits: Some(16),
+    };
+    let witness: Vec<_> = [1u64, 1, 2, 3, 4].map(Goldilocks::from).to_vec();
+    assert_eq!(manifest.check_witness(&params, None, &witness), Ok(()));
+
+    for column in 1..=4 {
+        let mut wrong = witness.clone();
+        wrong[column] = Goldilocks::from(9u64);
+        let error = manifest.check_witness(&params, None, &wrong).unwrap_err();
+        assert!(
+            error.contains("parameter `x`") && error.contains(&format!("witness[{column}]")),
+            "{error}"
+        );
+    }
+
+    let mut wider = manifest.clone();
+    wider.limb_bits = Some(32);
+    let error = wider.check_witness(&params, None, &witness).unwrap_err();
+    assert!(
+        error.contains("is written to 2 columns but the manifest gives it 4"),
+        "{error}"
+    );
+
+    let mut uncut = manifest.clone();
+    uncut.limb_bits = None;
+    let error = uncut.check_witness(&params, None, &witness).unwrap_err();
+    assert!(error.contains("manifest records no limb width"), "{error}");
 }

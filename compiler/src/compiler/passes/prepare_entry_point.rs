@@ -773,7 +773,7 @@ mod tests {
         driver::Driver,
         forgery,
     };
-    use mavros_artifacts::{Bn254, InputValueOrdered};
+    use mavros_artifacts::{Bn254, Goldilocks, InputValueOrdered, MavrosField};
 
     fn add_sink(ssa: &mut HLSSA, params: &[Type]) -> FunctionId {
         HLSSABuilder::new(ssa)
@@ -1279,10 +1279,25 @@ mod tests {
 
     /// A prover that adds `2^w` to one limb of a wide parameter and takes one from the next keeps
     /// the integer the limbs spell. Only the limb's range check refuses it, so each limb's check is
-    /// load-bearing.
+    /// load-bearing, whether `main` is constrained or not.
     #[test]
     fn a_wide_parameter_limb_out_of_range_is_refused() {
-        let field = FieldConfig::bn254();
+        for unconstrained in [false, true] {
+            check_wide_parameter_limbs_are_range_checked::<Bn254>(
+                FieldConfig::bn254(),
+                unconstrained,
+            );
+            check_wide_parameter_limbs_are_range_checked::<Goldilocks>(
+                FieldConfig::goldilocks(),
+                unconstrained,
+            );
+        }
+    }
+
+    fn check_wide_parameter_limbs_are_range_checked<F: MavrosField>(
+        field: FieldConfig,
+        unconstrained: bool,
+    ) {
         let bits = 300;
         let mut ssa = HLSSA::with_main(field, "main".to_string());
         let main = ssa.get_unique_entrypoint_id();
@@ -1300,7 +1315,8 @@ mod tests {
         let all_ones = |width: usize| field.two_pow(width) - field.constant(1u64);
 
         let accepts = |forged: Vec<(usize, Field)>| {
-            forgery::accepts_the_forgery::<Bn254>(ssa.clone(), &[input.clone()], |ssa| {
+            let configure = |driver: &mut Driver| driver.set_main_is_unconstrained(unconstrained);
+            forgery::accepts_the_forgery_with::<F>(ssa.clone(), &[input.clone()], configure, |ssa| {
                 // The parameter's limbs are the columns after the constant one.
                 let column_of = |column: ValueId| match ssa.get_const(column).as_deref() {
                     Some(Constant::Int(bits)) => bits.limbs()[0] as usize,
@@ -1341,7 +1357,12 @@ mod tests {
             })
         };
 
-        assert!(accepts(vec![]), "the honest limbs are refused");
+        let mode = if unconstrained { "unconstrained" } else { "constrained" };
+        assert!(
+            accepts(vec![]),
+            "{:?}, {mode} main: the honest limbs are refused",
+            field.id()
+        );
         for (index, width) in widths.iter().enumerate() {
             let mut forged = vec![(index, all_ones(*width) + field.two_pow(*width))];
             if let Some(next) = widths.get(index + 1) {
@@ -1349,7 +1370,8 @@ mod tests {
             }
             assert!(
                 !accepts(forged),
-                "limb {index} of {} past 2^{width} is accepted",
+                "{:?}, {mode} main: limb {index} of {} past 2^{width} is accepted",
+                field.id(),
                 widths.len()
             );
         }

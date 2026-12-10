@@ -353,6 +353,12 @@ impl Driver {
         self.max_limb_bits = Some(bits);
     }
 
+    /// Call `main` unconstrained from the entry wrapper.
+    #[cfg(test)]
+    pub fn set_main_is_unconstrained(&mut self, unconstrained: bool) {
+        self.main_is_unconstrained = unconstrained;
+    }
+
     pub fn enable_r1cs_profile(&mut self) {
         self.r1cs_profiling = true;
     }
