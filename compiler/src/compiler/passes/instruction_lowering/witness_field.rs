@@ -528,6 +528,12 @@ impl LowerWitnessFieldOps {
             };
             (results[0], binding)
         } else {
+            // Padding takes as many bytes as the element occupies, and every field's element
+            // occupies at least `MIN_LOOPED_RUN`, so a padded decomposition is looped.
+            assert_eq!(
+                padding, 0,
+                "A byte decomposition padded past the element is too short to loop"
+            );
             let visit_order: Box<dyn Iterator<Item = usize>> = match endianness {
                 Endianness::Little => Box::new((0..digits).rev()),
                 Endianness::Big => Box::new(0..digits),
@@ -542,7 +548,6 @@ impl LowerWitnessFieldOps {
                 .iter()
                 .map(|&w| b.cast_to(CastTarget::Int(8), w))
                 .collect();
-            let elems = zero_extend_digits(b, elems, 8, count, endianness);
             let binding = OpCode::MkSeq {
                 result,
                 elems,
