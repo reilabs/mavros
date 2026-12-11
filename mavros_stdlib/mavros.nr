@@ -1,16 +1,16 @@
-// The compiler implements the three bodiless functions below. Noir accepts a `#[builtin]` name
-// only from its own closed list, so each is declared under `black_box`, which Noir passes through
-// untouched, and the Mavros lowering selects the intrinsic by the function's own name.
+// The compiler implements the three bodiless functions below, each declared under a builtin the
+// Noir frontend reserves for Mavros. The frontend has no implementation of them, so none can be
+// evaluated in a `comptime` context.
 
 /// `x` read as a `T`, which must be an integer, a `bool` or a `Field`.
 ///
 /// On a witness this is a pure reinterpretation: it imposes no constraints, so the caller must
 /// bound `x` below `2^bits` itself, or the circuit carries the whole element under a narrower
 /// type. On a pure value it truncates, as `T::unsafe_from(x)` does for an integer `T`.
-#[builtin(black_box)]
+#[builtin(mavros_unsafe_cast)]
 pub(crate) fn unsafe_cast<T>(x: Field) -> T {}
 
-#[builtin(black_box)]
+#[builtin(mavros_spread)]
 fn spread_inner(value: u32, bits: u32) -> u64 {}
 
 /// Interleaves the low `N` bits of `value` with zeros, so that bit `i` lands on bit `2i`. `N` is
@@ -23,7 +23,7 @@ pub fn spread<let N: u32>(value: u32) -> u64 {
     spread_inner(value, N)
 }
 
-#[builtin(black_box)]
+#[builtin(mavros_unspread)]
 fn unspread_inner(value: u64, bits: u32) -> (u32, u32) {}
 
 /// Splits the low `2N` bits of `value` into its odd-indexed and even-indexed bits, each an `N`-bit
