@@ -1886,7 +1886,7 @@ impl<'a> ExpressionConverter<'a> {
                     Definition::Function(func_id) => {
                         Some(self.convert_static_call(func_id, call, b))
                     }
-                    // Builtin/LowLevel calls handle their own argument conversion
+                    // Builtin calls handle their own argument conversion
                     // since some arguments (e.g. string messages) must be skipped
                     Definition::Builtin(builtin) => {
                         // Noir resolves a `#[builtin]` name against a closed list, so a Mavros
@@ -1896,7 +1896,9 @@ impl<'a> ExpressionConverter<'a> {
                             .flatten();
                         intrinsic.or_else(|| self.convert_builtin_call(builtin.name(), call, b))
                     }
-                    Definition::LowLevel(name) => self.convert_lowlevel_call(name.name(), call, b),
+                    Definition::LowLevel(name) => {
+                        todo!("LowLevel function '{}' not yet supported", name.name())
+                    }
                     Definition::Oracle { name, .. } if name == "print" => None,
                     // Defense in depth for hand-built programs; source calls are rejected
                     // by the frontend before reaching this lowering.
@@ -2193,15 +2195,6 @@ impl<'a> ExpressionConverter<'a> {
             }
             _ => todo!("Builtin function '{}' not yet supported", name),
         }
-    }
-
-    fn convert_lowlevel_call(
-        &mut self,
-        name: &str,
-        _call: &noirc_frontend::monomorphization::ast::Call,
-        _b: &mut HLFunctionBuilder<'_>,
-    ) -> Option<ValueId> {
-        todo!("LowLevel function '{}' not yet supported", name)
     }
 
     /// Lower a call to the Mavros intrinsic that `mavros_stdlib/mavros.nr` declares as `name`

@@ -248,33 +248,30 @@ fn replace_foreign_function(function: &mut NoirFunction, replaced: &mut HashSet<
 /// Mavros' replacements for them require BN254. Gate the public APIs and their shims together, so
 /// Noir rejects unsupported uses before lowering, including calls from unconstrained functions.
 fn gate_bn254_stdlib_apis(file_manager: &FileManager, parsed_files: &mut ParsedFiles) {
-    for (path, names) in [(
-        "std/hash/mod.nr",
-        ["poseidon2_permutation", "poseidon2_permutation_internal"],
-    )] {
-        let file = file_manager
-            .name_to_id(PathBuf::from(path))
-            .expect("stdlib file exists");
-        let (module, _) = parsed_files.get_mut(&file).expect("stdlib file is parsed");
-        let mut gated = 0;
-        for item in &mut module.items {
-            let attributes = match &mut item.kind {
-                ItemKind::ModuleDecl(decl) if names.contains(&decl.ident.as_str()) => {
-                    &mut decl.outer_attributes
-                }
-                ItemKind::Function(function) if names.contains(&function.name()) => {
-                    &mut function.def.attributes.secondary
-                }
-                _ => continue,
-            };
-            attributes.push(SecondaryAttribute {
-                kind: SecondaryAttributeKind::Field(FieldPredicate::new("bn254".into(), false)),
-                location: item.location,
-            });
-            gated += 1;
-        }
-        assert_eq!(gated, names.len(), "BN254-only APIs changed in {path}");
+    let path = "std/hash/mod.nr";
+    let names = ["poseidon2_permutation", "poseidon2_permutation_internal"];
+    let file = file_manager
+        .name_to_id(PathBuf::from(path))
+        .expect("stdlib file exists");
+    let (module, _) = parsed_files.get_mut(&file).expect("stdlib file is parsed");
+    let mut gated = 0;
+    for item in &mut module.items {
+        let attributes = match &mut item.kind {
+            ItemKind::ModuleDecl(decl) if names.contains(&decl.ident.as_str()) => {
+                &mut decl.outer_attributes
+            }
+            ItemKind::Function(function) if names.contains(&function.name()) => {
+                &mut function.def.attributes.secondary
+            }
+            _ => continue,
+        };
+        attributes.push(SecondaryAttribute {
+            kind: SecondaryAttributeKind::Field(FieldPredicate::new("bn254".into(), false)),
+            location: item.location,
+        });
+        gated += 1;
     }
+    assert_eq!(gated, names.len(), "BN254-only APIs changed in {path}");
 }
 
 fn parse_workspace(workspace: &Workspace) -> (FileManager, ParsedFiles) {
