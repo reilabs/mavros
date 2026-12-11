@@ -58,7 +58,7 @@ pub const EVALUATORS: &[Evaluator] = &[
             },
             Conformance {
                 path: "compiler/src/compiler/analysis/click_cooper/lattice.rs",
-                test: "the_field_casts_fold_to_the_reference_model_on_both_fields",
+                test: "the_field_casts_fold_to_the_reference_model_on_every_field",
             },
         ],
     },
@@ -75,7 +75,7 @@ pub const EVALUATORS: &[Evaluator] = &[
             },
             Conformance {
                 path: "compiler/src/compiler/analysis/click_cooper/lattice.rs",
-                test: "the_field_casts_fold_to_the_reference_model_on_both_fields",
+                test: "the_field_casts_fold_to_the_reference_model_on_every_field",
             },
         ],
     },
@@ -123,7 +123,7 @@ pub const EVALUATORS: &[Evaluator] = &[
             },
             Conformance {
                 path: "compiler/src/compiler/codegen/hlssa_to_r1cs.rs",
-                test: "the_field_casts_agree_with_the_model_on_both_fields",
+                test: "the_field_casts_agree_with_the_model_on_every_field",
             },
         ],
     },
@@ -151,7 +151,7 @@ pub const EVALUATORS: &[Evaluator] = &[
             },
             Conformance {
                 path: "compiler/src/compiler/analysis/instrumenter.rs",
-                test: "the_field_casts_delegate_to_the_model_on_both_fields",
+                test: "the_field_casts_delegate_to_the_model_on_every_field",
             },
         ],
     },
@@ -216,11 +216,15 @@ pub const EVALUATORS: &[Evaluator] = &[
             },
             Conformance {
                 path: "vm/src/bytecode.rs",
-                test: "the_field_cast_opcodes_agree_with_the_model_on_both_fields",
+                test: "the_field_cast_opcodes_agree_with_the_model_on_every_field",
             },
             Conformance {
                 path: "compiler/tests/bigints/goldilocks.rs",
                 test: "pure_field_casts_agree_with_the_model_on_goldilocks",
+            },
+            Conformance {
+                path: "compiler/tests/bigints/bls12_381.rs",
+                test: "pure_field_casts_agree_with_the_model_on_bls12_381",
             },
         ],
     },
@@ -239,6 +243,7 @@ pub const EVALUATORS: &[Evaluator] = &[
             "compiler/src/compiler/ssa/hlssa_to_llssa.rs",
             "wasm-runtime/src/lib.rs",
             "wasm-runtime/src/goldilocks.rs",
+            "wasm-runtime/src/bls12_381.rs",
             "limb-arith/src/lib.rs",
         ],
         conformance: &[
@@ -295,6 +300,10 @@ pub const EVALUATORS: &[Evaluator] = &[
                 test: "the_goldilocks_field_conversions_agree_with_the_model",
             },
             Conformance {
+                path: "wasm-runtime/src/bls12_381.rs",
+                test: "the_bls12_381_field_conversions_agree_with_the_model",
+            },
+            Conformance {
                 path: "compiler/tests/bigints/main.rs",
                 test: "pure_field_casts_agree_with_the_model",
             },
@@ -314,7 +323,7 @@ pub const EVALUATORS: &[Evaluator] = &[
             },
             Conformance {
                 path: "compiler/src/compiler/analysis/value_range_analysis.rs",
-                test: "the_field_cast_transfer_is_sound_on_both_fields",
+                test: "the_field_cast_transfer_is_sound_on_every_field",
             },
         ],
     },

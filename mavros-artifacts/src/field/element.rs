@@ -1,12 +1,12 @@
 //! The [`FieldElement`] abstraction over the supported fields.
 //!
 //! This is the compiler middle-end's field value type: one variant per supported field, each
-//! wrapping that field's raw type (bn254's arkworks `Fr`, the hand-written [`Goldilocks`]) and
-//! forwarding every operation the middle-end needs 1:1, so bn254 output is byte-identical to
-//! computing on `Fr` directly and the rest of the compiler names no concrete field. The field is
-//! chosen once per compilation (by the program's `FieldConfig`), so every element of one program
-//! carries the same variant, and an operation on two different variants is a compiler bug that
-//! panics.
+//! wrapping that field's raw type (bn254's arkworks `Fr`, the hand-written [`Goldilocks`] and
+//! [`Bls12_381`]) and forwarding every operation the middle-end needs 1:1, so bn254 output is
+//! byte-identical to computing on `Fr` directly and the rest of the compiler names no concrete
+//! field. The field is chosen once per compilation (by the program's `FieldConfig`), so every
+//! element of one program carries the same variant, and an operation on two different variants is
+//! a compiler bug that panics.
 //!
 //! The middle-end mints its constants through `FieldConfig` (`zero`, `one`, `constant`, `two_pow`,
 //! `from_canonical_limbs`), which knows the field. `FieldElement` itself has no field-less
@@ -26,7 +26,7 @@ use std::{
 
 use ark_ff::{Field as _, PrimeField};
 
-use crate::field::{goldilocks::Goldilocks, mavros_field::FieldId};
+use crate::field::{bls12_381::Bls12_381, goldilocks::Goldilocks, mavros_field::FieldId};
 
 // FIELD ELEMENT
 // ================================================================================================
@@ -39,6 +39,9 @@ pub enum FieldElement {
 
     /// An element of the Goldilocks field.
     Goldilocks(Goldilocks),
+
+    /// An element of the BLS12-381 scalar field.
+    Bls12381(Bls12_381),
 }
 
 /// Panics for an operation on elements of two different fields.
@@ -60,6 +63,7 @@ impl Debug for FieldElement {
         match self {
             FieldElement::Bn254(value) => Debug::fmt(value, f),
             FieldElement::Goldilocks(value) => Debug::fmt(value, f),
+            FieldElement::Bls12381(value) => Debug::fmt(value, f),
         }
     }
 }
@@ -70,6 +74,7 @@ impl Display for FieldElement {
         match self {
             FieldElement::Bn254(value) => Display::fmt(value, f),
             FieldElement::Goldilocks(value) => Display::fmt(value, f),
+            FieldElement::Bls12381(value) => Display::fmt(value, f),
         }
     }
 }
@@ -83,6 +88,7 @@ impl Hash for FieldElement {
         match self {
             FieldElement::Bn254(value) => value.hash(state),
             FieldElement::Goldilocks(value) => value.hash(state),
+            FieldElement::Bls12381(value) => value.hash(state),
         }
     }
 }
@@ -97,6 +103,7 @@ impl PartialEq for FieldElement {
         match (self, other) {
             (FieldElement::Bn254(a), FieldElement::Bn254(b)) => a == b,
             (FieldElement::Goldilocks(a), FieldElement::Goldilocks(b)) => a == b,
+            (FieldElement::Bls12381(a), FieldElement::Bls12381(b)) => a == b,
             _ => mixed_fields(*self, *other),
         }
     }
@@ -111,6 +118,7 @@ impl Ord for FieldElement {
         match (self, other) {
             (FieldElement::Bn254(a), FieldElement::Bn254(b)) => a.cmp(b),
             (FieldElement::Goldilocks(a), FieldElement::Goldilocks(b)) => a.cmp(b),
+            (FieldElement::Bls12381(a), FieldElement::Bls12381(b)) => a.cmp(b),
             _ => mixed_fields(*self, *other),
         }
     }
@@ -144,6 +152,9 @@ macro_rules! forward_binop {
                     }
                     (FieldElement::Goldilocks(a), FieldElement::Goldilocks(b)) => {
                         FieldElement::Goldilocks($trait::$method(a, b))
+                    }
+                    (FieldElement::Bls12381(a), FieldElement::Bls12381(b)) => {
+                        FieldElement::Bls12381($trait::$method(a, b))
                     }
                     _ => mixed_fields(self, rhs),
                 }
@@ -222,6 +233,7 @@ impl Neg for FieldElement {
         match self {
             FieldElement::Bn254(value) => FieldElement::Bn254(-value),
             FieldElement::Goldilocks(value) => FieldElement::Goldilocks(-value),
+            FieldElement::Bls12381(value) => FieldElement::Bls12381(-value),
         }
     }
 }
@@ -253,6 +265,13 @@ impl From<Goldilocks> for FieldElement {
     }
 }
 
+impl From<Bls12_381> for FieldElement {
+    #[inline]
+    fn from(value: Bls12_381) -> FieldElement {
+        FieldElement::Bls12381(value)
+    }
+}
+
 // FIELD ELEMENT INHERENT API SURFACE
 // ================================================================================================
 
@@ -264,6 +283,7 @@ impl FieldElement {
         match self {
             FieldElement::Bn254(_) => FieldId::Bn254,
             FieldElement::Goldilocks(_) => FieldId::Goldilocks,
+            FieldElement::Bls12381(_) => FieldId::Bls12381,
         }
     }
 
@@ -274,6 +294,7 @@ impl FieldElement {
         match self {
             FieldElement::Bn254(value) => num_traits::Zero::is_zero(value),
             FieldElement::Goldilocks(value) => value.is_zero(),
+            FieldElement::Bls12381(value) => value.is_zero(),
         }
     }
 
@@ -284,6 +305,7 @@ impl FieldElement {
         match self {
             FieldElement::Bn254(value) => num_traits::One::is_one(value),
             FieldElement::Goldilocks(value) => value.is_one(),
+            FieldElement::Bls12381(value) => value.is_one(),
         }
     }
 
@@ -294,6 +316,7 @@ impl FieldElement {
         match self {
             FieldElement::Bn254(value) => value.inverse().map(FieldElement::Bn254),
             FieldElement::Goldilocks(value) => value.inverse().map(FieldElement::Goldilocks),
+            FieldElement::Bls12381(value) => value.inverse().map(FieldElement::Bls12381),
         }
     }
 
@@ -304,6 +327,7 @@ impl FieldElement {
         match self {
             FieldElement::Bn254(value) => FieldElement::Bn254(value.pow(exp)),
             FieldElement::Goldilocks(value) => FieldElement::Goldilocks(value.pow(exp)),
+            FieldElement::Bls12381(value) => FieldElement::Bls12381(value.pow(exp)),
         }
     }
 
@@ -315,6 +339,7 @@ impl FieldElement {
         match self {
             FieldElement::Bn254(value) => value.into_bigint().0.to_vec(),
             FieldElement::Goldilocks(value) => vec![value.value()],
+            FieldElement::Bls12381(value) => value.value().to_vec(),
         }
     }
 
@@ -329,6 +354,7 @@ impl FieldElement {
         match self {
             FieldElement::Bn254(value) => &value.0.0,
             FieldElement::Goldilocks(value) => value.cells(),
+            FieldElement::Bls12381(value) => value.cells(),
         }
     }
 }
@@ -338,30 +364,24 @@ impl FieldElement {
 
 #[cfg(test)]
 mod tests {
-    use ark_ff::{AdditiveGroup, Field, UniformRand};
-    use ark_std::rand::RngCore;
+    use ark_ff::Field;
 
     use super::*;
-    use crate::field::mavros_field::MavrosField;
+    use crate::{field::mavros_field::MavrosField, for_each_field};
 
     type Fr = ark_bn254::Fr;
 
-    fn samples() -> Vec<Fr> {
+    /// Random elements of `F`, then zero, one and minus one.
+    fn samples<F: MavrosField>() -> Vec<F> {
         let mut rng = ark_std::test_rng();
-        (0..256).map(|_| Fr::rand(&mut rng)).collect()
-    }
-
-    fn goldilocks_samples() -> Vec<Goldilocks> {
-        let mut rng = ark_std::test_rng();
-        let mut values: Vec<Goldilocks> =
-            (0..256).map(|_| Goldilocks::from(rng.next_u64())).collect();
-        values.extend([Goldilocks::ZERO, Goldilocks::ONE, -Goldilocks::ONE]);
+        let mut values: Vec<F> = (0..256).map(|_| F::random(&mut rng)).collect();
+        values.extend([F::ZERO, F::ONE, -F::ONE]);
         values
     }
 
     #[test]
     fn a_wrapped_element_belongs_to_its_field() {
-        for f in samples() {
+        for f in samples::<Fr>() {
             assert_eq!(FieldElement::from(f), FieldElement::Bn254(f));
             assert_eq!(FieldElement::from(f).field_id(), FieldId::Bn254);
         }
@@ -369,23 +389,31 @@ mod tests {
 
     #[test]
     fn storage_cells_are_the_montgomery_limbs() {
-        for f in samples() {
+        for f in samples::<Fr>() {
             assert_eq!(FieldElement::from(f).storage_cells(), &f.0.0);
         }
-        for g in goldilocks_samples() {
+        for g in samples::<Goldilocks>() {
             let fe = FieldElement::from(g);
             assert_eq!(fe.storage_cells(), &[g.storage_cell0()]);
             assert_eq!(fe.field_id(), FieldId::Goldilocks);
+        }
+        for b in samples::<Bls12_381>() {
+            let fe = FieldElement::from(b);
+            assert_eq!(fe.storage_cells(), b.cells());
+            assert_eq!(fe.field_id(), FieldId::Bls12381);
         }
     }
 
     #[test]
     fn canonical_limbs_are_the_integer() {
-        for f in samples() {
+        for f in samples::<Fr>() {
             assert_eq!(FieldElement::from(f).canonical_limbs(), f.into_bigint().0);
         }
-        for g in goldilocks_samples() {
+        for g in samples::<Goldilocks>() {
             assert_eq!(FieldElement::from(g).canonical_limbs(), [g.value()]);
+        }
+        for b in samples::<Bls12_381>() {
+            assert_eq!(FieldElement::from(b).canonical_limbs(), b.value());
         }
     }
 
@@ -437,11 +465,7 @@ mod tests {
 
         let mut rng = ark_std::test_rng();
         for _ in 0..1024 {
-            check(Fr::rand(&mut rng), Fr::rand(&mut rng));
-            check(
-                Goldilocks::from(rng.next_u64()),
-                Goldilocks::from(rng.next_u64()),
-            );
+            for_each_field!(|F| check(F::random(&mut rng), F::random(&mut rng)));
         }
     }
 
@@ -449,6 +473,12 @@ mod tests {
     #[should_panic(expected = "two fields (Bn254 and Goldilocks)")]
     fn mixed_field_arithmetic_panics() {
         let _ = FieldElement::from(Fr::from(1u64)) + FieldElement::from(Goldilocks::from(1u64));
+    }
+
+    #[test]
+    #[should_panic(expected = "two fields (Bn254 and Bls12381)")]
+    fn mixed_four_limb_field_arithmetic_panics() {
+        let _ = FieldElement::from(Fr::from(1u64)) * FieldElement::from(Bls12_381::from(1u64));
     }
 
     #[test]
@@ -465,11 +495,11 @@ mod tests {
 
     #[test]
     fn identities_match_backing() {
-        let bn254_zero = FieldElement::from(<Fr as AdditiveGroup>::ZERO);
-        let bn254_one = FieldElement::from(<Fr as Field>::ONE);
-        let goldilocks_zero = FieldElement::from(Goldilocks::ZERO);
-        let goldilocks_one = FieldElement::from(Goldilocks::ONE);
-        for (zero, one) in [(bn254_zero, bn254_one), (goldilocks_zero, goldilocks_one)] {
+        let identities = for_each_field!(|F| (
+            FieldElement::from(<F as MavrosField>::ZERO),
+            FieldElement::from(<F as MavrosField>::ONE)
+        ));
+        for (zero, one) in identities {
             assert!(zero.is_zero());
             assert!(!one.is_zero());
             assert!(one.is_one());
@@ -481,19 +511,26 @@ mod tests {
 
     #[test]
     fn pow_and_inverse_match_backing() {
-        for f in samples() {
+        for f in samples::<Fr>() {
             let fe = FieldElement::from(f);
             for e in [0u64, 1, 2, 5, 32, 253] {
                 assert_eq!(fe.pow([e]), FieldElement::from(f.pow([e])));
             }
             assert_eq!(fe.inverse(), Field::inverse(&f).map(FieldElement::from));
         }
-        for g in goldilocks_samples() {
+        for g in samples::<Goldilocks>() {
             let fe = FieldElement::from(g);
             for e in [0u64, 1, 2, 5, 32, 63, 64] {
                 assert_eq!(fe.pow([e]), FieldElement::from(g.pow([e])));
             }
             assert_eq!(fe.inverse(), g.inverse().map(FieldElement::from));
+        }
+        for b in samples::<Bls12_381>() {
+            let fe = FieldElement::from(b);
+            for e in [0u64, 1, 2, 5, 32, 254, 255] {
+                assert_eq!(fe.pow([e]), FieldElement::from(b.pow([e])));
+            }
+            assert_eq!(fe.inverse(), b.inverse().map(FieldElement::from));
         }
     }
 
@@ -504,7 +541,7 @@ mod tests {
             hash::{BuildHasher, BuildHasherDefault, DefaultHasher},
         };
 
-        let raw = samples();
+        let raw = samples::<Fr>();
         let wrapped: BTreeSet<FieldElement> = raw.iter().copied().map(FieldElement::from).collect();
         let raw_set: BTreeSet<Fr> = raw.iter().copied().collect();
 
@@ -528,9 +565,21 @@ mod tests {
             }
         }
 
-        let goldilocks = goldilocks_samples();
+        let goldilocks = samples::<Goldilocks>();
         for a in &goldilocks {
             for b in &goldilocks {
+                let (fa, fb) = (FieldElement::from(*a), FieldElement::from(*b));
+                assert_eq!(fa == fb, a == b);
+                assert_eq!(fa.cmp(&fb), a.cmp(b));
+            }
+        }
+
+        let bls12_381 = samples::<Bls12_381>();
+        for b in &bls12_381 {
+            assert_eq!(hasher.hash_one(FieldElement::from(*b)), hasher.hash_one(*b));
+        }
+        for a in &bls12_381 {
+            for b in &bls12_381 {
                 let (fa, fb) = (FieldElement::from(*a), FieldElement::from(*b));
                 assert_eq!(fa == fb, a == b);
                 assert_eq!(fa.cmp(&fb), a.cmp(b));
@@ -540,15 +589,10 @@ mod tests {
 
     #[test]
     fn display_and_debug_are_transparent() {
-        for f in samples() {
-            let fe = FieldElement::from(f);
-            assert_eq!(format!("{fe}"), format!("{f}"));
-            assert_eq!(format!("{fe:?}"), format!("{f:?}"));
-        }
-        for g in goldilocks_samples() {
-            let fe = FieldElement::from(g);
-            assert_eq!(format!("{fe}"), format!("{g}"));
-            assert_eq!(format!("{fe:?}"), format!("{g:?}"));
-        }
+        for_each_field!(|F| for value in samples::<F>() {
+            let fe = FieldElement::from(value);
+            assert_eq!(format!("{fe}"), format!("{value}"));
+            assert_eq!(format!("{fe:?}"), format!("{value:?}"));
+        });
     }
 }

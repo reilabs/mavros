@@ -44,11 +44,13 @@ use crate::field::{config::FieldConfig, element::FieldElement};
 pub enum FieldId {
     Bn254,
     Goldilocks,
+    Bls12381,
 }
 
 impl FieldId {
-    /// Every supported field, in [`FieldId::code`] order.
-    pub const ALL: [FieldId; 2] = [FieldId::Bn254, FieldId::Goldilocks];
+    /// Every supported field, in [`FieldId::code`] order, as
+    /// [`for_each_field`](crate::for_each_field) lists them.
+    pub const ALL: [FieldId; 3] = crate::for_each_field!(|F| <F as MavrosField>::ID);
 
     /// The field's name.
     #[must_use]
@@ -56,6 +58,7 @@ impl FieldId {
         match self {
             FieldId::Bn254 => "bn254",
             FieldId::Goldilocks => "goldilocks",
+            FieldId::Bls12381 => "bls12_381",
         }
     }
 
@@ -66,18 +69,59 @@ impl FieldId {
         match self {
             FieldId::Bn254 => 1,
             FieldId::Goldilocks => 2,
+            FieldId::Bls12381 => 3,
         }
     }
 
-    /// The field a program header word names, or `None` for a word that names none.
+    /// The field a program header word names, or `None` for a word that names none. It searches
+    /// [`FieldId::ALL`], so it knows every field listed there.
     #[must_use]
     pub const fn from_code(code: u64) -> Option<FieldId> {
-        match code {
-            1 => Some(FieldId::Bn254),
-            2 => Some(FieldId::Goldilocks),
-            _ => None,
+        let mut index = 0;
+        while index < FieldId::ALL.len() {
+            if FieldId::ALL[index].code() == code {
+                return Some(FieldId::ALL[index]);
+            }
+            index += 1;
         }
+        None
     }
+}
+
+/// Evaluates `$body` once per field and gives the results as an array in [`FieldId::ALL`] order.
+///
+/// In each evaluation `$field` names that field's [`MavrosField`] type through a type alias, and
+/// the body is expanded in place. On bn254 that type is arkworks' `Fr`, so with an arkworks trait
+/// in scope a trait item such as `ZERO` needs qualifying as `<F as MavrosField>::ZERO`. A
+/// `return`, `?` or `break` in the body acts on the enclosing function or loop. Handing `$field`
+/// to a generic function, as in `check::<F>()`, avoids both.
+///
+/// The list of fields here is matched exhaustively against [`FieldId`], so a variant it leaves out
+/// fails to compile here. [`FieldId::ALL`] is built from the list.
+///
+/// ```
+/// use mavros_artifacts::{FieldId, MavrosField, for_each_field};
+///
+/// assert_eq!(for_each_field!(|F| F::ID), FieldId::ALL);
+/// ```
+#[macro_export]
+macro_rules! for_each_field {
+    (| $field:ident | $body:expr) => {
+        $crate::for_each_field!(@list | $field | $body;
+            Bn254 => Bn254,
+            Goldilocks => Goldilocks,
+            Bls12381 => Bls12_381,
+        )
+    };
+    (@list | $field:ident | $body:expr; $($variant:ident => $type:ident,)+) => {{
+        let _ = |id: $crate::FieldId| match id {
+            $($crate::FieldId::$variant => {})+
+        };
+        [$({
+            type $field = $crate::$type;
+            $body
+        }),+]
+    }};
 }
 
 impl Display for FieldId {
@@ -484,7 +528,7 @@ mod tests {
         let error = "babybear".parse::<FieldId>().unwrap_err();
         assert_eq!(
             error.to_string(),
-            "unknown field `babybear`; expected one of: bn254, goldilocks"
+            "unknown field `babybear`; expected one of: bn254, goldilocks, bls12_381"
         );
     }
 

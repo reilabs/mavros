@@ -1,32 +1,30 @@
-//! Lowers failable pure Guard instructions into explicit checks.
+//! Lowers the guarded operations that can fail into explicit checks.
 //!
-//! After UntaintControlFlow, Guards wrap operations in witness-conditional blocks. Side-effect-free
-//! guarded operations are handled by `LowerSideEffectFreeGuards`; this rule keeps only operations whose
-//! inactive branch needs special handling to avoid evaluating a failing operation.
+//! After `UntaintControlFlow`, a `Guard` wraps each operation that runs under a witness condition
+//! `cond`. `LowerSideEffectFreeGuards` removes the guard from operations that are safe to run
+//! unconditionally. This rule lowers the ones that can fail, so that a failure where `cond` is
+//! false does not reject the execution.
 //!
-//! Classification:
+//! - **`ArrayGet`** fails on an out-of-bounds index. Out of bounds, the lowering asserts `!cond`
+//!   and produces a default value. In bounds, it reads the element.
+//! - **`ArraySet`** fails on an out-of-bounds index. Out of bounds, the lowering asserts `!cond`
+//!   and passes the reference-counted array through. In bounds, it writes the element.
+//! - **Integer `Add`, `Sub` and `Mul`** on pure inputs fail on overflow. The lowering computes the
+//!   result and checks for overflow at the native width. On overflow it asserts `!cond` and
+//!   produces `0`.
+//! - **Integer `Shl` and `Shr`** on pure inputs fail on an out-of-range amount, which the lowering
+//!   checks before shifting. Only the amount is checked, and bits shifted past the top are
+//!   discarded.
+//! - **`Div` and `Mod`** on pure inputs fail on a zero divisor. On a zero divisor the lowering
+//!   asserts `!cond` and produces `0`.
 //!
-//! - **Lower with OOB check** (can fail if given an out-of-bounds index): ArrayGet — if OOB, assert
-//!   !cond and produce default; else array_get.
-//! - **Lower with OOB check + passthrough** (RC-tracked allocation): ArraySet — if OOB, assert
-//!   !cond and pass through array; else array_set.
-//! - **Lower with overflow check** (pure inputs only, can fail): Integer Add/Sub/Mul — compute,
-//!   check overflow with native-width predicates, if overflow assert !cond and produce 0.
-//!   Unguarded, the operation is performed and the check simply asserted. An operation the range
-//!   domain proves stays inside its width skips this entirely, on the same terms as the shift and
-//!   division below: guarded, the guard is dropped and the bare operation emitted; unguarded, the
-//!   instruction is left alone with no assertion attached.
-//! - **Lower with shift check** (pure inputs only, can fail): Integer Shl/Shr — validate the shift
-//!   _amount_ before shifting. The value is not checked: a shift that pushes bits off the top
-//!   wraps, it does not fail. A shift the range domain proves in range skips this entirely, on the
-//!   same terms as the division below.
-//! - **Lower with div-zero check** (pure inputs only, can fail): Div/Mod — if divisor==0 assert
-//!   !cond and produce 0; else compute. A division the range domain proves defined skips this
-//!   entirely: guarded, the guard is dropped and the bare operation emitted; unguarded, the
-//!   instruction is left alone with no assertion attached.
-//! - **Leave untouched here** (side-effectful, constraint-generating, or handled by witness rules):
-//!   Store, Call, Assert, AssertCmp, AssertR1C, Constrain, witness Rangecheck, and failable ops with
-//!   witness inputs.
+//! An unguarded arithmetic, shift or division is emitted with its check asserted. When the range
+//! domain proves that the check cannot fail, it is left out: a guarded operation loses its guard
+//! and is emitted bare, and an unguarded one is left unchanged.
+//!
+//! This rule leaves alone `Store`, `Call`, `Assert`, `AssertCmp`, `AssertR1C`, `Constrain` and
+//! witness `Rangecheck`, which have side effects or generate constraints, and any failing operation
+//! with witness inputs, which the witness rules lower.
 
 use crate::compiler::{
     analysis::types::FunctionTypeInfo,

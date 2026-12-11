@@ -100,7 +100,8 @@ pub struct EntryColumns {
 }
 
 /// Default LogUp bits-of-security target when `--logup-soundness` is not given: one repetition on
-/// bn254; on Goldilocks three up to `D = 2^20` table entries and lookups, and four up to `2^31`.
+/// bn254 and BLS12-381; on Goldilocks three up to `D = 2^20` table entries and lookups, and four up
+/// to `2^31`.
 pub const DEFAULT_LOGUP_SOUNDNESS_BITS: u32 = 128;
 
 /// Recorded in every artifact: the release version of the Mavros workspace.
@@ -1575,6 +1576,7 @@ fn noir_field_id(field: FieldId) -> acvm::FieldId {
     match field {
         FieldId::Bn254 => acvm::FieldId::Bn254,
         FieldId::Goldilocks => acvm::FieldId::Goldilocks,
+        FieldId::Bls12381 => acvm::FieldId::Bls12_381,
     }
 }
 
@@ -1659,12 +1661,12 @@ mod tests {
             (u16.clone(), Type::witness_of(Type::int(16))),
         ];
         // Wider than one element of each field carries, as limbs.
-        for width in [1, 8, 32, 63, 64, 65, 128, 253, 254, 256, 1000] {
+        for width in [1, 8, 32, 63, 64, 65, 128, 253, 254, 255, 256, 1000] {
             for sign in [Sign::Unsigned, Sign::Signed] {
                 cases.push((AbiType::Integer { sign, width }, Type::int(width as usize)));
             }
         }
-        for field in [FieldConfig::bn254(), FieldConfig::goldilocks()] {
+        for field in crate::compiler::util::test::FIELDS {
             for (abi, hlssa) in &cases {
                 assert_eq!(
                     crate::abi_helpers::abi_type_elements(abi, field),
@@ -1938,7 +1940,7 @@ mod tests {
     #[test]
     fn r1cs_coefficients_serialize_as_their_canonical_limbs() {
         use ark_ff::PrimeField;
-        use mavros_artifacts::{Bn254, Goldilocks, MavrosField, R1C};
+        use mavros_artifacts::{Bls12_381, Bn254, Goldilocks, MavrosField, R1C};
 
         let minus_one = -<Bn254 as MavrosField>::ONE;
         let bn254 = R1C {
@@ -1973,5 +1975,22 @@ mod tests {
         assert_eq!(bytes, expected);
         let back: R1C<Goldilocks> = bincode::deserialize(&bytes).unwrap();
         assert_eq!((back.a, back.b), (goldilocks.a, goldilocks.b));
+
+        let top = -Bls12_381::ONE;
+        let bls12_381 = R1C {
+            a: vec![],
+            b: vec![(2, top)],
+            c: vec![(4, Bls12_381::from(9u64))],
+        };
+        let bytes = bincode::serialize(&bls12_381).unwrap();
+        let expected = bincode::serialize(&(
+            Vec::<(usize, [u64; 4])>::new(),
+            vec![(2usize, top.value())],
+            vec![(4usize, [9u64, 0, 0, 0])],
+        ))
+        .unwrap();
+        assert_eq!(bytes, expected);
+        let back: R1C<Bls12_381> = bincode::deserialize(&bytes).unwrap();
+        assert_eq!((back.b, back.c), (bls12_381.b, bls12_381.c));
     }
 }

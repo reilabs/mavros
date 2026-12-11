@@ -21,6 +21,9 @@ pub(crate) fn run_single(
         FieldId::Goldilocks => {
             run_single_in::<Goldilocks>(root, expect_failure, expected_error, analyze)
         }
+        FieldId::Bls12381 => {
+            run_single_in::<Bls12_381>(root, expect_failure, expected_error, analyze)
+        }
     }
 }
 

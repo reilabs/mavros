@@ -187,7 +187,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        field: [bn254, goldilocks]
+        field: [bn254, goldilocks, bls12_381]
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -288,10 +288,15 @@ jobs:
         with:
           name: status-goldilocks-${{ github.event.pull_request.head.sha || github.sha }}
 
+      - name: Download BLS12-381 Report
+        uses: actions/download-artifact@v4
+        with:
+          name: status-bls12_381-${{ github.event.pull_request.head.sha || github.sha }}
+
       - name: Merge Field Reports
         run: >-
           nix develop --command cargo run --release --bin test-runner --
-          --merge-status STATUS-bn254.md STATUS-goldilocks.md --output STATUS.md
+          --merge-status STATUS-bn254.md STATUS-goldilocks.md STATUS-bls12_381.md --output STATUS.md
 
       - name: Upload STATUS.md
         uses: actions/upload-artifact@v4

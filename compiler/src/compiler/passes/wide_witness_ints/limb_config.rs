@@ -139,7 +139,7 @@ mod tests {
             shared::limbs::witness_limb_bits,
             wide_witness_ints::{
                 rewriter::EuclideanDivision,
-                test_utils::{fields, limbed_widths, operation_with, run_pass},
+                test_utils::{FIELDS, limbed_widths, operation_with, run_pass},
             },
         },
         ssa::hlssa::{BinaryArithOpKind, Type},
@@ -172,7 +172,7 @@ mod tests {
     /// Every product and division on a configured field keeps the default limb, and lowers at it.
     #[test]
     fn configured_fields_stay_default() {
-        for field in fields() {
+        for field in FIELDS {
             let default = default_limb_config(field);
 
             for bits in limbed_widths(field) {

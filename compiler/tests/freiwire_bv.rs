@@ -6,7 +6,7 @@
 
 use std::fs;
 
-use mavros_artifacts::{Bn254, Goldilocks, InputValueOrdered, MavrosField};
+use mavros_artifacts::{InputValueOrdered, MavrosField};
 use mavros_compiler::{api, compiler::codegen::CodeGenOptions, driver::Driver};
 
 /// `(op a b)` on 8-bit operands, as unsigned patterns, and Lean's result.
@@ -83,11 +83,6 @@ fn check<F: MavrosField>() {
 }
 
 #[test]
-fn bn254() {
-    check::<Bn254>();
-}
-
-#[test]
-fn goldilocks() {
-    check::<Goldilocks>();
+fn total_operations_match_lean_on_every_field() {
+    mavros_artifacts::for_each_field!(|F| check::<F>());
 }

@@ -12,8 +12,8 @@ use crate::{
                     product::UnsignedProduct,
                 },
                 test_utils::{
-                    IdentityWitnesses, bn254, carries_over_the_field, coefficients,
-                    default_and_narrowed_width, emitted, fields, forge_hint, forge_writes,
+                    FIELDS, IdentityWitnesses, bn254, carries_over_the_field, coefficients,
+                    default_and_narrowed_width, emitted, forge_hint, forge_writes,
                     guard_every_instruction, identity_witnesses, is_wrapped_product, limbed_widths,
                     limbs, operation_accepts, operation_with, run_pass, twos_complement,
                 },
@@ -100,7 +100,7 @@ fn planned_written_checks(
 /// gives: perturbing a limb or a boundary carry trips its check, an interior carry an evaluation.
 #[test]
 fn every_carry_and_every_limb_of_a_product_is_bounded() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         let h = witness_limb_bits(field);
         for bits in limbed_widths(field) {
@@ -181,7 +181,7 @@ fn every_carry_and_every_limb_of_a_product_is_bounded() {
 /// where nothing else would see it.
 #[test]
 fn an_evaluated_product_is_pinned_at_distinct_points() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         let bits = limbed_widths(field)[1];
         let k = limb_widths(bits, witness_limb_bits(field)).len();
@@ -285,7 +285,7 @@ fn an_evaluated_product_is_pinned_at_distinct_points() {
 /// are guarded all the same.
 #[test]
 fn a_guarded_product_is_checked_only_under_its_guard() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         let bits = limbed_widths(field)[1];
         let mut ssa = product(field, bits);
@@ -418,15 +418,18 @@ pub(crate) fn division_carries(field: FieldConfig, widths: &[usize]) -> Vec<Opti
 #[test]
 fn every_identity_refuses_an_answer_off_by_the_modulus() {
     for limb_bits in default_and_narrowed_width(bn254()) {
-        check_off_by_the_modulus::<mavros_artifacts::Bn254>(bn254(), limb_bits, 320);
+        check_off_by_the_modulus::<mavros_artifacts::Bn254>(limb_bits, 320);
     }
-    let goldilocks = FieldConfig::goldilocks();
-    for limb_bits in default_and_narrowed_width(goldilocks) {
-        check_off_by_the_modulus::<mavros_artifacts::Goldilocks>(goldilocks, limb_bits, 100);
+    for limb_bits in default_and_narrowed_width(FieldConfig::goldilocks()) {
+        check_off_by_the_modulus::<mavros_artifacts::Goldilocks>(limb_bits, 100);
+    }
+    for limb_bits in default_and_narrowed_width(FieldConfig::bls12_381()) {
+        check_off_by_the_modulus::<mavros_artifacts::Bls12_381>(limb_bits, 320);
     }
 }
 
-fn check_off_by_the_modulus<F: MavrosField>(field: FieldConfig, limb_bits: usize, bits: usize) {
+fn check_off_by_the_modulus<F: MavrosField>(limb_bits: usize, bits: usize) {
+    let field = F::CONFIG;
     use BinaryArithOpKind::{SMul, UDiv, UMul};
     let id = field.id();
     let modulus = biguint_of_limbs(field.modulus_limbs());
@@ -510,7 +513,7 @@ fn check_off_by_the_modulus<F: MavrosField>(field: FieldConfig, limb_bits: usize
         let carries = carries_over_the_field(&f, limb_bits, &modulus, committed);
         let operands = (&twos_complement(bits, &lhs), &twos_complement(bits, &rhs));
         let accepts = |forge: bool| {
-            operation_accepts::<F>(field, limb_bits, kind, bits, operands, None, |ssa| {
+            operation_accepts::<F>(limb_bits, kind, bits, operands, None, |ssa| {
                 let writes = identity_witnesses(ssa, limb_bits);
                 assert_eq!(
                     writes.carries.len(),
