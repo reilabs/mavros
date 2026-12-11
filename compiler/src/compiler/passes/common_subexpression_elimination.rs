@@ -16,8 +16,8 @@ use crate::{
         ssa::{
             BlockId, ProgramPoint, SSAConstantsSnapshot, ValueId,
             hlssa::{
-                BinaryArithOpKind, CastTarget, CmpKind, Constant, Endianness, HLFunction, HLSSA,
-                OpCode, Radix,
+                ArithGroup, BinaryArithOpKind, CastTarget, CmpKind, Constant, Endianness,
+                HLFunction, HLSSA, OpCode, Radix,
             },
         },
         util::{
@@ -205,86 +205,26 @@ impl CSE {
                 .push(ProgramPoint::new(block_id, instruction_idx));
         }
 
-        // The sign participates in every key below. `UDiv(x, y)` and `SDiv(x, y)` are two different
-        // computations over the same operands; `UAdd(x, y)` and `SAdd(x, y)` agree on every bit but
-        // owe different rejections, and a merge picks one of them to emit. Both are wrong answers,
-        // so no arm is exempt.
-        //
-        // Each arm still matches an operation's two forms together and then carries the sign into
-        // the interner node. The commutative pair take it as part of the flattened chain, which is
-        // also what stops `extend_adds`/`extend_muls` splicing a signed chain into an unsigned one.
-        // Only the genuinely sign-free operations pass nothing: `And`/`Or`/`Xor` have one form, and
-        // `Eq` compares patterns under either reading.
+        // A binary operation is keyed on its `BinaryArithOpKind`, so the sign participates in every
+        // key. `UDiv(x, y)` and `SDiv(x, y)` are two different computations over the same operands;
+        // `UAdd(x, y)` and `SAdd(x, y)` agree on every bit but owe different rejections, and a merge
+        // picks one of them to emit. Both are wrong answers, so no kind is exempt. The commutative
+        // groups flatten into a chain keyed the same way, which also stops a chain of one kind
+        // absorbing another. `Eq` compares patterns under either reading, so it carries no sign.
         for block_id in cfg.get_domination_pre_order() {
             let block = ssa.get_block(block_id);
 
             for (instruction_idx, instruction) in block.get_instructions().enumerate() {
                 match instruction {
                     OpCode::BinaryArithOp {
-                        kind: kind @ (BinaryArithOpKind::UAdd | BinaryArithOpKind::SAdd),
+                        kind,
                         result: r,
                         lhs,
                         rhs,
                     } => {
                         let lhs_expr = get_expr(&exprs, &mut interner, lhs);
                         let rhs_expr = get_expr(&exprs, &mut interner, rhs);
-                        let result_expr = interner.add(lhs_expr, rhs_expr, kind.is_signed());
-                        record_expr(
-                            &mut exprs,
-                            &mut result,
-                            block_id,
-                            instruction_idx,
-                            *r,
-                            result_expr,
-                        );
-                    }
-                    OpCode::BinaryArithOp {
-                        kind: kind @ (BinaryArithOpKind::UMul | BinaryArithOpKind::SMul),
-                        result: r,
-                        lhs,
-                        rhs,
-                    } => {
-                        let lhs_expr = get_expr(&exprs, &mut interner, lhs);
-                        let rhs_expr = get_expr(&exprs, &mut interner, rhs);
-                        let result_expr = interner.mul(lhs_expr, rhs_expr, kind.is_signed());
-                        record_expr(
-                            &mut exprs,
-                            &mut result,
-                            block_id,
-                            instruction_idx,
-                            *r,
-                            result_expr,
-                        );
-                    }
-                    OpCode::BinaryArithOp {
-                        kind: kind @ (BinaryArithOpKind::UDiv | BinaryArithOpKind::SDiv),
-                        result: r,
-                        lhs,
-                        rhs,
-                    } => {
-                        let lhs_expr = get_expr(&exprs, &mut interner, lhs);
-                        let rhs_expr = get_expr(&exprs, &mut interner, rhs);
-                        let sign = kind.signedness();
-                        let result_expr = interner.div(lhs_expr, rhs_expr, sign);
-                        record_expr(
-                            &mut exprs,
-                            &mut result,
-                            block_id,
-                            instruction_idx,
-                            *r,
-                            result_expr,
-                        );
-                    }
-                    OpCode::BinaryArithOp {
-                        kind: kind @ (BinaryArithOpKind::USub | BinaryArithOpKind::SSub),
-                        result: r,
-                        lhs,
-                        rhs,
-                    } => {
-                        let lhs_expr = get_expr(&exprs, &mut interner, lhs);
-                        let rhs_expr = get_expr(&exprs, &mut interner, rhs);
-                        let sign = kind.signedness();
-                        let result_expr = interner.sub(lhs_expr, rhs_expr, sign);
+                        let result_expr = interner.bin(*kind, lhs_expr, rhs_expr);
                         record_expr(
                             &mut exprs,
                             &mut result,
@@ -321,117 +261,6 @@ impl CSE {
                         let lhs_expr = get_expr(&exprs, &mut interner, lhs);
                         let rhs_expr = get_expr(&exprs, &mut interner, rhs);
                         let result_expr = interner.lt(lhs_expr, rhs_expr, kind.is_signed());
-                        record_expr(
-                            &mut exprs,
-                            &mut result,
-                            block_id,
-                            instruction_idx,
-                            *r,
-                            result_expr,
-                        );
-                    }
-                    OpCode::BinaryArithOp {
-                        kind: kind @ (BinaryArithOpKind::URem | BinaryArithOpKind::SRem),
-                        result: r,
-                        lhs,
-                        rhs,
-                    } => {
-                        let lhs_expr = get_expr(&exprs, &mut interner, lhs);
-                        let rhs_expr = get_expr(&exprs, &mut interner, rhs);
-                        let sign = kind.signedness();
-                        let result_expr = interner.modulo(lhs_expr, rhs_expr, sign);
-                        record_expr(
-                            &mut exprs,
-                            &mut result,
-                            block_id,
-                            instruction_idx,
-                            *r,
-                            result_expr,
-                        );
-                    }
-                    OpCode::BinaryArithOp {
-                        kind: BinaryArithOpKind::And,
-                        result: r,
-                        lhs,
-                        rhs,
-                    } => {
-                        let lhs_expr = get_expr(&exprs, &mut interner, lhs);
-                        let rhs_expr = get_expr(&exprs, &mut interner, rhs);
-                        let result_expr = interner.and(lhs_expr, rhs_expr);
-                        record_expr(
-                            &mut exprs,
-                            &mut result,
-                            block_id,
-                            instruction_idx,
-                            *r,
-                            result_expr,
-                        );
-                    }
-                    OpCode::BinaryArithOp {
-                        kind: BinaryArithOpKind::Or,
-                        result: r,
-                        lhs,
-                        rhs,
-                    } => {
-                        let lhs_expr = get_expr(&exprs, &mut interner, lhs);
-                        let rhs_expr = get_expr(&exprs, &mut interner, rhs);
-                        let result_expr = interner.or(lhs_expr, rhs_expr);
-                        record_expr(
-                            &mut exprs,
-                            &mut result,
-                            block_id,
-                            instruction_idx,
-                            *r,
-                            result_expr,
-                        );
-                    }
-                    OpCode::BinaryArithOp {
-                        kind: BinaryArithOpKind::Xor,
-                        result: r,
-                        lhs,
-                        rhs,
-                    } => {
-                        let lhs_expr = get_expr(&exprs, &mut interner, lhs);
-                        let rhs_expr = get_expr(&exprs, &mut interner, rhs);
-                        let result_expr = interner.xor(lhs_expr, rhs_expr);
-                        record_expr(
-                            &mut exprs,
-                            &mut result,
-                            block_id,
-                            instruction_idx,
-                            *r,
-                            result_expr,
-                        );
-                    }
-                    OpCode::BinaryArithOp {
-                        kind: kind @ (BinaryArithOpKind::UShl | BinaryArithOpKind::SShl),
-                        result: r,
-                        lhs,
-                        rhs,
-                    } => {
-                        let lhs_expr = get_expr(&exprs, &mut interner, lhs);
-                        let rhs_expr = get_expr(&exprs, &mut interner, rhs);
-                        let sign = kind.signedness();
-                        let result_expr = interner.shl(lhs_expr, rhs_expr, sign);
-                        record_expr(
-                            &mut exprs,
-                            &mut result,
-                            block_id,
-                            instruction_idx,
-                            *r,
-                            result_expr,
-                        );
-                    }
-                    OpCode::BinaryArithOp {
-                        kind: kind @ (BinaryArithOpKind::UShr | BinaryArithOpKind::SShr),
-                        result: r,
-                        lhs,
-                        rhs,
-                    } => {
-                        let lhs_expr = get_expr(&exprs, &mut interner, lhs);
-                        let rhs_expr = get_expr(&exprs, &mut interner, rhs);
-                        let sign = kind.signedness();
-                        let result_expr = interner.shr(lhs_expr, rhs_expr, sign);
                         record_expr(
                             &mut exprs,
                             &mut result,
@@ -547,12 +376,12 @@ impl CSE {
                         const_val,
                         var,
                     } => {
-                        // Fold into an unsigned Expr::Mul so MulConst dedups with `UMul`.
+                        // Fold into a `UMul` chain so MulConst dedups with `UMul`.
                         // Unsigned is not a default: `MulConst` is a field multiply, which
                         // `witness_lowering` only ever builds from `UMul` or field arithmetic.
                         let lhs_expr = get_expr(&exprs, &mut interner, const_val);
                         let rhs_expr = get_expr(&exprs, &mut interner, var);
-                        let result_expr = interner.mul(lhs_expr, rhs_expr, false);
+                        let result_expr = interner.bin(BinaryArithOpKind::UMul, lhs_expr, rhs_expr);
                         record_expr(
                             &mut exprs,
                             &mut result,
@@ -718,33 +547,14 @@ struct ExprId(u32);
 // nodes, because `IntConst`'s payload is an uninterpreted bit pattern with no ordering.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ExprNode {
-    /// The flattened commutative chains, carrying the sign of the operation that built them.
-    ///
-    /// The sign is part of the key, so a signed chain never merges with an unsigned one, and
-    /// `extend_adds`/`extend_muls` will not splice the parts of one into the other.
-    Add(Vec<ExprId>, bool),
-    Mul(Vec<ExprId>, bool),
+    /// A flattened commutative chain, keyed on the operation that built it.
+    Chain(BinaryArithOpKind, Vec<ExprId>),
 
-    /// The non-commutative binary operations.
-    ///
-    /// `sign` is the reading the operation applies to its operands, taken from
-    /// `BinaryArithOpKind::signedness`, so a signed and an unsigned form never share a node. It is
-    /// `None` only for operations that have no signed form at all — none of which appear here,
-    /// since the bitwise trio are chains.
-    Div {
+    /// A non-commutative binary operation.
+    Bin {
+        kind: BinaryArithOpKind,
         lhs: ExprId,
         rhs: ExprId,
-        sign: Option<bool>,
-    },
-    Mod {
-        lhs: ExprId,
-        rhs: ExprId,
-        sign: Option<bool>,
-    },
-    Sub {
-        lhs: ExprId,
-        rhs: ExprId,
-        sign: Option<bool>,
     },
     FConst(Field),
     IntConst(IntBits),
@@ -757,19 +567,6 @@ enum ExprNode {
         lhs: ExprId,
         rhs: ExprId,
         signed: bool,
-    },
-    And(Vec<ExprId>),
-    Or(Vec<ExprId>),
-    Xor(Vec<ExprId>),
-    Shl {
-        lhs: ExprId,
-        rhs: ExprId,
-        sign: Option<bool>,
-    },
-    Shr {
-        lhs: ExprId,
-        rhs: ExprId,
-        sign: Option<bool>,
     },
     BitRange {
         value: ExprId,
@@ -851,101 +648,30 @@ impl ExprInterner {
         self.intern(ExprNode::IntConst(pattern))
     }
 
-    fn extend_adds(&self, expr: ExprId, signed: bool, out: &mut Vec<ExprId>) {
+    /// Extend an expression chain if the kinds match.
+    fn extend_chain(&self, expr: ExprId, kind: BinaryArithOpKind, out: &mut Vec<ExprId>) {
         match self.node(expr) {
-            ExprNode::Add(exprs, s) if *s == signed => out.extend(exprs.iter().copied()),
+            ExprNode::Chain(k, exprs) if *k == kind => out.extend(exprs.iter().copied()),
             _ => out.push(expr),
         }
     }
 
-    fn extend_muls(&self, expr: ExprId, signed: bool, out: &mut Vec<ExprId>) {
-        match self.node(expr) {
-            ExprNode::Mul(exprs, s) if *s == signed => out.extend(exprs.iter().copied()),
-            _ => out.push(expr),
+    fn bin(&mut self, kind: BinaryArithOpKind, lhs: ExprId, rhs: ExprId) -> ExprId {
+        use ArithGroup::*;
+        match kind.group() {
+            Add | Mul | And | Or | Xor => {
+                let mut parts = Vec::new();
+                self.extend_chain(lhs, kind, &mut parts);
+                self.extend_chain(rhs, kind, &mut parts);
+                parts.sort();
+                // `And` and `Or` are idempotent, so a repeated part is redundant.
+                if matches!(kind.group(), And | Or) {
+                    parts.dedup();
+                }
+                self.intern(ExprNode::Chain(kind, parts))
+            }
+            Sub | Div | Rem | Shl | Shr => self.intern(ExprNode::Bin { kind, lhs, rhs }),
         }
-    }
-
-    fn extend_ands(&self, expr: ExprId, out: &mut Vec<ExprId>) {
-        match self.node(expr) {
-            ExprNode::And(exprs) => out.extend(exprs.iter().copied()),
-            _ => out.push(expr),
-        }
-    }
-
-    fn extend_ors(&self, expr: ExprId, out: &mut Vec<ExprId>) {
-        match self.node(expr) {
-            ExprNode::Or(exprs) => out.extend(exprs.iter().copied()),
-            _ => out.push(expr),
-        }
-    }
-
-    fn extend_xors(&self, expr: ExprId, out: &mut Vec<ExprId>) {
-        match self.node(expr) {
-            ExprNode::Xor(exprs) => out.extend(exprs.iter().copied()),
-            _ => out.push(expr),
-        }
-    }
-
-    fn add(&mut self, lhs: ExprId, rhs: ExprId, signed: bool) -> ExprId {
-        let mut adds = Vec::new();
-        self.extend_adds(lhs, signed, &mut adds);
-        self.extend_adds(rhs, signed, &mut adds);
-        adds.sort();
-        self.intern(ExprNode::Add(adds, signed))
-    }
-
-    fn mul(&mut self, lhs: ExprId, rhs: ExprId, signed: bool) -> ExprId {
-        let mut muls = Vec::new();
-        self.extend_muls(lhs, signed, &mut muls);
-        self.extend_muls(rhs, signed, &mut muls);
-        muls.sort();
-        self.intern(ExprNode::Mul(muls, signed))
-    }
-
-    fn div(&mut self, lhs: ExprId, rhs: ExprId, sign: Option<bool>) -> ExprId {
-        self.intern(ExprNode::Div { lhs, rhs, sign })
-    }
-
-    fn modulo(&mut self, lhs: ExprId, rhs: ExprId, sign: Option<bool>) -> ExprId {
-        self.intern(ExprNode::Mod { lhs, rhs, sign })
-    }
-
-    fn sub(&mut self, lhs: ExprId, rhs: ExprId, sign: Option<bool>) -> ExprId {
-        self.intern(ExprNode::Sub { lhs, rhs, sign })
-    }
-
-    fn and(&mut self, lhs: ExprId, rhs: ExprId) -> ExprId {
-        let mut ands = Vec::new();
-        self.extend_ands(lhs, &mut ands);
-        self.extend_ands(rhs, &mut ands);
-        ands.sort();
-        ands.dedup();
-        self.intern(ExprNode::And(ands))
-    }
-
-    fn or(&mut self, lhs: ExprId, rhs: ExprId) -> ExprId {
-        let mut ors = Vec::new();
-        self.extend_ors(lhs, &mut ors);
-        self.extend_ors(rhs, &mut ors);
-        ors.sort();
-        ors.dedup();
-        self.intern(ExprNode::Or(ors))
-    }
-
-    fn xor(&mut self, lhs: ExprId, rhs: ExprId) -> ExprId {
-        let mut xors = Vec::new();
-        self.extend_xors(lhs, &mut xors);
-        self.extend_xors(rhs, &mut xors);
-        xors.sort();
-        self.intern(ExprNode::Xor(xors))
-    }
-
-    fn shl(&mut self, lhs: ExprId, rhs: ExprId, sign: Option<bool>) -> ExprId {
-        self.intern(ExprNode::Shl { lhs, rhs, sign })
-    }
-
-    fn shr(&mut self, lhs: ExprId, rhs: ExprId, sign: Option<bool>) -> ExprId {
-        self.intern(ExprNode::Shr { lhs, rhs, sign })
     }
 
     fn bit_range(&mut self, value: ExprId, offset: usize, width: usize) -> ExprId {
@@ -1108,6 +834,16 @@ mod tests {
         ] {
             let (a, b) = cse_two_ops(unsigned, signed);
             assert_ne!(a, b, "{unsigned:?} and {signed:?} must not merge");
+        }
+    }
+
+    #[test]
+    fn operations_merge_exactly_when_their_kinds_are_equal() {
+        for op1 in BinaryArithOpKind::ALL {
+            for op2 in BinaryArithOpKind::ALL {
+                let (a, b) = cse_two_ops(op1, op2);
+                assert_eq!(a == b, op1 == op2, "{op1:?} and {op2:?}");
+            }
         }
     }
 

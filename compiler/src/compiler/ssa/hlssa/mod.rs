@@ -1966,6 +1966,12 @@ pub enum BinaryArithOpKind {
     SSub,
     UMul,
     SMul,
+    UAddUnchecked,
+    SAddUnchecked,
+    USubUnchecked,
+    SSubUnchecked,
+    UMulUnchecked,
+    SMulUnchecked,
     UDiv,
     SDiv,
     URem,
@@ -2009,12 +2015,12 @@ impl From<BinaryArithOpKind> for mavros_int_semantics::IntOp {
     fn from(kind: BinaryArithOpKind) -> Self {
         use mavros_int_semantics::IntOp;
         match kind {
-            BinaryArithOpKind::UAdd => IntOp::UAdd,
-            BinaryArithOpKind::SAdd => IntOp::SAdd,
-            BinaryArithOpKind::USub => IntOp::USub,
-            BinaryArithOpKind::SSub => IntOp::SSub,
-            BinaryArithOpKind::UMul => IntOp::UMul,
-            BinaryArithOpKind::SMul => IntOp::SMul,
+            BinaryArithOpKind::UAdd | BinaryArithOpKind::UAddUnchecked => IntOp::UAdd,
+            BinaryArithOpKind::SAdd | BinaryArithOpKind::SAddUnchecked => IntOp::SAdd,
+            BinaryArithOpKind::USub | BinaryArithOpKind::USubUnchecked => IntOp::USub,
+            BinaryArithOpKind::SSub | BinaryArithOpKind::SSubUnchecked => IntOp::SSub,
+            BinaryArithOpKind::UMul | BinaryArithOpKind::UMulUnchecked => IntOp::UMul,
+            BinaryArithOpKind::SMul | BinaryArithOpKind::SMulUnchecked => IntOp::SMul,
             BinaryArithOpKind::UDiv => IntOp::UDiv,
             BinaryArithOpKind::SDiv => IntOp::SDiv,
             BinaryArithOpKind::URem => IntOp::URem,
@@ -2046,13 +2052,19 @@ impl BinaryArithOpKind {
     ///
     /// A conformance sweep of a _lowering_ drives from this, not from `IntOp::ALL`, whose sixteen
     /// cover only one of `UShl`/`SShl`.
-    pub const ALL: [BinaryArithOpKind; 17] = [
+    pub const ALL: [BinaryArithOpKind; 23] = [
         Self::UAdd,
         Self::SAdd,
         Self::USub,
         Self::SSub,
         Self::UMul,
         Self::SMul,
+        Self::UAddUnchecked,
+        Self::SAddUnchecked,
+        Self::USubUnchecked,
+        Self::SSubUnchecked,
+        Self::UMulUnchecked,
+        Self::SMulUnchecked,
         Self::UDiv,
         Self::SDiv,
         Self::URem,
@@ -2069,9 +2081,9 @@ impl BinaryArithOpKind {
     /// This operation with its sign erased.
     pub fn group(self) -> ArithGroup {
         match self {
-            Self::UAdd | Self::SAdd => ArithGroup::Add,
-            Self::USub | Self::SSub => ArithGroup::Sub,
-            Self::UMul | Self::SMul => ArithGroup::Mul,
+            Self::UAdd | Self::SAdd | Self::UAddUnchecked | Self::SAddUnchecked => ArithGroup::Add,
+            Self::USub | Self::SSub | Self::USubUnchecked | Self::SSubUnchecked => ArithGroup::Sub,
+            Self::UMul | Self::SMul | Self::UMulUnchecked | Self::SMulUnchecked => ArithGroup::Mul,
             Self::UDiv | Self::SDiv => ArithGroup::Div,
             Self::URem | Self::SRem => ArithGroup::Rem,
             Self::UShl | Self::SShl => ArithGroup::Shl,
@@ -2128,6 +2140,9 @@ impl BinaryArithOpKind {
             Self::SAdd
             | Self::SSub
             | Self::SMul
+            | Self::SAddUnchecked
+            | Self::SSubUnchecked
+            | Self::SMulUnchecked
             | Self::SDiv
             | Self::SRem
             | Self::SShl
@@ -2135,12 +2150,28 @@ impl BinaryArithOpKind {
             Self::UAdd
             | Self::USub
             | Self::UMul
+            | Self::UAddUnchecked
+            | Self::USubUnchecked
+            | Self::UMulUnchecked
             | Self::UDiv
             | Self::URem
             | Self::UShl
             | Self::UShr => Some(false),
             Self::And | Self::Or | Self::Xor => None,
         }
+    }
+
+    /// Whether the result is trusted to fit its type.
+    pub fn is_unchecked(self) -> bool {
+        matches!(
+            self,
+            Self::UAddUnchecked
+                | Self::SAddUnchecked
+                | Self::USubUnchecked
+                | Self::SSubUnchecked
+                | Self::UMulUnchecked
+                | Self::SMulUnchecked
+        )
     }
 
     /// Rebuild an operation from its group and a sign.
@@ -2170,8 +2201,7 @@ impl BinaryArithOpKind {
 
     /// How this operation prints in an SSA dump.
     ///
-    /// Unsigned keeps the bare symbol and signed takes an `s` prefix, so that the unsigned
-    /// majority reads exactly as it always has and a signed operation stands out.
+    /// Signed operations add a `s` prefix, unchecked operations have a `!` suffix.
     pub fn symbol(self) -> &'static str {
         match self {
             Self::UAdd => "+",
@@ -2180,6 +2210,12 @@ impl BinaryArithOpKind {
             Self::SSub => "s-",
             Self::UMul => "*",
             Self::SMul => "s*",
+            Self::UAddUnchecked => "+!",
+            Self::SAddUnchecked => "s+!",
+            Self::USubUnchecked => "-!",
+            Self::SSubUnchecked => "s-!",
+            Self::UMulUnchecked => "*!",
+            Self::SMulUnchecked => "s*!",
             Self::UDiv => "/",
             Self::SDiv => "s/",
             Self::URem => "%",
@@ -2653,6 +2689,10 @@ mod tests {
         // is what lets a consumer decompose an operation, decide on the sign separately, and put
         // it back together -- the shape the whole Stage-2 shim depends on.
         for op in BinaryArithOpKind::ALL {
+            // with sign doesn't build unchecked operations. skip.
+            if op.is_unchecked() {
+                continue;
+            }
             match op.signedness() {
                 Some(signed) => assert_eq!(BinaryArithOpKind::with_sign(op.group(), signed), op),
                 // The bitwise groups have one form, so both signs must land back on it.
@@ -2680,25 +2720,6 @@ mod tests {
             // that describes what a bitwise op does to the raw pattern.
             assert_eq!(op.is_signed(), op.signedness() == Some(true), "{op:?}");
         }
-    }
-
-    #[test]
-    fn no_two_operations_share_a_group_and_a_sign() {
-        // `(group, signedness)` is the value-numbering key, so it has to be injective over the
-        // opcode set: if two distinct operations ever answered the same pair, every value-numbering
-        // site would merge them and the survivor's lowering would silently stand in for the other.
-        let mut keys: Vec<_> = BinaryArithOpKind::ALL
-            .iter()
-            .map(|op| (op.group(), op.signedness()))
-            .collect();
-        let count = keys.len();
-        keys.sort_unstable_by_key(|(g, s)| (format!("{g:?}"), *s));
-        keys.dedup();
-        assert_eq!(
-            keys.len(),
-            count,
-            "two operations share a value-numbering key"
-        );
     }
 
     #[test]

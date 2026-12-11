@@ -32,8 +32,8 @@ use crate::{
         ssa::{
             FunctionId, ProgramPoint, ValueId,
             hlssa::{
-                ArithGroup, CastTarget, CmpKind, Endianness, HLFunction, LookupTarget, OpCode,
-                Radix, Type,
+                ArithGroup, BinaryArithOpKind, CastTarget, CmpKind, Endianness, HLFunction,
+                LookupTarget, OpCode, Radix, Type,
             },
         },
         util::ice_non_elided_tuple,
@@ -165,13 +165,14 @@ impl Eliminator<'_> {
 
     /// Key one instruction and record it into the value or assertion channel.
     fn visit(&mut self, point: ProgramPoint, instruction: &OpCode) {
-        // The sign participates in every key, and the opcode is the authority on it. `UDiv(x, y)`
-        // and `SDiv(x, y)` are two different computations over the same operands; `UAdd(x, y)` and
-        // `SAdd(x, y)` agree on every bit but owe different rejections, and the merge would pick
-        // one of them to emit. Both are WRONG ANSWERS. See `BinaryArithOpKind::signedness`.
+        // A binary operation is keyed on its kind, so the opcode is the authority on the sign.
+        // `UDiv(x, y)` and `SDiv(x, y)` are two different computations over the same operands;
+        // `UAdd(x, y)` and `SAdd(x, y)` agree on every bit but owe different rejections, and the
+        // merge would pick one of them to emit. Both are WRONG ANSWERS. See
+        // `BinaryArithOpKind::signedness`.
         //
-        // The commutative chains carry it as part of `ChainKind`, which also keeps `extend_chain`
-        // from flattening a signed operand into an unsigned chain.
+        // The commutative chains carry the kind too, which also keeps `extend_chain` from
+        // flattening an operand of one kind into a chain of another.
         use ArithGroup::*;
         match instruction {
             OpCode::BinaryArithOp {
@@ -180,19 +181,12 @@ impl Eliminator<'_> {
                 lhs,
                 rhs,
             } => {
-                let sign = kind.signedness();
-                let signed = kind.is_signed();
+                let kind = *kind;
                 let node = match kind.group() {
-                    Add => self.chain(ChainKind::Add(signed), *result, &[*lhs, *rhs]),
-                    Mul => self.chain(ChainKind::Mul(signed), *result, &[*lhs, *rhs]),
-                    And => self.chain(ChainKind::And, *result, &[*lhs, *rhs]),
-                    Or => self.chain(ChainKind::Or, *result, &[*lhs, *rhs]),
-                    Xor => self.chain(ChainKind::Xor, *result, &[*lhs, *rhs]),
-                    Sub => self.binary(*lhs, *rhs, |lhs, rhs| CanonNode::Sub { lhs, rhs, sign }),
-                    Div => self.binary(*lhs, *rhs, |lhs, rhs| CanonNode::Div { lhs, rhs, sign }),
-                    Rem => self.binary(*lhs, *rhs, |lhs, rhs| CanonNode::Mod { lhs, rhs, sign }),
-                    Shl => self.binary(*lhs, *rhs, |lhs, rhs| CanonNode::Shl { lhs, rhs, sign }),
-                    Shr => self.binary(*lhs, *rhs, |lhs, rhs| CanonNode::Shr { lhs, rhs, sign }),
+                    Add | Mul | And | Or | Xor => self.chain(kind, *result, &[*lhs, *rhs]),
+                    Sub | Div | Rem | Shl | Shr => {
+                        self.binary(*lhs, *rhs, |lhs, rhs| CanonNode::Bin { kind, lhs, rhs })
+                    }
                 };
                 self.record_value(point, *result, node);
             }
@@ -204,7 +198,7 @@ impl Eliminator<'_> {
                 const_val,
                 var,
             } => {
-                let node = self.chain(ChainKind::Mul(false), *result, &[*const_val, *var]);
+                let node = self.chain(BinaryArithOpKind::UMul, *result, &[*const_val, *var]);
                 self.record_value(point, *result, node);
             }
             OpCode::Cmp {
@@ -378,14 +372,14 @@ impl Eliminator<'_> {
 
     /// Build the flattened commutative-chain key for an `Add`/`Mul`/`And`/`Or`/`Xor`-family
     /// instruction producing `result` from `operands`.
-    fn chain(&mut self, kind: ChainKind, result: ValueId, operands: &[ValueId]) -> NodeId {
+    fn chain(&mut self, kind: BinaryArithOpKind, result: ValueId, operands: &[ValueId]) -> NodeId {
         let ty = self.types.get_value_type(result).clone();
         let mut parts = Vec::new();
         for &operand in operands {
             self.extend_chain(kind, &ty, operand, &mut parts);
         }
         parts.sort_unstable();
-        if matches!(kind, ChainKind::And | ChainKind::Or) {
+        if matches!(kind.group(), ArithGroup::And | ArithGroup::Or) {
             parts.dedup();
         }
         self.intern(CanonNode::Chain(kind, parts, ty))
@@ -396,7 +390,7 @@ impl Eliminator<'_> {
     /// flattening within a single modulus.
     fn extend_chain(
         &mut self,
-        kind: ChainKind,
+        kind: BinaryArithOpKind,
         ty: &Type,
         operand: ValueId,
         out: &mut Vec<NodeId>,
@@ -504,30 +498,14 @@ impl Eliminator<'_> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct NodeId(u32);
 
-/// The flattenable (associative and commutative) chain operators.
-///
-/// `Add` and `Mul` carry the sign of the operation that built them. It is part of the key, so a
-/// signed chain and an unsigned one never merge, and it is also what stops `extend_chain` splicing
-/// the parts of one into the other — a chain is only associative within a single reading.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum ChainKind {
-    Add(bool),
-    Mul(bool),
-    And,
-    Or,
-    Xor,
-}
-
 /// A canonical expression key.
 ///
 /// Terminal operands are congruence-class representatives ([`CanonNode::Class`]) wherever the
 /// analysis numbered the value, so two keys are equal only when the computations produce equal
 /// values in every run.
 ///
-/// The `sign` field the non-commutative arithmetic nodes carry is the reading the operation applies
-/// to its operands, so a signed and an unsigned form can never share a node. It is `None` only for
-/// operations that have no signed form at all. The commutative chains carry the same discriminator
-/// inside [`ChainKind`]. See [`Eliminator::visit`].
+/// The arithmetic nodes carry their `BinaryArithOpKind`, so a signed and an unsigned form can never
+/// share a node. See [`Eliminator::visit`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum CanonNode {
     /// A value known to the congruence partition, named by its class key (minimum member id).
@@ -540,32 +518,13 @@ enum CanonNode {
     ///
     /// The result type rides in the key so chains of different widths never merge, and flattening
     /// never crosses a width change (wrapping arithmetic is associative only within one modulus).
-    Chain(ChainKind, Vec<NodeId>, Type),
+    Chain(BinaryArithOpKind, Vec<NodeId>, Type),
 
-    Sub {
+    /// A non-commutative binary operation.
+    Bin {
+        kind: BinaryArithOpKind,
         lhs: NodeId,
         rhs: NodeId,
-        sign: Option<bool>,
-    },
-    Div {
-        lhs: NodeId,
-        rhs: NodeId,
-        sign: Option<bool>,
-    },
-    Mod {
-        lhs: NodeId,
-        rhs: NodeId,
-        sign: Option<bool>,
-    },
-    Shl {
-        lhs: NodeId,
-        rhs: NodeId,
-        sign: Option<bool>,
-    },
-    Shr {
-        lhs: NodeId,
-        rhs: NodeId,
-        sign: Option<bool>,
     },
     Eq {
         lhs: NodeId,
