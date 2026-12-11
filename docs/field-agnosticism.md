@@ -62,11 +62,9 @@ The `Field` type in Mavros has the following semantics regardless of which field
 - **Casts _from_ `Field`:** The frontend refuses `as` out of `Field` too. An integer type's
   `unsafe_from` keeps the low bits of the element's canonical value, so the answer may depend on the
   field, and its `try_from` is `None` for an element the type cannot hold.
-- **Bit and Byte Decompositions:** The decompositions of a `Field` are _at most_ as wide as the
-  field. In constrained code, a wider decomposition of a witness fails every run that reaches it:
-  one that every run reaches is a compile-time error, and one under a witness condition is refused
-  when proving the runs that take it. In unconstrained code a wider byte decomposition fails at
-  witness generation time while a wider bit decomposition is zero-padded.
+- **Bit and Byte Decompositions:** A decomposition of a `Field` into more bits or bytes than the
+  field has holds the element's own digits, zero-padded, in constrained and unconstrained code
+  alike.
 
 ## Changes from Upstream Noir
 

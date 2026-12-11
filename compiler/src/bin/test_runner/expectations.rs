@@ -81,7 +81,43 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
         FieldId::Goldilocks,
         TestExpectation::ReturnMismatch,
     ),
+    // These return a constant sized to the field, as a `u128` or as bytes, and each fixture's
+    // `return` holds bn254's value.
+    (
+        "noir/test_programs/execution_success/regression_10180",
+        FieldId::Goldilocks,
+        TestExpectation::ReturnMismatch,
+    ),
+    (
+        "noir/test_programs/execution_success/regression_8755",
+        FieldId::Goldilocks,
+        TestExpectation::ReturnMismatch,
+    ),
+    // These return the bytes of `-1`, which depend on the field, and each fixture's `return` holds
+    // bn254's value.
+    (
+        "noir/test_programs/execution_success/regression_9208",
+        FieldId::Goldilocks,
+        TestExpectation::ReturnMismatch,
+    ),
+    (
+        "noir/test_programs/execution_success/regression_9303",
+        FieldId::Goldilocks,
+        TestExpectation::ReturnMismatch,
+    ),
+    // This asserts bn254's modulus: its 254 bits, and its bytes and bits as inputs. R1CS generation
+    // proves the assertion on the bit count unsatisfiable.
+    (
+        "noir/test_programs/execution_success/modulus",
+        FieldId::Goldilocks,
+        TestExpectation::ExecutionFailure,
+    ),
     // These call `Field::from` on a `u64` or `u128`, which Goldilocks cannot hold injectively.
+    (
+        "noir/test_programs/execution_success/regression_8519",
+        FieldId::Goldilocks,
+        TestExpectation::CompileRejection(WIDE_FIELD_FROM_REFUSAL),
+    ),
     (
         "noir/test_programs/execution_success/regression_brillig_const_fold_self_dedup",
         FieldId::Goldilocks,
@@ -139,19 +175,6 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
         "noir/test_programs/execution_success/uhashmap",
         FieldId::Bn254,
         TestExpectation::CompileRejection(CAST_OUT_OF_FIELD_REFUSAL),
-    ),
-    // These decompose a `Field` into 32 bytes, where a Goldilocks element has 8, so the standard
-    // library's `static_assert` on the byte count fails. R1CS generation proves the constrained one
-    // unsatisfiable, and the unconstrained one traps in witness generation.
-    (
-        "noir/test_programs/execution_success/regression_9208",
-        FieldId::Goldilocks,
-        TestExpectation::ExecutionFailure,
-    ),
-    (
-        "noir/test_programs/execution_success/regression_9303",
-        FieldId::Goldilocks,
-        TestExpectation::WitgenTrap,
     ),
 ];
 
@@ -295,6 +318,8 @@ pub(crate) enum TestExpectation {
     /// Witness generation traps, cleanly: a crash of the VM or of the host is still a crash. For a
     /// fixture expected to succeed on one field that traps on another, where
     /// [`TestExpectation::ExecutionFailure`] would also take a crash as its failure.
+    // No fixture expects this at present.
+    #[allow(dead_code)]
     WitgenTrap,
     InputFailure,
     ReturnMismatch,

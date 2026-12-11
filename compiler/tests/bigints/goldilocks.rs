@@ -6,18 +6,15 @@
 use mavros_artifacts::{
     Bn254, FieldConfig, Goldilocks, InputValueOrdered, field::goldilocks::MODULUS,
 };
-use mavros_compiler::{
-    compiler::{
-        passes::shared::limbs::witness_limb_bits,
-        ssa::{
-            Terminator, ValueId,
-            hlssa::{
-                BinaryArithOpKind, CastTarget, CmpKind, Endianness, HLSSA, Radix, Type,
-                builder::{HLBlockEmitter, HLEmitter as _},
-            },
+use mavros_compiler::compiler::{
+    passes::shared::limbs::witness_limb_bits,
+    ssa::{
+        Terminator, ValueId,
+        hlssa::{
+            BinaryArithOpKind, CastTarget, CmpKind, Endianness, HLSSA, Radix, Type,
+            builder::{HLBlockEmitter, HLEmitter as _},
         },
     },
-    driver::Error as DriverError,
 };
 use mavros_int_semantics::{CmpOp, IntBits, IntOp, SignedValue, corners};
 use num_bigint::BigUint;
@@ -555,38 +552,71 @@ fn an_integer_decomposes_into_its_pattern_past_one_element() {
     }
 }
 
-/// A Goldilocks element has 64 bits in 8 bytes, so a witnessed decomposition into 65 bits or 9
-/// bytes does not fit. With no branch around it, every run reaches it and fails, so the program is
-/// unsatisfiable.
+/// A Goldilocks element has 64 bits in 8 bytes. A witnessed decomposition into more digits holds
+/// the element's own and zeroes past them, in either order, and the zeroes are constrained.
 #[test]
-fn a_decomposition_wider_than_the_element_is_unsatisfiable_on_goldilocks() {
-    let bits = main_program(
-        FieldConfig::goldilocks(),
-        &[Type::field()],
-        &[Type::int(1).array_of(65)],
-        |e, p| vec![e.to_bits(p[0], Endianness::Little, 65)],
-    );
-    let bytes = main_program(
-        FieldConfig::goldilocks(),
-        &[Type::field()],
-        &[Type::int(8).array_of(9)],
-        |e, p| vec![e.to_radix(p[0], Radix::Bytes, Endianness::Little, 9)],
-    );
-    for (ssa, what) in [(bits, "65 bits"), (bytes, "9 bytes")] {
-        let Err(error) = Compiled::<Goldilocks>::compile(ssa) else {
-            panic!("a decomposition into {what} compiled");
-        };
-        assert!(
-            matches!(error, DriverError::UnsatisfiableProgram(_)),
-            "{what}: {error}"
-        );
+fn a_decomposition_wider_than_the_element_is_zero_padded_on_goldilocks() {
+    // (bytes rather than bits, digits)
+    for (bytes, digits) in [(false, 65usize), (false, 100), (true, 9), (true, 32)] {
+        let digit_bits = if bytes { 8 } else { 1 };
+        for endianness in [Endianness::Little, Endianness::Big] {
+            let compiled = compile(
+                &[Type::field()],
+                &[Type::int(digit_bits).array_of(digits)],
+                |e, p| {
+                    vec![if bytes {
+                        e.to_radix(p[0], Radix::Bytes, endianness, digits)
+                    } else {
+                        e.to_bits(p[0], endianness, digits)
+                    }]
+                },
+            );
+            let what = format!(
+                "{digits} {endianness:?} {}",
+                if bytes { "bytes" } else { "bits" }
+            );
+            // The digit past the element's own that is furthest from them.
+            let padding = match endianness {
+                Endianness::Little => digits - 1,
+                Endianness::Big => 0,
+            };
+            for &a in &operands() {
+                let digit = |index: usize| {
+                    let position = match endianness {
+                        Endianness::Little => index,
+                        Endianness::Big => digits - 1 - index,
+                    };
+                    let shift = digit_bits * position;
+                    let own = if shift < 64 {
+                        (a.value() >> shift) & ((1u64 << digit_bits) - 1)
+                    } else {
+                        0
+                    };
+                    Goldilocks::from(own)
+                };
+                let mut block = vec![input(a)];
+                block.extend((0..digits).map(|index| input(digit(index))));
+                for verdict in on_both_lanes(&compiled, &block) {
+                    assert!(verdict.is_accepted(), "{a} to {what}: {verdict:?}");
+                }
+
+                let mut wrong = block.clone();
+                wrong[1 + padding] = input(Goldilocks::ONE);
+                for verdict in on_both_lanes(&compiled, &wrong) {
+                    assert!(
+                        !verdict.is_accepted(),
+                        "{a} to {what} accepted a set digit past the element: {verdict:?}"
+                    );
+                }
+            }
+        }
     }
 }
 
-/// The same decomposition fails only on a witness branch, so the program is satisfiable: a run
-/// that takes the branch is refused, and one that does not is accepted.
+/// The same decomposition on a witness branch: a run is accepted whether or not it takes the
+/// branch, and one that does yields the element's low digit.
 #[test]
-fn a_guarded_decomposition_wider_than_the_element_fails_only_where_its_guard_holds() {
+fn a_guarded_decomposition_wider_than_the_element_holds_on_either_branch() {
     fn taken(_: &mut HLBlockEmitter<'_>, p: &[ValueId]) -> ValueId {
         p[0]
     }
@@ -597,26 +627,31 @@ fn a_guarded_decomposition_wider_than_the_element_fails_only_where_its_guard_hol
     let bytes = decomposition_behind(&params, taken, 8, |e, value| {
         e.to_radix(value, Radix::Bytes, Endianness::Little, 9)
     });
-    for (ssa, what) in [(bits, "65 bits"), (bytes, "9 bytes")] {
+    // (program, digits, the low digit of 5)
+    for (ssa, what, low) in [(bits, "65 bits", 1), (bytes, "9 bytes", 5)] {
         let compiled = Compiled::<Goldilocks>::compile(ssa)
             .unwrap_or_else(|error| panic!("a guarded decomposition into {what}: {error}"));
-        let run = |taken: bool| {
+        let run = |taken: bool, digit: u64| {
             compiled.run(&[
                 input(Goldilocks::from(taken)),
                 input(element(5)),
-                input(element(0)),
+                input(element(digit)),
             ])
         };
-        let verdict = run(false);
+        let verdict = run(false, 0);
         assert!(verdict.is_accepted(), "{what}, not taken: {verdict:?}");
-        let verdict = run(true);
-        assert!(verdict.rejects(), "{what}, taken: {verdict:?}");
+        let verdict = run(true, low);
+        assert!(verdict.is_accepted(), "{what}, taken: {verdict:?}");
+        let verdict = run(true, low ^ 1);
+        assert!(
+            !verdict.is_accepted(),
+            "{what}, taken, wrong digit: {verdict:?}"
+        );
     }
 }
 
-/// No guard does not mean the decomposition runs: a branch on a pure condition decided only once
-/// a loop has run carries none either. Here the branch is never taken, so the program compiles
-/// and is accepted.
+/// A branch on a pure condition decided only once a loop has run carries no guard. Here the
+/// branch is never taken, and the program compiles and is accepted.
 #[test]
 fn a_decomposition_wider_than_the_element_on_a_pure_branch_never_taken_is_accepted() {
     fn never(e: &mut HLBlockEmitter<'_>, _: &[ValueId]) -> ValueId {
@@ -640,9 +675,10 @@ fn a_decomposition_wider_than_the_element_on_a_pure_branch_never_taken_is_accept
     }
 }
 
-/// The same branch taken: every run reaches the decomposition, so the program is unsatisfiable.
+/// The same branch taken: every run reaches the decomposition, which yields the element's low
+/// digit.
 #[test]
-fn a_decomposition_wider_than_the_element_on_a_pure_branch_always_taken_is_unsatisfiable() {
+fn a_decomposition_wider_than_the_element_on_a_pure_branch_always_taken_is_accepted() {
     fn always(e: &mut HLBlockEmitter<'_>, _: &[ValueId]) -> ValueId {
         let count = loop_count(e);
         let two = e.int_const(IntBits::from_u128(32, 2));
@@ -655,14 +691,13 @@ fn a_decomposition_wider_than_the_element_on_a_pure_branch_always_taken_is_unsat
     let bytes = decomposition_behind(&params, always, 8, |e, value| {
         e.to_radix(value, Radix::Bytes, Endianness::Little, 9)
     });
-    for (ssa, what) in [(bits, "65 bits"), (bytes, "9 bytes")] {
-        let Err(error) = Compiled::<Goldilocks>::compile(ssa) else {
-            panic!("a decomposition into {what} on a branch always taken compiled");
-        };
-        assert!(
-            matches!(error, DriverError::UnsatisfiableProgram(_)),
-            "{what}: {error}"
-        );
+    // (program, digits, the low digit of 5)
+    for (ssa, what, low) in [(bits, "65 bits", 1), (bytes, "9 bytes", 5)] {
+        let compiled = Compiled::<Goldilocks>::compile(ssa).unwrap_or_else(|error| {
+            panic!("a decomposition into {what} on a branch always taken: {error}")
+        });
+        let verdict = compiled.run(&[input(element(5)), input(element(low))]);
+        assert!(verdict.is_accepted(), "{what}: {verdict:?}");
     }
 }
 

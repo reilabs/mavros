@@ -4,9 +4,8 @@
 //! width. A lowering whose precondition the configured field fails, with no limb-wise lowering to
 //! fall back on, stops through [`unreachable_on_this_field`], so its callers are the complete list
 //! of such preconditions. An internal invariant that no field choice can violate is not checked
-//! here. Nor is a decomposition into more digits than a field element has: a program fails
-//! wherever it reaches one, so `LowerWitnessFieldOps::wider_than_the_field` lowers it to a false
-//! assertion.
+//! here. Nor is a decomposition into more digits than a field element has: `LowerWitnessFieldOps`
+//! pads it with zeroes.
 //!
 //! No caller can fire on bn254 or Goldilocks: an earlier lowering routes every operation past the
 //! single-cell ones, and `wide_witness_ints` narrows its limb until every product's and division's

@@ -413,31 +413,26 @@ impl Driver {
     /// Compile the frontend and lower its monomorphized AST using the same field.
     #[tracing::instrument(skip_all)]
     pub fn run_noir_compiler(&mut self, field: FieldConfig) -> Result<(), Error> {
-        let (mut context, crate_id) = nargo::prepare_package(
+        let (context, crate_id) = nargo::prepare_package(
             self.project().file_manager(),
             self.project().parsed_files(),
             self.project().get_only_crate(),
         );
-        noirc_driver::check_crate(
-            &mut context,
+        let (context, checked) = noirc_driver::check_crate(
+            context,
             crate_id,
             &noirc_driver::CompileOptions {
                 field: noir_field_id(field.id()),
                 ..Default::default()
             },
-        )
-        .map_err(|diagnostics| self.noir_error(diagnostics))?;
+        );
+        checked.map_err(|diagnostics| self.noir_error(diagnostics))?;
 
         let main = context.get_main_function(context.root_crate_id()).unwrap();
         let debug_type_tracker =
             DebugTypeTracker::build_from_debug_instrumenter(&DebugInstrumenter::default());
-        let mut monomorphizer = Monomorphizer::new(
-            &mut context.def_interner,
-            self.project().file_manager().as_file_map(),
-            debug_type_tracker,
-            None,
-            false,
-        );
+        let mut monomorphizer =
+            Monomorphizer::new(&context.def_interner, debug_type_tracker, None, false);
         monomorphizer
             .compile_main(main)
             .map_err(|error| self.noir_error(vec![error.into()]))?;

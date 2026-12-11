@@ -292,7 +292,7 @@ fn find_noir_test_programs_dir() -> Option<PathBuf> {
     let noir_pkg = metadata.packages.iter().find(|p| {
         p.source
             .as_ref()
-            .is_some_and(|s| s.repr.contains("worldfnd/noir"))
+            .is_some_and(|s| s.repr.contains("frozenspider/noir"))
     })?;
     // Walk up from the package manifest to find the repo root containing
     // `test_programs`.

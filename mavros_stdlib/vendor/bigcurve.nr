@@ -3,16 +3,9 @@
 // replacements follow Mavros' existing pure-Noir path. See the root THIRD_PARTY_LICENSES file.
 
 use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
-pub mod constants {
-    use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
-    pub(crate) global TWO_POW_120: u128 = 0x1000000000000000000000000000000;
-}
-
 pub mod scalar_field {
 
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
-    use crate::convert::UnsafeFrom;
-    use crate::mavros::vendor::bigcurve::constants::TWO_POW_120;
     use crate::mavros::vendor::bignum::BigNum;
 
     pub struct ScalarField<let N: u32> {
@@ -55,11 +48,7 @@ pub mod scalar_field {
             result
         }
 
-        // FIELD-ASSUMPTION: the reconstruction reads `bignum`'s 120-bit lower limbs and a high
-        // limb of the remaining bits (see `ecdsa::verify` for the slice count). Each lower limb
-        // accumulates signed nibbles in a native `Field`, and `handle_overflow` tells a negative
-        // sum by its `u128` truncation reaching 2^120, which holds because BN254's modulus is
-        // about 2^125 modulo 2^128.
+        // `N` is `BN`'s `MOD_BITS / 4 + 1`, which `BigNum::assert_wnaf_slices` holds it to.
         pub fn from_bignum<BN>(x: BN) -> Self
         where
             BN: BigNum,
@@ -75,36 +64,7 @@ pub mod scalar_field {
                 Field::from(slices[i]).assert_max_bit_size::<4>();
             }
 
-            let mut result: BN = BN::zero();
-            let mut count: u32 = 0;
-            {
-                let mut acc: u128 = 0;
-                let mut last_bits: u64 = (result.modulus_bits() % 120) as u64;
-                if (last_bits == 0) {
-                    last_bits = 120;
-                }
-                let last_nibbles: u64 = (last_bits / 4 + 1) as u64;
-                for _ in 0..last_nibbles {
-                    acc = acc * 16;
-                    acc = acc + (slices[count] as u128) * 2 - 15;
-                    count = count + 1;
-                }
-                result.set_limb(result.num_limbs() - 1, acc);
-            }
-            for i in 1..result.num_limbs() {
-                // Using a Field type to allow for negative numbers.
-                let mut acc: Field = 0;
-                for _ in 0..30 {
-                    acc = acc * 16;
-                    acc = acc + Field::from(slices[count]) * 2 - 15;
-                    count = count + 1;
-                }
-                // Handle overflow using helper function
-                let acc_u128: u128 = handle_overflow::<BN>(acc, &mut result, i);
-                result.set_limb(result.num_limbs() - 1 - i, acc_u128);
-            }
-            result.set_limb(0, result.get_limb(0) - skew as u128);
-            assert(result == x);
+            x.assert_wnaf_slices(slices, skew);
             Self { base4_slices: slices, skew }
         }
 
@@ -135,26 +95,6 @@ pub mod scalar_field {
         }
 
         result
-    }
-
-    // Helper function to handle overflow in wNAF reconstruction
-    fn handle_overflow<B: BigNum>(acc: Field, result: &mut B, limb_index: u32) -> u128 {
-        let mut acc_u128: u128 = u128::unsafe_from(acc);
-
-        // Handle negative numbers. If the number is negative, it is greater than 2^120 in Field.
-        // All positive numbers are less than 2^120 in Field.
-        // For example, 42 is -6 + 3 * 2^4 with wnaf algorithm, but it should be 42 = 10 + 2 * 2^4
-        // To get the actual number 10, we need to subtract the number 6 from 2^4.
-        if acc_u128 >= TWO_POW_120 {
-            // find the actual number needed to be subtracted.
-            let reverse: u128 = u128::unsafe_from(acc * -1);
-            acc_u128 = (1 as u128 << 120) - reverse;
-            result.set_limb(
-                result.num_limbs() - limb_index,
-                result.get_limb(result.num_limbs() - limb_index) - 1,
-            );
-        }
-        acc_u128
     }
 }
 
@@ -269,7 +209,7 @@ pub mod bigcurve {
                     let y: $field_type = if self.is_infinity { one.y } else { self.y };
                     let xx = crate::ops::Mul::mul(x, x);
                     // (xx + a) * x - y*y + b = 0  i.e.  x^3 + a*x + b - y^2 = 0
-                    $crate::mavros::vendor::bigcurve::internal::evaluate_quadratic_expression(
+                    $field_type::evaluate_quadratic_expression(
                         [[xx, $params.a], [y, $field_type::zero()]],
                         [[false, false], [false, false]],
                         [[x], [y]],
@@ -347,7 +287,7 @@ pub mod curve_jac {
                 }
 
                 // Montgomery batch inversion: one modular inverse for all Z3 values
-                let inverses: [BN; NumEntries] = crate::mavros::vendor::bignum::bignum::batch_invert(inverses);
+                let inverses: [BN; NumEntries] = BN::__batch_invert(inverses);
 
                 for i in 0..j_tx.len() {
                     let z_inv = inverses[i];
@@ -584,7 +524,7 @@ pub mod curve_jac {
                 let R = S2.__sub(S1);
 
                 // PP = (U2 - U1)^2
-                let (_, PP): (BN, BN) = crate::mavros::vendor::bignum::bignum::compute_quadratic_expression(
+                let (_, PP): (BN, BN) = BN::__compute_quadratic_expression(
                     [[U2, U1]],
                     [[false, true]],
                     [[U2, U1]],
@@ -594,7 +534,7 @@ pub mod curve_jac {
                 );
 
                 // X3 = -PP * (U1 + U2) + R * R
-                let (_, X3): (BN, BN) = crate::mavros::vendor::bignum::bignum::compute_quadratic_expression(
+                let (_, X3): (BN, BN) = BN::__compute_quadratic_expression(
                     [[BN::zero(), PP], [R, BN::zero()]],
                     [[false, true], [false, false]],
                     [[U1, U2], [R, BN::zero()]],
@@ -604,7 +544,7 @@ pub mod curve_jac {
                 );
 
                 // U1S2_minus_U2S1 = U1 * S2 - U2 * S1
-                let (_, U1S2_minus_U2S1): (BN, BN) = crate::mavros::vendor::bignum::bignum::compute_quadratic_expression(
+                let (_, U1S2_minus_U2S1): (BN, BN) = BN::__compute_quadratic_expression(
                     [[U1], [U2]],
                     [[false], [true]],
                     [[S2], [S1]],
@@ -614,7 +554,7 @@ pub mod curve_jac {
                 );
 
                 // Y3 = PP * (U1 * S2 - U2 * S1) + X3 * (-R)
-                let (_, Y3): (BN, BN) = crate::mavros::vendor::bignum::bignum::compute_quadratic_expression(
+                let (_, Y3): (BN, BN) = BN::__compute_quadratic_expression(
                     [[PP], [X3]],
                     [[false], [false]],
                     [[U1S2_minus_U2S1], [R]],
@@ -626,7 +566,7 @@ pub mod curve_jac {
                 let Z1Z2 = Z1.__mul(Z2);
 
                 // Z3 = Z1*Z2 * (U2 - U1)
-                let (_, Z3): (BN, BN) = crate::mavros::vendor::bignum::bignum::compute_quadratic_expression(
+                let (_, Z3): (BN, BN) = BN::__compute_quadratic_expression(
                     [[Z1Z2, BN::zero()]],
                     [[false, false]],
                     [[U2, U1]],
@@ -657,7 +597,7 @@ pub mod curve_jac {
                 let Z = self.z;
 
                 // YY_mul_2 = Y * (Y + Y)
-                let (_, YY_mul_2): (BN, BN) = crate::mavros::vendor::bignum::bignum::compute_quadratic_expression(
+                let (_, YY_mul_2): (BN, BN) = BN::__compute_quadratic_expression(
                     [[Y]],
                     [[false]],
                     [[Y, Y]],
@@ -667,7 +607,7 @@ pub mod curve_jac {
                 );
 
                 // XX_mul_3 = X * (X + X + X)
-                let mut (_, XX_mul_3): (BN, BN) = crate::mavros::vendor::bignum::bignum::compute_quadratic_expression(
+                let mut (_, XX_mul_3): (BN, BN) = BN::__compute_quadratic_expression(
                     [[X]],
                     [[false]],
                     [[X, X, X]],
@@ -683,7 +623,7 @@ pub mod curve_jac {
                 }
 
                 // D = (X + X) * YY_mul_2
-                let (_, D): (BN, BN) = crate::mavros::vendor::bignum::bignum::compute_quadratic_expression(
+                let (_, D): (BN, BN) = BN::__compute_quadratic_expression(
                     [[X, X]],
                     [[false, false]],
                     [[YY_mul_2]],
@@ -693,7 +633,7 @@ pub mod curve_jac {
                 );
 
                 // X3 = XX_mul_3 * XX_mul_3 - D - D
-                let (_, X3): (BN, BN) = crate::mavros::vendor::bignum::bignum::compute_quadratic_expression(
+                let (_, X3): (BN, BN) = BN::__compute_quadratic_expression(
                     [[XX_mul_3]],
                     [[false]],
                     [[XX_mul_3]],
@@ -703,7 +643,7 @@ pub mod curve_jac {
                 );
 
                 // Y3 = XX_mul_3 * (D - X3) + YY_mul_2 * (YY_mul_2 + YY_mul_2)
-                let (_, Y3): (BN, BN) = crate::mavros::vendor::bignum::bignum::compute_quadratic_expression(
+                let (_, Y3): (BN, BN) = BN::__compute_quadratic_expression(
                     [[XX_mul_3], [YY_mul_2]],
                     [[false], [true]],
                     [[D, X3], [YY_mul_2, YY_mul_2]],
@@ -713,7 +653,7 @@ pub mod curve_jac {
                 );
 
                 // Z3 = Y * (Z + Z)
-                let (_, Z3): (BN, BN) = crate::mavros::vendor::bignum::bignum::compute_quadratic_expression(
+                let (_, Z3): (BN, BN) = BN::__compute_quadratic_expression(
                     [[Y]],
                     [[false]],
                     [[Z, Z]],
@@ -857,7 +797,6 @@ pub mod ops {
         use crate::mavros::vendor::bigcurve::bigcurve::BigCurve;
         use crate::mavros::vendor::bigcurve::curve_jac::types::AffineTranscript;
         use crate::mavros::vendor::bignum::BigNum;
-        use crate::mavros::vendor::bignum::bignum::evaluate_quadratic_expression;
 
         pub(crate) fn double_with_hint<BN: BigNum, P: BigCurve<BN>>(
             point: P,
@@ -875,7 +814,7 @@ pub mod ops {
             lambda.validate_in_range();
 
             // Constraint 1: lambda * 2*y1 - 3*x1^2 - a = 0
-            evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression(
                 [[x1, x1, x1], [y1, y1, BN::zero()]],
                 [[false, false, false], [false, false, false]],
                 [[x1], [lambda]],
@@ -885,7 +824,7 @@ pub mod ops {
             );
 
             // Constraint 2: lambda^2 - x3 - 2*x1 = 0
-            evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression(
                 [[lambda]],
                 [[false]],
                 [[lambda]],
@@ -895,7 +834,7 @@ pub mod ops {
             );
 
             // Constraint 3: lambda * (x3 - x1) + y3 + y1 = 0
-            evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression(
                 [[lambda]],
                 [[false]],
                 [[x3, x1]],
@@ -929,7 +868,7 @@ pub mod ops {
             x1.assert_is_not_equal(x2);
 
             // Constraint 1: lambda * (x2 - x1) - (y2 - y1) = 0
-            evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression(
                 [[lambda]],
                 [[false]],
                 [[x2, x1]],
@@ -939,7 +878,7 @@ pub mod ops {
             );
 
             // Constraint 2: lambda^2 - x3 - x2 - x1 = 0
-            evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression(
                 [[lambda]],
                 [[false]],
                 [[lambda]],
@@ -949,7 +888,7 @@ pub mod ops {
             );
 
             // Constraint 3: lambda * (x3 - x1) + y3 + y1 = 0
-            evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression(
                 [[lambda]],
                 [[false]],
                 [[x3, x1]],
@@ -1011,7 +950,7 @@ pub mod ops {
             x1.assert_is_not_equal(x2);
 
             // Constraint 1: lambda * (x2 - x1) + y2 + y1 = 0
-            evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression(
                 [[lambda]],
                 [[false]],
                 [[x2, x1]],
@@ -1021,7 +960,7 @@ pub mod ops {
             );
 
             // Constraint 2: lambda^2 - x3 - x2 - x1 = 0
-            evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression(
                 [[lambda]],
                 [[false]],
                 [[lambda]],
@@ -1031,7 +970,7 @@ pub mod ops {
             );
 
             // Constraint 3: lambda * (x3 - x1) + y3 + y1 = 0
-            evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression(
                 [[lambda]],
                 [[false]],
                 [[x3, x1]],
@@ -1097,7 +1036,7 @@ pub mod ops {
                 BN::zero()
             };
 
-            evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression(
                 [[lambda], [product_2_lhs_t0]],
                 [[true], [false]],
                 [
@@ -1110,7 +1049,7 @@ pub mod ops {
             );
 
             // Constraint 2: lambda^2 - x3 - x2 - x1 = 0
-            evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression(
                 [[lambda]],
                 [[false]],
                 [[lambda]],
@@ -1120,7 +1059,7 @@ pub mod ops {
             );
 
             // Constraint 3: lambda * (x3 - x1) + y3 + y1 = 0
-            evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression(
                 [[lambda]],
                 [[false]],
                 [[x3, x1]],
@@ -1357,6 +1296,8 @@ pub mod ops {
 
 }
 
+// The curves over the limbed fields of `bignum`.
+#[field(bn254)]
 pub mod curves {
 
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
@@ -1367,7 +1308,7 @@ pub mod curves {
         use crate::mavros::vendor::bigcurve::scalar_field::ScalarField;
         use crate::mavros::vendor::bignum::BigNum;
         use crate::mavros::vendor::bignum::fields::secp256k1Fq::secp256k1_fq_from_limbs;
-        pub use crate::mavros::vendor::bignum::{Secp256k1_Fq, Secp256k1_Fr};
+        pub use crate::mavros::vendor::bignum::fields::{Secp256k1_Fq, Secp256k1_Fr};
 
         pub global SECP256k1_PARAM: BigCurveParams<Secp256k1_Fq> = BigCurveParams {
             a: secp256k1_fq_from_limbs([0x00, 0x00, 0x00]),
@@ -1410,7 +1351,7 @@ pub mod curves {
             ],
         };
 
-        #[derive_curve_impl(quote { crate::mavros::vendor::bignum::Secp256k1_Fq }, quote { SECP256k1_PARAM })]
+        #[derive_curve_impl(quote { crate::mavros::vendor::bignum::fields::Secp256k1_Fq }, quote { SECP256k1_PARAM })]
         pub struct Secp256k1 {
             pub x: Secp256k1_Fq,
             pub y: Secp256k1_Fq,
@@ -1421,7 +1362,7 @@ pub mod curves {
     pub mod secp256r1 {
         use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
         use crate::mavros::vendor::bignum::BigNum;
-        pub use crate::mavros::vendor::bignum::{Secp256r1_Fq, Secp256r1_Fr};
+        pub use crate::mavros::vendor::bignum::fields::{Secp256r1_Fq, Secp256r1_Fr};
         use crate::mavros::vendor::bignum::fields::secp256r1Fq::secp256r1_fq_from_limbs;
 
         use crate::mavros::vendor::bigcurve::bigcurve::BigCurve;
@@ -1478,7 +1419,7 @@ pub mod curves {
             ],
         };
 
-        #[derive_curve_impl(quote { crate::mavros::vendor::bignum::Secp256r1_Fq }, quote { SECP256r1_PARAM })]
+        #[derive_curve_impl(quote { crate::mavros::vendor::bignum::fields::Secp256r1_Fq }, quote { SECP256r1_PARAM })]
         pub struct Secp256r1 {
             pub x: Secp256r1_Fq,
             pub y: Secp256r1_Fq,
@@ -1490,7 +1431,6 @@ pub mod curves {
 pub mod internal {
 
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
-    pub use crate::mavros::vendor::bignum::bignum::evaluate_quadratic_expression;
     pub use super::ops::msm::evaluate_linear_expression;
     pub use super::ops::affine::sub_with_hint;
 }

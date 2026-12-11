@@ -1404,7 +1404,7 @@ mod tests {
             project.path().join("src/main.nr"),
             "fn main(x: [u8; 8], y: pub [u8; 16], i: u32) {\n\
              let x = Field::from_le_bytes_checked(x);\n\
-             // Folded by hand: `Field::from_le_bytes_checked` refuses 16 bytes on Goldilocks.\n\
+             // Folded by hand: `from_le_bytes_checked` refuses a value at or above the modulus.\n\
              let mut square = 0;\n\
              for j in 0..16 { square = square * 256 + Field::from(y[15 - j]); }\n\
              assert_eq(x * x, square);\n\
