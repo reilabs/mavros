@@ -234,6 +234,13 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
         FieldId::Bls12381,
         TestExpectation::ExecutionFailure,
     ),
+    // This compares a power of 2 with its value on bn254 or on Goldilocks, so its assertion fails
+    // on BLS12-381.
+    (
+        "noir_tests/power",
+        FieldId::Bls12381,
+        TestExpectation::WitgenTrap,
+    ),
 ];
 
 /// The fixture file naming the error the compiler refuses the fixture with, which makes the
