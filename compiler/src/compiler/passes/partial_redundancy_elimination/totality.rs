@@ -419,7 +419,7 @@ mod int_semantics_conformance {
         // Four groups map both signs to one `IntOp`; each is swept once.
         let mut ops: Vec<IntOp> = Vec::new();
         for signed in [false, true] {
-            let op: IntOp = BinaryArithOpKind::with_sign(group, signed).into();
+            let op: IntOp = BinaryArithOpKind::checked_with_sign(group, signed).into();
             if !ops.contains(&op) {
                 ops.push(op);
             }

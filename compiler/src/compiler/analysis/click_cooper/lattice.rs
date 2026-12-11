@@ -663,7 +663,7 @@ mod tests {
 
         for group in ALL_GROUPS {
             for signed in [false, true] {
-                let kind = BinaryArithOpKind::with_sign(group, signed);
+                let kind = BinaryArithOpKind::checked_with_sign(group, signed);
 
                 for &bits in corners::widths() {
                     for &x in &corners::values(bits) {
@@ -738,7 +738,7 @@ mod tests {
 
         for group in ALL_GROUPS {
             for signed in [false, true] {
-                let kind = BinaryArithOpKind::with_sign(group, signed);
+                let kind = BinaryArithOpKind::checked_with_sign(group, signed);
 
                 for bits in corners::WIDE_WIDTHS {
                     let (values, rhs) = corners::wide_operands(kind.into(), bits);

@@ -649,7 +649,7 @@ mod int_semantics_conformance {
         for bits in corners::EXHAUSTIVE_WIDTHS {
             for group in [ArithGroup::Add, ArithGroup::Sub, ArithGroup::Mul] {
                 for signed in [false, true] {
-                    let op = IntOp::from(BinaryArithOpKind::with_sign(group, signed));
+                    let op = IntOp::from(BinaryArithOpKind::checked_with_sign(group, signed));
                     for l in &input_ranges(bits) {
                         for r in &input_ranges(bits) {
                             if !overflow_provably_impossible(l, r, group, bits, signed) {

@@ -571,7 +571,7 @@ impl<'a> ExpressionConverter<'a> {
         // fixed `u8` -- so the left one is authoritative and the right cannot disagree.
         let signed = operand_is_signed(&binary.lhs);
 
-        let arith = |g| BinaryArithOpKind::with_sign(g, signed);
+        let arith = |g| BinaryArithOpKind::checked_with_sign(g, signed);
         let result = self.emit_located(b, Some(binary.location), |e| match binary.operator {
             BinaryOpKind::Add => e.bin(arith(ArithGroup::Add), lhs, rhs),
             BinaryOpKind::Subtract => e.bin(arith(ArithGroup::Sub), lhs, rhs),
@@ -865,7 +865,7 @@ impl<'a> ExpressionConverter<'a> {
             let location = self.resolve_location(Some(for_expr.start_range_location));
             let mut increment = b.block(increment_block).with_source_location(location);
             let next_index = increment.bin(
-                BinaryArithOpKind::with_sign(ArithGroup::Add, index_signed),
+                BinaryArithOpKind::checked_with_sign(ArithGroup::Add, index_signed),
                 loop_index,
                 one,
             );
@@ -1324,7 +1324,7 @@ impl<'a> ExpressionConverter<'a> {
                     noirc_frontend::ast::UnaryOp::Minus => {
                         // Negation is `0 - x`, and it takes its sign from `x` — the same source
                         // the zero constant above was already chosen from.
-                        let kind = BinaryArithOpKind::with_sign(
+                        let kind = BinaryArithOpKind::checked_with_sign(
                             ArithGroup::Sub,
                             operand_is_signed(&unary.rhs),
                         );
@@ -2261,6 +2261,30 @@ impl<'a> ExpressionConverter<'a> {
                     let (odd, even) = e.unspread(value, 2 * bits as usize);
                     e.mk_tuple(vec![odd, even], vec![Type::int(32), Type::int(32)])
                 });
+                Some(result)
+            }
+            "unsafe_add" | "unsafe_sub" | "unsafe_mul" => {
+                let group = match name {
+                    "unsafe_add" => ArithGroup::Add,
+                    "unsafe_sub" => ArithGroup::Sub,
+                    _ => ArithGroup::Mul,
+                };
+                if !matches!(call.return_type, AstType::Integer(..)) {
+                    self.reject_unsupported(
+                        format!("`{name}` takes an integer type, not `{}`", call.return_type),
+                        Some(call.location),
+                    );
+                    let typ = self.type_converter.convert_type(&call.return_type);
+                    return Some(self.placeholder(b, Some(call.location), &typ));
+                }
+                let op = BinaryArithOpKind::unchecked_with_sign(
+                    group,
+                    ast_type_is_signed(&call.return_type),
+                )
+                .unwrap_or_else(|| ice!("`{name}` has no unchecked form"));
+                let lhs = self.convert_value(&call.arguments[0], b);
+                let rhs = self.convert_value(&call.arguments[1], b);
+                let result = self.emit_located(b, Some(call.location), |e| e.bin(op, lhs, rhs));
                 Some(result)
             }
             _ => None,

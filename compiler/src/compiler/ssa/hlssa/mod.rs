@@ -2174,10 +2174,10 @@ impl BinaryArithOpKind {
         )
     }
 
-    /// Rebuild an operation from its group and a sign.
+    /// Rebuild a checked operation from its group and a sign.
     ///
     /// The sign is ignored for the bitwise groups, which have only one form.
-    pub fn with_sign(group: ArithGroup, signed: bool) -> Self {
+    pub fn checked_with_sign(group: ArithGroup, signed: bool) -> Self {
         match group {
             ArithGroup::Add if signed => Self::SAdd,
             ArithGroup::Add => Self::UAdd,
@@ -2196,6 +2196,25 @@ impl BinaryArithOpKind {
             ArithGroup::And => Self::And,
             ArithGroup::Or => Self::Or,
             ArithGroup::Xor => Self::Xor,
+        }
+    }
+
+    /// The unchecked form of an `Add`/`Sub`/`Mul` with the given sign, or `None` for other groups.
+    pub fn unchecked_with_sign(group: ArithGroup, signed: bool) -> Option<Self> {
+        match group {
+            ArithGroup::Add if signed => Some(Self::SAddUnchecked),
+            ArithGroup::Add => Some(Self::UAddUnchecked),
+            ArithGroup::Sub if signed => Some(Self::SSubUnchecked),
+            ArithGroup::Sub => Some(Self::USubUnchecked),
+            ArithGroup::Mul if signed => Some(Self::SMulUnchecked),
+            ArithGroup::Mul => Some(Self::UMulUnchecked),
+            ArithGroup::Div
+            | ArithGroup::Rem
+            | ArithGroup::Shl
+            | ArithGroup::Shr
+            | ArithGroup::And
+            | ArithGroup::Or
+            | ArithGroup::Xor => None,
         }
     }
 
@@ -2694,11 +2713,13 @@ mod tests {
                 continue;
             }
             match op.signedness() {
-                Some(signed) => assert_eq!(BinaryArithOpKind::with_sign(op.group(), signed), op),
+                Some(signed) => {
+                    assert_eq!(BinaryArithOpKind::checked_with_sign(op.group(), signed), op)
+                }
                 // The bitwise groups have one form, so both signs must land back on it.
                 None => {
-                    assert_eq!(BinaryArithOpKind::with_sign(op.group(), false), op);
-                    assert_eq!(BinaryArithOpKind::with_sign(op.group(), true), op);
+                    assert_eq!(BinaryArithOpKind::checked_with_sign(op.group(), false), op);
+                    assert_eq!(BinaryArithOpKind::checked_with_sign(op.group(), true), op);
                 }
             }
         }

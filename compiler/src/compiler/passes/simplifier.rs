@@ -280,7 +280,7 @@ impl Simplifier {
                                 // than defaulting: a field divide is unsigned, but if this one
                                 // says otherwise that is a disagreement to keep visible, not to
                                 // launder away here.
-                                kind: BinaryArithOpKind::with_sign(
+                                kind: BinaryArithOpKind::checked_with_sign(
                                     ArithGroup::Mul,
                                     kind.is_signed(),
                                 ),
