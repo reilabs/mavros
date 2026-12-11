@@ -1888,14 +1888,9 @@ impl<'a> ExpressionConverter<'a> {
                     }
                     // Builtin calls handle their own argument conversion
                     // since some arguments (e.g. string messages) must be skipped
-                    Definition::Builtin(builtin) => {
-                        // Noir resolves a `#[builtin]` name against a closed list, so a Mavros
-                        // intrinsic is declared under `black_box` and named by its declaration.
-                        let intrinsic = matches!(builtin, Builtin::BlackBoxHint)
-                            .then(|| self.try_convert_mavros_intrinsic(&ident.name, call, b))
-                            .flatten();
-                        intrinsic.or_else(|| self.convert_builtin_call(builtin.name(), call, b))
-                    }
+                    Definition::Builtin(builtin) => self
+                        .try_convert_mavros_intrinsic(*builtin, call, b)
+                        .or_else(|| self.convert_builtin_call(builtin.name(), call, b)),
                     Definition::LowLevel(name) => {
                         todo!("LowLevel function '{}' not yet supported", name.name())
                     }
@@ -2197,16 +2192,17 @@ impl<'a> ExpressionConverter<'a> {
         }
     }
 
-    /// Lower a call to the Mavros intrinsic that `mavros_stdlib/mavros.nr` declares as `name`
-    /// directly in SSA, without requiring a Noir replacement crate. `None` for any other name.
+    /// Lower a call to a Mavros intrinsic, which `mavros_stdlib/mavros.nr` declares under its own
+    /// builtin, directly in SSA, without requiring a Noir replacement crate. `None` for any other
+    /// builtin.
     fn try_convert_mavros_intrinsic(
         &mut self,
-        name: &str,
+        builtin: Builtin,
         call: &noirc_frontend::monomorphization::ast::Call,
         b: &mut HLFunctionBuilder<'_>,
     ) -> Option<ValueId> {
-        match name {
-            "unsafe_cast" => {
+        match builtin {
+            Builtin::MavrosUnsafeCast => {
                 use noirc_frontend::monomorphization::ast::Type as AstType;
 
                 // The caller bounds the value (`unsafe_cast`'s contract), so no bit window. Only
@@ -2223,7 +2219,7 @@ impl<'a> ExpressionConverter<'a> {
                     self.emit_located(b, Some(call.location), |e| e.cast_to(target, value));
                 Some(result)
             }
-            "spread_inner" => {
+            Builtin::MavrosSpread => {
                 let bits = Self::extract_const_u32(&call.arguments[1]);
                 // `N` is how many bits of the `u32` are read.
                 if !(1..=32).contains(&bits) {
@@ -2239,7 +2235,7 @@ impl<'a> ExpressionConverter<'a> {
                     self.emit_located(b, Some(call.location), |e| e.spread(value, bits as usize));
                 Some(result)
             }
-            "unspread_inner" => {
+            Builtin::MavrosUnspread => {
                 let bits = Self::extract_const_u32(&call.arguments[1]);
                 // `N` is the width of each half, so twice it is read of the `u64`.
                 if !(1..=32).contains(&bits) {

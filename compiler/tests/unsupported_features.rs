@@ -131,6 +131,43 @@ fn spread_widths_past_their_containers_are_refused() {
     }
 }
 
+/// The frontend has no implementation of a Mavros intrinsic, so a `comptime` context that reaches
+/// one is refused by the intrinsic's name: called directly, or through the standard library
+/// function its replacement stands in for.
+#[test]
+fn mavros_intrinsics_are_refused_at_compile_time() {
+    for (source, intrinsic) in [
+        (
+            "fn main(x: u64) -> pub u64 { x + comptime { std::mavros::spread::<8>(3) } }",
+            "mavros_spread",
+        ),
+        (
+            "fn main(x: u32) -> pub u32 { x + comptime { std::mavros::unspread::<8>(5).1 } }",
+            "mavros_unspread",
+        ),
+        (
+            "fn main(x: u32) -> pub u32 {
+                 let hash: [u32; 8] =
+                     comptime { std::hash::sha256_compression([0; 16], [0; 8]) };
+                 x + hash[0]
+             }",
+            "mavros_unsafe_cast",
+        ),
+    ] {
+        let dir = common::noir_project(source);
+        let mut driver = Driver::new(Project::new(dir.path().to_path_buf()).unwrap(), false);
+        let Err(Error::NoirCompilerError { rendered, .. }) =
+            driver.run_noir_compiler(FieldConfig::bn254())
+        else {
+            panic!("{intrinsic}: evaluated at compile time");
+        };
+        let expected = format!(
+            "Comptime evaluation for builtin function '{intrinsic}' is currently unimplemented"
+        );
+        assert!(rendered.contains(&expected), "{intrinsic}: {rendered}");
+    }
+}
+
 /// Lowering carries on past a refusal
 #[test]
 fn every_refusal_in_a_program_is_reported_together() {
