@@ -34,6 +34,10 @@ where
         [],
     );
 
+    // The x-coordinate is a hint held only modulo the base field's modulus `p`. Without this check a
+    // prover could supply `x + p`, which fails the comparison below for a valid signature.
+    result.x().validate_in_field();
+
     // Match the native ACVM verifier: an x-coordinate outside the scalar field is invalid. Merely
     // comparing it with `r` as an Fr would reduce it modulo the curve order and accept aliases.
     let result_x = Fr::unreduced_from(result.x());
