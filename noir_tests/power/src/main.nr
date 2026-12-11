@@ -1,23 +1,15 @@
-fn main(x: u8, y: pub [u8; 32]) {
-  let x = Field::from(x);
-  // `y` is the expected product, folded byte by byte so the program does not depend on how many
-  // bytes `Field::from_le_bytes_checked` takes on the configured field.
-  let mut expected = 0;
-  for i in 0..32 {
-    expected = expected * 256 + Field::from(y[31 - i]);
-  }
+// `2^1000000` on the configured field, for the `x = 2` of `Prover.toml`.
+#[field(bn254)]
+global EXPECTED: Field = 0x199857f8caadbc0dbd3c4c8d27be5494d973e67fcd5521c16112f52724679960;
+#[field(not(bn254))]
+global EXPECTED: Field = 0xffffffff;
 
-  // Half the multiplications are by `x` and half by its inverse, so the product is 1 on every
-  // field, while the values on the way to it depend on the field.
-  let inverse = 1 / x;
+fn main(x: u8) {
+  let x = Field::from(x);
+
   let mut r = 1;
-  for i in 0..500000 {
+  for i in 0..1000000 {
     r *= x;
   }
-  // A multiplication that does nothing would also end at 1.
-  assert(r != 1);
-  for i in 0..500000 {
-    r *= inverse;
-  }
-  assert(r == expected);
+  assert(r == EXPECTED);
 }
