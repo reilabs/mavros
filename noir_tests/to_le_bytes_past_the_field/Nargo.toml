@@ -1,5 +1,5 @@
 [package]
-name = "to_le_bytes_past_the_field_fails"
+name = "to_le_bytes_past_the_field"
 type = "bin"
 authors = [""]
 
