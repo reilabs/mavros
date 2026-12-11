@@ -104,6 +104,16 @@ pub mod bignum {
                     (((lhs as u512) * (rhs as u512)) % ($modulus as u512)) as u256
                 }
 
+                // Whether two elements stand for the same residue. Both are below 2p,
+                // so it happens when they are equal or one modulus apart.
+                // `u272` holds an element plus the modulus, which may pass 2^256.
+                fn values_equal(lhs: u256, rhs: u256) -> bool {
+                    let lhs = lhs as u272;
+                    let rhs = rhs as u272;
+                    let modulus = $modulus as u272;
+                    (lhs == rhs) | (lhs == rhs + modulus) | (rhs == lhs + modulus)
+                }
+
                 // One term of a sum: an element, or a negated one, which enters as `2p - x`.
                 fn signed_term(term: u256, negated: bool) -> u272 {
                     if negated {
@@ -201,11 +211,13 @@ pub mod bignum {
                 }
 
                 unconstrained fn __eq(self: Self, other: Self) -> bool {
-                    Self::sub_values(self.value, other.value) == 0
+                    Self::values_equal(self.value, other.value)
                 }
 
+                // An element is below 2p, so only zero and the modulus stand for
+                // the zero residue.
                 unconstrained fn __is_zero(self: Self) -> bool {
-                    self.value % $modulus == 0
+                    (self.value == 0) | (self.value == $modulus)
                 }
 
                 unconstrained fn __neg(self: Self) -> Self {
@@ -258,7 +270,7 @@ pub mod bignum {
                 }
 
                 fn assert_is_not_equal(self: Self, other: Self) {
-                    assert(Self::sub_values(self.value, other.value) != 0, "assert_is_not_equal fail");
+                    assert(!Self::values_equal(self.value, other.value), "assert_is_not_equal fail");
                 }
 
                 // A `u256` is bounded where it is made.
@@ -319,7 +331,7 @@ pub mod bignum {
             // Equality is of residues, and the order is of the integers held.
             impl crate::cmp::Eq for $typ {
                 fn eq(self, other: Self) -> bool {
-                    Self::sub_values(self.value, other.value) == 0
+                    Self::values_equal(self.value, other.value)
                 }
             }
 
