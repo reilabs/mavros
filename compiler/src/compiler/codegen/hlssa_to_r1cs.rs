@@ -2666,27 +2666,6 @@ mod int_semantics_conformance {
     type Value = super::Value<Bn254>;
     type R1CGen = super::R1CGen<Bn254>;
 
-    /// Every operation, spelled out so a new variant cannot quietly skip the sweep.
-    const ALL_ARITH: [BinaryArithOpKind; 17] = [
-        BinaryArithOpKind::UAdd,
-        BinaryArithOpKind::SAdd,
-        BinaryArithOpKind::USub,
-        BinaryArithOpKind::SSub,
-        BinaryArithOpKind::UMul,
-        BinaryArithOpKind::SMul,
-        BinaryArithOpKind::UDiv,
-        BinaryArithOpKind::SDiv,
-        BinaryArithOpKind::URem,
-        BinaryArithOpKind::SRem,
-        BinaryArithOpKind::UShl,
-        BinaryArithOpKind::SShl,
-        BinaryArithOpKind::UShr,
-        BinaryArithOpKind::SShr,
-        BinaryArithOpKind::And,
-        BinaryArithOpKind::Or,
-        BinaryArithOpKind::Xor,
-    ];
-
     /// The model's `residue`, taking and returning host words.
     fn model(op: BinaryArithOpKind, bits: usize, a: u128, b: u128) -> Option<u128> {
         residue(
@@ -2736,7 +2715,7 @@ mod int_semantics_conformance {
     fn the_r1cs_fold_agrees_with_the_model() {
         let mut checked = 0usize;
 
-        for op in ALL_ARITH {
+        for op in BinaryArithOpKind::ALL {
             for &bits in corners::widths() {
                 for (a, b) in operand_pairs(op, bits) {
                     let Some(want) = model(op, bits, a, b) else {
@@ -2770,7 +2749,7 @@ mod int_semantics_conformance {
     fn the_unspecified_inputs_are_exactly_the_divmod_ones() {
         let mut found = 0usize;
 
-        for op in ALL_ARITH {
+        for op in BinaryArithOpKind::ALL {
             for &bits in corners::widths() {
                 for (a, b) in operand_pairs(op, bits) {
                     if !unspecified(op, bits, a, b) {
@@ -2861,7 +2840,7 @@ mod int_semantics_conformance {
         let mut checked = 0usize;
         let mut past_the_modulus = 0usize;
 
-        for op in ALL_ARITH {
+        for op in BinaryArithOpKind::ALL {
             for bits in corners::WIDE_WIDTHS {
                 let (values, rhs) = corners::wide_operands(op.into(), bits);
 
