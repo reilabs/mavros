@@ -31,29 +31,17 @@ pub fn unspread<let N: u32>(value: u64) -> (u32, u32) {
     unspread_inner(value, N)
 }
 
-#[foreign(unsafe_add)]
-fn unsafe_add_inner<T>(x: T, y: T) -> T {}
-
-#[foreign(unsafe_sub)]
-fn unsafe_sub_inner<T>(x: T, y: T) -> T {}
-
-#[foreign(unsafe_mul)]
-fn unsafe_mul_inner<T>(x: T, y: T) -> T {}
-
 /// `x + y` for an integer `T`; overflow is undefined.
-pub fn unsafe_add<T>(x: T, y: T) -> T {
-    unsafe_add_inner(x, y)
-}
+#[foreign(unsafe_add)]
+pub fn unsafe_add<T>(x: T, y: T) -> T {}
 
 /// `x - y` for an integer `T`; overflow is undefined.
-pub fn unsafe_sub<T>(x: T, y: T) -> T {
-    unsafe_sub_inner(x, y)
-}
+#[foreign(unsafe_sub)]
+pub fn unsafe_sub<T>(x: T, y: T) -> T {}
 
 /// `x * y` for an integer `T`; overflow is undefined.
-pub fn unsafe_mul<T>(x: T, y: T) -> T {
-    unsafe_mul_inner(x, y)
-}
+#[foreign(unsafe_mul)]
+pub fn unsafe_mul<T>(x: T, y: T) -> T {}
 
 pub mod replacements;
 pub mod vendor;
