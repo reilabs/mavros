@@ -6,7 +6,7 @@ fn update_large_value(value: Field) -> Field {
 }
 
 fn main(x: u8) {
-    let x = x as Field;
+    let x = Field::from(x);
 
     assert(update_large_value(7) + x == x + 7);
 }

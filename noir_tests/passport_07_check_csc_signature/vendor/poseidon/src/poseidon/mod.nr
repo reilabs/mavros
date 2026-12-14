@@ -1,6 +1,7 @@
 pub mod bn254; // Instantiations of Poseidon for prime field of the same order as BN254
 use std::default::Default;
 use std::hash::Hasher;
+use std::convert::UnsafeFrom;
 
 // A config struct defining the parameters of the Poseidon instance to use.
 //
@@ -39,8 +40,8 @@ pub fn config<let T: u32, let N: u32, let X: u32>(
 ) -> PoseidonConfig<T, N, X> {
     // Input checks
     assert_eq(rf & 1, 0);
-    assert_eq((t as u8) * rf + rp, N as u8);
-    assert_eq(t, T as Field);
+    assert_eq(u8::unsafe_from(t) * rf + rp, N as u8);
+    assert_eq(t, Field::from(T));
     assert(alpha != 0);
 
     PoseidonConfig { t, rf, rp, alpha, round_constants, mds, presparse_mds, sparse_mds }
@@ -85,7 +86,7 @@ pub fn permute<let T: u32, let N: u32, let X: u32>(
                 newState0 += sparse_mds[(T * 2 - 1) * _r as u32 + j as u32] * state[j];
             }
             for k in 1..T {
-                state[k] += state[0] * sparse_mds[(t * 2 - 1) as u32 * _r as u32 + T + k - 1];
+                state[k] += state[0] * sparse_mds[u32::unsafe_from(t * 2 - 1) * _r as u32 + T + k - 1];
             }
             state[0] = newState0;
 
@@ -133,7 +134,7 @@ fn absorb<let T: u32, let N: u32, let X: u32, let O: u32>(
     capacity: u32,
     msg: [Field; O], // Arbitrary length message
 ) -> [Field; T] {
-    assert_eq(pos_conf.t, (rate + capacity) as Field);
+    assert_eq(pos_conf.t, Field::from(rate + capacity));
 
     let mut i = 0;
 

@@ -1,4 +1,5 @@
 use std::mavros::{spread, unspread};
+use std::convert::UnsafeFrom;
 
 fn main(x: u32, y: u32, a: u32, b: u32, cast_x: [u8; 8], cast_big: [u8; 8]) {
     // Read from bytes, so the element is witnessed with no range the compiler tracks, and its
@@ -8,13 +9,13 @@ fn main(x: u32, y: u32, a: u32, b: u32, cast_x: [u8; 8], cast_big: [u8; 8]) {
 
     // --- narrowing casts from Field ---
 
-    let x_u8 = cast_x as u8;
+    let x_u8 = u8::unsafe_from(cast_x);
     assert_eq(x_u8, 200);
-    let x_u16 = cast_x as u16;
+    let x_u16 = u16::unsafe_from(cast_x);
     assert_eq(x_u16, 200);
-    let big_u32 = cast_big as u32;
+    let big_u32 = u32::unsafe_from(cast_big);
     assert_eq(big_u32, 1000);
-    let big_u64 = cast_big as u64;
+    let big_u64 = u64::unsafe_from(cast_big);
     assert_eq(big_u64, 1000);
 
     // --- spread<5> / unspread<5> ---

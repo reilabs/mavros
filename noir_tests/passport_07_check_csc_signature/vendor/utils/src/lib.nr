@@ -1,3 +1,5 @@
+use std::convert::UnsafeFrom;
+
 pub fn pack_be_bytes_into_u128s<let NBytes: u32, let N: u32, let MAX_FIELD_SIZE: u32>(
     x: [u8; NBytes],
 ) -> [u128; N] {
@@ -7,22 +9,22 @@ pub fn pack_be_bytes_into_u128s<let NBytes: u32, let N: u32, let MAX_FIELD_SIZE:
     let mut k = 0;
     for _j in 0..(MAX_FIELD_SIZE - (N * MAX_FIELD_SIZE - NBytes)) {
         limb *= 256;
-        limb += x[k] as Field;
+        limb += Field::from(x[k]);
         k += 1;
     }
     std::as_witness(limb);
 
-    result[N - 1] = limb as u128;
+    result[N - 1] = u128::unsafe_from(limb);
 
     for i in 1..N {
         let mut limb: Field = 0;
         for _j in 0..MAX_FIELD_SIZE {
             limb *= 256;
-            limb += x[k] as Field;
+            limb += Field::from(x[k]);
             k += 1;
         }
         std::as_witness(limb);
-        result[N - i - 1] = limb as u128;
+        result[N - i - 1] = u128::unsafe_from(limb);
     }
 
     result

@@ -7,7 +7,7 @@ unconstrained fn requires_constant(value: Field) {
 }
 
 fn main(x: u8) {
-    let x = x as Field;
+    let x = Field::from(x);
 
     unsafe { requires_constant(x) };
 }

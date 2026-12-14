@@ -6,8 +6,8 @@ fn step(acc: &mut Field, x: Field) {
 }
 
 fn main(x: u8, expected: pub u8) {
-    let x = x as Field;
-    let expected = expected as Field;
+    let x = Field::from(x);
+    let expected = Field::from(expected);
 
     let mut acc = 0;
     for _ in 0..5 {

@@ -1,4 +1,5 @@
 use crate::utils::map::invert_array;
+use std::convert::UnsafeFrom;
 /// conversions between big endian and little endian byte arrays and BigNum instances
 /// the byte serialization should have `(MOD_BITS + 7) / 8` bytes.
 /// each 120-bit limb is represented by 15 bytes, and there are fewer bytes for covering the most significant limb
@@ -16,24 +17,24 @@ pub(crate) fn from_be_bytes<let N: u32, let MOD_BITS: u32>(
     let mut k = 0;
     for _j in 0..final_limb_bytes {
         limb *= 256;
-        limb += x[k] as Field;
+        limb += Field::from(x[k]);
         k += 1;
     }
     limb.assert_max_bit_size::<128>();
-    result[N - 1] = limb as u128;
+    result[N - 1] = u128::unsafe_from(limb);
 
     for i in 1..N {
         let mut limb: Field = 0;
         for _j in 0..15 {
             limb *= 256;
-            limb += x[k] as Field;
+            limb += Field::from(x[k]);
             k += 1;
         }
         limb.assert_max_bit_size::<128>();
-        result[N - i - 1] = limb as u128;
+        result[N - i - 1] = u128::unsafe_from(limb);
     }
 
-    let most_significant_byte: Field = x[0] as Field;
+    let most_significant_byte: Field = Field::from(x[0]);
 
     most_significant_byte.assert_max_bit_size::<8 - ((MOD_BITS + 7) / 8 * 8 - MOD_BITS)>();
     result
@@ -46,7 +47,7 @@ pub(crate) fn to_be_bytes<let N: u32, let MOD_BITS: u32>(
     // the last limb will not have all the 15 bytes so we deal with the full limbs first
     for i in 0..N - 1 {
         let index = N - i - 2;
-        let limb_bytes: [u8; 15] = (val[index] as Field).to_be_bytes();
+        let limb_bytes: [u8; 15] = Field::from(val[index]).to_be_bytes();
         for j in 0..15 {
             // we leave the space for the first byte empty, which would take (MOD_BITS+7)/8 - MOD_BITS/8 bytes
             result[i * 15 + j + (MOD_BITS + 7) / 8 - (N - 1) * 15] = limb_bytes[j];
@@ -54,7 +55,7 @@ pub(crate) fn to_be_bytes<let N: u32, let MOD_BITS: u32>(
     }
     // now we deal with the last limb
     let last_limb_bytes: [u8; ((MOD_BITS + 7) / 8 - (N - 1) * 15)] =
-        (val[N - 1] as Field).to_be_bytes();
+        Field::from(val[N - 1]).to_be_bytes();
 
     for i in 0..((MOD_BITS + 7) / 8 - (N - 1) * 15) {
         result[i] = last_limb_bytes[i];

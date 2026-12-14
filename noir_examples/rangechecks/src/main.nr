@@ -1,8 +1,8 @@
 fn main(x: u8) {
-    let x = x as Field;
+    let x = Field::from(x);
 
     for i in 0..1000000 {
-        let r = x + i as Field;
+        let r = x + Field::from(i);
         r.assert_max_bit_size::<32>();
     }
 }

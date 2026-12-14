@@ -2,8 +2,8 @@
 // pass vacuously by the check having been dropped altogether: same program, guard true, and the
 // out-of-range write must still be rejected.
 fn main(w: u8, i: u32, expected0: pub u8) {
-    let w = w as Field;
-    let expected0 = expected0 as Field;
+    let w = Field::from(w);
+    let expected0 = Field::from(expected0);
 
     let mut a: [Field; 3] = [1, 2, 3];
     if w == 1 {

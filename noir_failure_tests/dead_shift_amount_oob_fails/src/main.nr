@@ -23,7 +23,7 @@ fn shl_and_ignore(v: u8, n: u8) -> u8 {
 }
 
 fn main(w: u8) {
-    let w = w as Field;
+    let w = Field::from(w);
 
     // Keeps `main` from folding away entirely; the shift inside the call is what is under test.
     assert(w != 0);

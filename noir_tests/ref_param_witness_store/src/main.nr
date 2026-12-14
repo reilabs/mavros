@@ -16,7 +16,7 @@ fn store_through_ref(value: &mut Field, x: Field) {
 }
 
 fn main(x: u8) {
-    let x = x as Field;
+    let x = Field::from(x);
 
     let mut value = 0;
     store_through_ref(&mut value, x);

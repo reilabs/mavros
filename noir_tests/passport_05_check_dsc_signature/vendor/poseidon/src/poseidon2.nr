@@ -65,7 +65,7 @@ impl Poseidon2 {
         is_variable_length: bool,
     ) -> Field {
         let two_pow_64 = 18446744073709551616;
-        let iv: Field = (in_len as Field) * two_pow_64;
+        let iv: Field = Field::from(in_len) * two_pow_64;
         let mut sponge = Poseidon2::new(iv);
         for i in 0..input.len() {
             if i < in_len {
@@ -93,7 +93,7 @@ impl Hasher for Poseidon2Hasher {
     }
 
     fn finish_ref(&self) -> Field {
-        let iv: Field = (self._state.len() as Field) * 18446744073709551616; // iv = (self._state.len() << 64)
+        let iv: Field = Field::from(self._state.len()) * 18446744073709551616; // iv = (self._state.len() << 64)
         let mut sponge = Poseidon2::new(iv);
         for i in 0..self._state.len() {
             sponge.absorb(self._state[i]);

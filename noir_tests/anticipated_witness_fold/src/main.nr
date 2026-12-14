@@ -11,9 +11,9 @@
 // `cast true to WitnessOf`, the kept comparison loses its last use, and the equality gadget
 // dies instead of lowering to constraint rows.
 fn main(a: u8, b: pub u8, c: pub u8) {
-    let a = a as Field;
-    let b = b as Field;
-    let c = c as Field;
+    let a = Field::from(a);
+    let b = Field::from(b);
+    let c = Field::from(c);
 
     let x = a + b;
     let y = a + b;

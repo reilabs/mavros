@@ -23,8 +23,8 @@ pub struct Big {
 }
 
 fn main(x: u8, expected_sum: pub u16) {
-    let x = x as Field;
-    let expected_sum = expected_sum as Field;
+    let x = Field::from(x);
+    let expected_sum = Field::from(expected_sum);
 
     let big = Big {
         a0: x,

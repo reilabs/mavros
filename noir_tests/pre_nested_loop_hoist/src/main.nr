@@ -10,8 +10,8 @@ fn combine(x: Field, y: Field) -> Field {
 }
 
 fn main(x: u8, y: u8) {
-    let x = x as Field;
-    let y = y as Field;
+    let x = Field::from(x);
+    let y = Field::from(y);
 
     let mut acc: Field = 0;
     for _j in 0..10 {

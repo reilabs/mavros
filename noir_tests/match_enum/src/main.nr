@@ -27,8 +27,8 @@ fn unwrap(o: Only) -> u32 {
 }
 
 fn main(w: u8, h: u8, n: u32) {
-    let w = w as Field;
-    let h = h as Field;
+    let w = Field::from(w);
+    let h = Field::from(h);
 
     assert_eq(area(Shape::Empty), 0);
     assert_eq(area(Shape::Line(w)), w);

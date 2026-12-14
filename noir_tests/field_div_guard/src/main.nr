@@ -6,8 +6,8 @@
 // must keep working across witness divisors, constant divisors, and inside witness-dependent
 // control flow (where the guarded lowering, not this check, is responsible).
 fn main(x: u8, y: u8, c: bool) {
-    let x = x as Field;
-    let y = y as Field;
+    let x = Field::from(x);
+    let y = Field::from(y);
 
     // Witness divisor.
     assert_eq(x / y, 4);

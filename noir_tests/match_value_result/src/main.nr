@@ -15,8 +15,8 @@ fn dims(s: Shape) -> (Field, Field) {
 }
 
 fn main(x: u8, y: u8, w: u8, h: u8) {
-    let w = w as Field;
-    let h = h as Field;
+    let w = Field::from(w);
+    let h = Field::from(h);
 
     let scalar = match x {
         2 => y,
