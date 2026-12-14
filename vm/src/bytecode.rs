@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use std::{any::TypeId, collections::BTreeMap, fmt::Display, ptr};
 
-use mavros_artifacts::{Bn254, FieldId, Goldilocks};
+use mavros_artifacts::{Bls12_381, Bn254, FieldId, Goldilocks};
 
 use crate::{
     ConstraintsLayout, FlamegraphProfile, FlamegraphStackId, LogupStrides, TableKind,
@@ -344,17 +344,14 @@ fn int_mask(bits: u64) -> u128 {
     }
 }
 
-/// The mask that holds a `bits`-wide value inside a single `u64` frame cell.
+/// The mask of the low `bits` bits of a `u64` frame cell.
 ///
-/// This is the masked-cell invariant in one place: an opcode whose result can exceed `bits`
-/// re-applies it before storing, so the next opcode to read the cell (signed or unsigned) sees a
-/// pattern with nothing above bit `bits - 1`.
+/// Every integer cell is held to its width. An opcode whose result can exceed `bits` applies this
+/// mask before storing, so no later read sees a bit above `bits - 1`.
 ///
-/// One opcode is deliberately not held to that on its own. `cast_field_to_int` stores the whole low
-/// limb of the field element, because it has no `bits` to narrow to; the invariant is restored by
-/// codegen, which follows it with a `truncate_int` whenever the target is narrower than the cell
-/// (`bytecode/mod.rs`, the `Field -> Int` cast arms). At `bits == 64` no truncation is needed and
-/// none is emitted.
+/// `cast_field_to_int` is the exception. It has no width, so it stores the whole low limb of the
+/// element, and codegen follows it with a `truncate_int` whenever the target is narrower than 64
+/// bits (the `Field -> Int` cast arms in `codegen/bytecode/mod.rs`).
 #[inline(always)]
 fn cell_mask(bits: u64) -> u64 {
     if bits >= 64 {
@@ -364,28 +361,23 @@ fn cell_mask(bits: u64) -> u64 {
     }
 }
 
-/// The amount a `bits`-wide shift actually applies, given a requested amount of `b`.
+/// The amount that a `bits`-wide shift by `b` applies, which is `b` modulo `bits`.
 ///
-/// Reduced modulo `bits`, matching the LLVM backend (`llssa_to_llvm.rs::reduce_shift_count`), which
-/// reduces because LLVM makes a shift at or past the width poison. It also keeps the count in range
-/// for Rust's shift operators, which panic on an over-shift in debug builds and mask to the _host_
-/// width (`b & 63`) in release, which is wrong for any `bits < 64`.
+/// The LLVM backend reduces the amount the same way (`reduce_shift_count` in `llssa_to_llvm.rs`),
+/// because LLVM gives poison for a shift at or past the width. The reduction also keeps the amount
+/// valid for Rust's shift operators, which panic on an over-shift in debug builds and reduce modulo
+/// 64 in release.
 ///
-/// It is a **modulo, not a mask**. The two agree at a power-of-two width, so at every width Noir
-/// can name this equals `b & (bits - 1)`. At other widths a mask would corrupt amounts already in
-/// range: at `bits == 7` it turns `1` into `0`, while `hlssa_to_r1cs` shifts by `1`. The modulo
-/// makes all three evaluators agree at every width.
+/// A mask agrees with the modulo only at a power-of-two width. At `bits == 7` a mask turns an
+/// amount of `1` into `0`, while `hlssa_to_r1cs` shifts by `1`. The power-of-two arm is a fast
+/// path, and since `bits` is an opcode immediate, each instruction always takes the same arm.
 ///
-/// The power-of-two arm is only a fast path: `bits` is an opcode immediate, so the instruction, not
-/// the data, decides the branch.
+/// A well-formed program never relies on the reduction. An out-of-range amount is rejected before
+/// the opcode runs, by `pure_guards`' shift-amount check for a pure amount and by
+/// `witness_bitwise::emit_shift_amount_check` for a witness one.
 ///
-/// A well-formed program never needs the reduction: an out-of-range amount is rejected before the
-/// opcode runs, by `pure_guards`' shift-amount check for a pure amount and by
-/// `witness_bitwise::emit_shift_amount_check` for a witness one. This is the backstop.
-///
-/// `bits == 0` answers `0` rather than dividing by zero. A zero-width cell holds nothing
-/// (`cell_mask(0)` is `0`), so any shift of one is `0`, and the amount never reaches the host shift
-/// to panic there.
+/// A zero-width cell can only hold `0`, so at `bits == 0` the amount is `0`, which also avoids a
+/// division by zero.
 #[inline(always)]
 fn shift_amount(b: u64, bits: u64) -> u32 {
     if bits == 0 {
@@ -398,11 +390,11 @@ fn shift_amount(b: u64, bits: u64) -> u32 {
     }
 }
 
-/// The amount a double-lane shift applies: `b` modulo the operand width, as in the other lanes and
-/// `reduce_shift_count` on the LLVM side.
+/// The amount that a two-cell shift by `b` applies, which is `b` modulo `bits`, as in
+/// [`shift_amount`].
 ///
-/// At a power-of-two width the modulo is a mask within the low limb, so `b.lo` alone is exact. At
-/// any other width the high limb counts: a 96-bit amount carries bits 64 to 95.
+/// At a power-of-two width the low cell alone gives the result. At any other width the high cell
+/// counts as well, since the amount of a 96-bit shift can have bits 64 to 95 set.
 #[inline(always)]
 fn shift_amount_128(b: Int128, bits: u64) -> u32 {
     if bits == 0 {
@@ -414,122 +406,122 @@ fn shift_amount_128(b: Int128, bits: u64) -> u32 {
     (b.to_u128() % u128::from(bits)) as u32
 }
 
-/// `a + b`, wrapping at the operand width, the body of `add_int128`. Total, as [`cell_add`] is: the
-/// overflow rejection is emitted ahead of it.
+/// `a + b` modulo `2^bits`. The body of `add_int128`, which wraps for the reason
+/// [`cell_add`] gives.
 #[inline(always)]
 fn double_add(a: Int128, b: Int128, bits: u64) -> Int128 {
     a.wrapping_add(b).truncate(bits)
 }
 
-/// `a - b`, wrapping at the operand width. Wrapping as [`double_add`] is.
+/// `a - b` modulo `2^bits`. The body of `sub_int128`, which wraps for the reason
+/// [`cell_add`] gives.
 #[inline(always)]
 fn double_sub(a: Int128, b: Int128, bits: u64) -> Int128 {
     a.wrapping_sub(b).truncate(bits)
 }
 
-/// `a * b`, wrapping at the operand width. Wrapping as [`double_add`] is.
+/// `a * b` modulo `2^bits`. The body of `mul_int128`, which wraps for the reason
+/// [`cell_add`] gives.
 #[inline(always)]
 fn double_mul(a: Int128, b: Int128, bits: u64) -> Int128 {
     a.wrapping_mul(b).truncate(bits)
 }
 
-/// `a << b`, wrapping at the operand width, with the amount reduced against that width.
+/// `a << b` modulo `2^bits`, with the amount reduced by [`shift_amount_128`].
 #[inline(always)]
 fn double_shl(a: Int128, b: Int128, bits: u64) -> Int128 {
     a.wrapping_shl(shift_amount_128(b, bits)).truncate(bits)
 }
 
-/// `a >> b`, zero-filling, with the amount reduced against the operand width. `bits` only reduces
-/// the amount: a zero-filling shift needs no re-mask.
+/// `a >> b`, zero-filling, with the amount reduced by [`shift_amount_128`]. A zero-filling shift
+/// cannot set a bit above the width, so the result needs no mask.
 #[inline(always)]
 fn double_ushr(a: Int128, b: Int128, bits: u64) -> Int128 {
     a.wrapping_shr(shift_amount_128(b, bits))
 }
 
-/// `a >> b`, sign-filling, with the amount reduced against the operand width. The body of
+/// `a >> b`, sign-filling, with the amount reduced by [`shift_amount_128`]. The body of
 /// `ashr_int128`.
 ///
-/// Re-masks, where [`double_ushr`] need not: the fill sets the bits above the width as well.
+/// The fill also sets the bits above the width, so the result is masked to the width.
 #[inline(always)]
 fn double_ashr(a: Int128, b: Int128, bits: u64) -> Int128 {
     let shifted = a.signed(bits) >> shift_amount_128(b, bits);
     Int128::from_u128(shifted as u128).truncate(bits)
 }
 
-/// `!a`, masked back into the operand width.
+/// `!a`, masked to the operand width.
 #[inline(always)]
 fn double_complement(a: Int128, bits: u64) -> Int128 {
     (!a).truncate(bits)
 }
 
-/// Read a `bits`-wide cell as two's complement, in the `i64` the host can compute with.
+/// The `bits`-wide cell `a`, read as a two's-complement `i64`.
 ///
-/// Shift the pattern up so its sign bit is the host's, then shift back arithmetically. This is the
-/// preamble every signed `_int` opcode shares — `sdiv_int`, `srem_int`, `slt_int`, `ashr_int` — and
-/// it is what makes them robust to a cell that is dirty above `bits` as well: the up-shift discards
-/// those bits before anything reads them.
+/// It shifts the cell's sign bit up to bit 63, then shifts back arithmetically to sign-extend it.
+/// Every signed `_int` opcode (`sdiv_int`, `srem_int`, `slt_int` and `ashr_int`) reads its operands
+/// this way. The first shift discards any bits above `bits`, so these opcodes also give the right
+/// answer for a cell that is not held to its width.
 #[inline(always)]
 fn signed_cell(a: u64, bits: u64) -> i64 {
     let shift = 64 - bits;
     ((a << shift) as i64) >> shift
 }
 
-/// `a + b`, wrapping at the operand width, the body of `add_int`.
+/// `a + b` modulo `2^bits`. The body of `add_int`.
 ///
-/// The wrapping is so that the opcode remains total: Noir rejects an integer addition that
-/// overflows its width, and Mavros emits that rejection ahead of the opcode. By the time the opcode
-/// runs the program either proved the sum in range or was already rejected, so we only have to be
-/// _defined_ here (and match the LLVM backend).
+/// Noir rejects an addition that overflows its width, and the compiler emits that check as guard IR
+/// ahead of the opcode (`passes/shared/overflow_guard.rs`). The opcode only needs a defined result
+/// on overflow, and wrapping gives one that matches the LLVM backend.
 #[inline(always)]
 fn cell_add(a: u64, b: u64, bits: u64) -> u64 {
     a.wrapping_add(b) & cell_mask(bits)
 }
 
-/// `a - b`, wrapping at the operand width. The body of `sub_int`. Wrapping as [`cell_add`] is.
+/// `a - b` modulo `2^bits`. The body of `sub_int`, which wraps for the reason [`cell_add`] gives.
 #[inline(always)]
 fn cell_sub(a: u64, b: u64, bits: u64) -> u64 {
     a.wrapping_sub(b) & cell_mask(bits)
 }
 
-/// `a * b`, wrapping at the operand width, the body of `mul_int`.
+/// `a * b` modulo `2^bits`. The body of `mul_int`, which wraps for the reason [`cell_add`] gives.
 ///
-/// One reading suffices for all three: `+`, `-` and `*` are ring operations modulo `2^bits`, so the
-/// two's-complement answer and the magnitude answer are the same bit pattern. That is why there is
-/// no `cell_smul` beside this, where division does need `cell_sdiv`.
+/// Addition, subtraction and multiplication modulo `2^bits` give the same bit pattern under the
+/// signed and unsigned readings, so each has one opcode. Division differs between the readings, so
+/// it has two, [`cell_udiv`] and [`cell_sdiv`].
 #[inline(always)]
 fn cell_mul(a: u64, b: u64, bits: u64) -> u64 {
     a.wrapping_mul(b) & cell_mask(bits)
 }
 
-/// `!a`, held to the operand width. The body of `not_int`.
+/// `!a`, masked to the operand width. The body of `not_int`.
 #[inline(always)]
 fn cell_complement(a: u64, bits: u64) -> u64 {
     !a & cell_mask(bits)
 }
 
-/// `a & b`, the body of `and_int`.
+/// `a & b`. The body of `and_int`.
 ///
-/// No `bits`, and that is the masked-cell invariant being _used_ rather than an omission: none of
-/// the three bitwise helpers can set a bit its operands did not already carry, so an operand held
-/// to `bits` yields a result held to `bits`.
+/// The three bitwise helpers take no width. None of them can set a bit that neither operand has
+/// set, so operands held to their width give a result held to it.
 #[inline(always)]
 fn cell_and(a: u64, b: u64) -> u64 {
     a & b
 }
 
-/// `a | b`. The body of `or_int`. Width-free as [`cell_and`] is.
+/// `a | b`. The body of `or_int`, which needs no width for the reason [`cell_and`] gives.
 #[inline(always)]
 fn cell_or(a: u64, b: u64) -> u64 {
     a | b
 }
 
-/// `a ^ b`. The body of `xor_int`. Width-free as [`cell_and`] is.
+/// `a ^ b`. The body of `xor_int`, which needs no width for the reason [`cell_and`] gives.
 #[inline(always)]
 fn cell_xor(a: u64, b: u64) -> u64 {
     a ^ b
 }
 
-/// `a << b`, wrapping at the operand width. The body of `shl_int`.
+/// `a << b` modulo `2^bits`, with the amount reduced by [`shift_amount`]. The body of `shl_int`.
 #[inline(always)]
 fn cell_shl(a: u64, b: u64, bits: u64) -> u64 {
     (a << shift_amount(b, bits)) & cell_mask(bits)
@@ -537,7 +529,8 @@ fn cell_shl(a: u64, b: u64, bits: u64) -> u64 {
 
 /// `a >> b`, zero-filling. The body of `ushr_int`.
 ///
-/// No re-mask: zero-filling an already-masked operand cannot leave the width.
+/// A zero-filling shift of an operand held to its width stays within it, so the result needs no
+/// mask.
 #[inline(always)]
 fn cell_ushr(a: u64, b: u64, bits: u64) -> u64 {
     a >> shift_amount(b, bits)
@@ -549,29 +542,26 @@ fn cell_ashr(a: u64, b: u64, bits: u64) -> u64 {
     (signed_cell(a, bits) >> shift_amount(b, bits)) as u64 & cell_mask(bits)
 }
 
-/// `a / b` unsigned.
+/// `a / b` read unsigned, or `0` for a zero divisor. The body of `udiv_int`.
 ///
-/// This is a central place that records the rationale for all four division helpers.
-///
-/// All four are **total**. A bare Rust `/` aborts the process on a zero divisor, and at
-/// `bits == 64` a bare signed `/` aborts again on `i64::MIN / -1`. The VM's contract is that it
-/// does not trap during host execution: a failed execution must be reported at the VM's level using
-/// `trap` instead.
-///
-/// The choice of returning 0 on malformed inputs is arbitrary, but matches existing convention in
-/// Mavros. It ensures that the operation is total, as the checks occur external to the operation.
+/// The four division helpers are total. Rust's `/` and `%` panic on a zero divisor, and at
+/// `bits == 64` the signed ones also panic on `i64::MIN / -1`, which would abort the host. The VM
+/// reports a failed execution only through its `trap` opcode, and the compiler emits the
+/// zero-divisor check as guard IR ahead of the opcode (`passes/shared/divmod_guard.rs`). The `0`
+/// result follows the convention used elsewhere in Mavros.
 #[inline(always)]
 fn cell_udiv(a: u64, b: u64) -> u64 {
     if b == 0 { 0 } else { a / b }
 }
 
-/// `a % b` read unsigned. Total, as [`cell_udiv`] describes.
+/// `a % b` read unsigned, or `0` for a zero divisor, as [`cell_udiv`] describes.
 #[inline(always)]
 fn cell_urem(a: u64, b: u64) -> u64 {
     if b == 0 { 0 } else { a % b }
 }
 
-/// `a / b` read as two's complement, truncating toward zero. Total, as [`cell_udiv`] describes.
+/// `a / b` read as two's complement and truncated toward zero, or `0` for a zero divisor, as
+/// [`cell_udiv`] describes.
 #[inline(always)]
 fn cell_sdiv(a: u64, b: u64, bits: u64) -> u64 {
     let (a, b) = (signed_cell(a, bits), signed_cell(b, bits));
@@ -582,8 +572,8 @@ fn cell_sdiv(a: u64, b: u64, bits: u64) -> u64 {
     }
 }
 
-/// `a % b` read as two's complement; the sign follows the dividend. Total, as [`cell_udiv`]
-/// describes.
+/// `a % b` read as two's complement, with the sign of `a`, or `0` for a zero divisor, as
+/// [`cell_udiv`] describes.
 #[inline(always)]
 fn cell_srem(a: u64, b: u64, bits: u64) -> u64 {
     let (a, b) = (signed_cell(a, bits), signed_cell(b, bits));
@@ -596,27 +586,25 @@ fn cell_srem(a: u64, b: u64, bits: u64) -> u64 {
 
 /// The low `bits` bits of `a`, at most 32, interleaved with zeros. The body of `spread_u32_to_u64`.
 ///
-/// The cell holds a value of its container's width, which may be wider than the read, so `bits`
-/// is _semantic_ here: the bits above it are discarded.
+/// The cell can hold a value wider than `bits`, and the bits above `bits` are discarded.
 #[inline(always)]
 fn cell_spread(a: u64, bits: u64) -> u64 {
     mavros_limb_arith::spread_u32_to_u64((a & cell_mask(bits)) as u32)
 }
 
-/// The low `bits` bits of `a`, at most 64, separated into their odd- and even-indexed streams of
-/// at most 32 bits each, as `(odd, even)`. The body of `unspread_u64_to_u32`, discarding the bits
-/// above the read.
+/// The low `bits` bits of `a`, at most 64, split into their odd- and even-indexed bits as
+/// `(odd, even)`, each at most 32 bits wide. The body of `unspread_u64_to_u32`.
 #[inline(always)]
 fn cell_unspread(a: u64, bits: u64) -> (u64, u64) {
     let (odd, even) = mavros_limb_arith::unspread_u64_to_u32(a & cell_mask(bits));
     (u64::from(odd), u64::from(even))
 }
 
-/// A 128-bit frame value: two `u64` cells holding a raw bit pattern, with no reading attached.
+/// A 128-bit frame value: two `u64` cells holding a bit pattern with no signedness.
 ///
-/// `Eq`/`PartialEq` are derived because bit-pattern equality is the same question under either
-/// reading — which is why there is one `eq_int128` opcode and not a pair. The operations that
-/// _do_ depend on the reading are the `unsigned_*` and `signed_*` methods below.
+/// Two patterns are equal under both readings or neither, so `Eq` is derived and there is one
+/// `eq_int128` opcode. The operations whose answer depends on the reading are the `unsigned_*` and
+/// `signed_*` methods.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Int128 {
@@ -1612,28 +1600,31 @@ unsafe fn ad_kv_lookup_emit<F: mavros_artifacts::MavrosField>(
 
 /// The VM's opcode set.
 ///
-/// An integer frame cell holds a value **masked to its declared width**, with no reading: an
-/// `i8 -1` and a `u8 255` are the same cell, `0xFF`. So:
+/// An integer frame cell holds a value masked to its declared width, with no signedness: an
+/// `i8 -1` and a `u8 255` are both the cell `0xFF`. As a result:
 ///
-/// - **The opcode name gives the reading.** Where signed and unsigned answers differ there are two
-///   opcodes (`udiv_int`/`sdiv_int`, `urem_int`/`srem_int`, `ult_int`/`slt_int`,
-///   `ushr_int`/`ashr_int`); elsewhere one. HLSSA's signed and unsigned `Add`/`Sub`/`Mul`/`Shl`
-///   differ only in when they trap, and trapping is guard IR emitted before codegen.
-/// - **The suffix is the lane.** `_int` is one 64-bit cell (widths 1..=64), `_int128` two
-///   (65..=128), `_intn` `ceil(bits/64)` (wider), and `_field` the field's storage cells. A field
-///   opcode has one copy per field, named with the field as a prefix (e.g. `bn254_add_field`).
-/// - **`bits` is the width**, never a signedness marker, taken for one of two reasons:
-///   - _Semantic_: to re-mask an output that can exceed the width (`add_int`, `sub_int`, `mul_int`,
-///     `shl_int`, `not_int`), to reduce a shift amount, or to find the sign bit (`sdiv_int`,
-///     `srem_int`, `slt_int`, `ashr_int`). Operations correct on masked operands (`and_int`,
-///     `or_int`, `xor_int`, `eq_int`, `ult_int`, `udiv_int`, `urem_int` and their `_int128`
-///     forms) take none.
-///   - _Structural_: a wide operand spans as many cells as its width says, which is why `and_intn`
-///     carries a width it never reads.
+/// - **The opcode name gives the reading.** Where the signed and unsigned answers differ there are
+///   two opcodes (`udiv_int`/`sdiv_int`, `urem_int`/`srem_int`, `ult_int`/`slt_int` and
+///   `ushr_int`/`ashr_int`), and elsewhere there is one. HLSSA's signed and unsigned `Add`, `Sub`,
+///   `Mul` and `Shl` differ only in which inputs they reject, and guard IR emitted before codegen
+///   checks for those.
+/// - **The suffix gives the lane.** `_int` uses one 64-bit cell (widths 1 to 64), `_int128` two
+///   (65 to 128), `_intn` `ceil(bits/64)` (wider), and `_field` the field's storage cells. Each
+///   field opcode has one copy per field, prefixed with the field's name (e.g. `bn254_add_field`).
+/// - **`bits` is the operand width**, and never marks signedness. An opcode takes it for one of two
+///   reasons:
+///   - _Semantic_: to mask a result that can exceed the width (`add_int`, `sub_int`, `mul_int`,
+///     `shl_int` and `not_int`), to reduce a shift amount, or to find the sign bit (`sdiv_int`,
+///     `srem_int`, `slt_int` and `ashr_int`). The opcodes that are correct on operands held to
+///     their width (`and_int`, `or_int`, `xor_int`, `eq_int`, `ult_int`, `udiv_int`, `urem_int` and
+///     their `_int128` forms) take no width.
+///   - _Structural_: a wide operand spans the number of cells its width gives, so `and_intn` takes
+///     a width only to find its operands' cells.
 ///
-///   The spread opcodes are the exception: their `bits` is the number of bits read, which can be
-///   fewer than the container holds, and the operand's width is a separate immediate or the cell.
-#[interpreter(fields(bn254 = Bn254, goldilocks = Goldilocks))]
+///   The spread opcodes are the exception. Their `bits` is the number of bits read, which can be
+///   fewer than the operand holds. The operand is one cell, or has a width given by a separate
+///   immediate (`spread_intn` and `unspread_intn`).
+#[interpreter(fields(bn254 = Bn254, goldilocks = Goldilocks, bls12_381 = Bls12_381))]
 mod def {
     #[raw_opcode]
     fn jmp(pc: *const u64, frame: Frame, vm: &mut VM, target: JumpTarget) -> (*const u64, Frame) {
@@ -3314,7 +3305,7 @@ mod def {
         (unsafe { pc.offset(5) }, frame)
     }
 
-    /// The AD twin of [`Self::pow2_lookup_field`].
+    /// The AD twin of [`pow2_lookup_field`].
     #[opcode]
     #[field_opcode]
     fn dpow2_lookup_field<F: mavros_artifacts::MavrosField>(
@@ -3335,7 +3326,7 @@ mod def {
         unsafe { ad_kv_lookup_emit::<F>(table_idx, amount, factor, flag, vm) };
     }
 
-    /// The lookup-argument form of [`Self::rangecheck`]: instead of decomposing
+    /// The lookup-argument form of [`rangecheck`]: instead of decomposing
     /// `val` inline, prove `val < 2^bits` by bumping its multiplicity in the
     /// `bits`-wide rangecheck table. A value with no row in that table fails the
     /// check, so this traps for exactly the inputs `rangecheck` traps on.
@@ -4123,6 +4114,10 @@ mod tests {
     /// The number of the first Goldilocks copy, `goldilocks_r1c`, which `opcode_numbers_are_pinned`
     /// checks.
     const FIRST_GOLDILOCKS_OPCODE: usize = 139;
+
+    /// The number of the first BLS12-381 copy, `bls12_381_r1c`, which `opcode_numbers_are_pinned`
+    /// checks.
+    const FIRST_BLS12_381_OPCODE: usize = 186;
 
     /// A witgen VM over `F` without tapes.
     fn empty_witgen_vm<F: mavros_artifacts::MavrosField>() -> VM {
@@ -5117,8 +5112,14 @@ mod tests {
                 b: P(2),
                 c: P(2),
             },
+            OpCode::Bls12381R1C {
+                a: P(2),
+                b: P(2),
+                c: P(2),
+            },
             OpCode::Bn254WriteWitness { val: P(2) },
             OpCode::GoldilocksWriteWitness { val: P(2) },
+            OpCode::Bls12381WriteWitness { val: P(2) },
             OpCode::ArrayGet {
                 res: P(10),
                 array: P(20),
@@ -5158,6 +5159,12 @@ mod tests {
                 offset: P(2),
                 len: 8,
             },
+            OpCode::Bls12381BlobReadField {
+                res: P(10),
+                source: P(6),
+                offset: P(2),
+                len: 8,
+            },
             OpCode::AssertEqInt { a: P(2), b: P(2) },
             OpCode::AssertEqInt128 { a: P(2), b: P(2) },
             OpCode::AssertEqIntn {
@@ -5167,7 +5174,12 @@ mod tests {
             },
             OpCode::Bn254AssertEqField { a: P(2), b: P(2) },
             OpCode::GoldilocksAssertEqField { a: P(2), b: P(2) },
+            OpCode::Bls12381AssertEqField { a: P(2), b: P(2) },
             OpCode::GoldilocksRangecheck {
+                val: P(2),
+                max_bits: 8,
+            },
+            OpCode::Bls12381Rangecheck {
                 val: P(2),
                 max_bits: 8,
             },
@@ -5187,6 +5199,12 @@ mod tests {
                 flag: P(2),
                 bits: 1,
             },
+            OpCode::Bls12381SpreadLookupField {
+                val: P(2),
+                result: P(2),
+                flag: P(2),
+                bits: 1,
+            },
             OpCode::Bn254Pow2LookupField {
                 amount: P(2),
                 factor: P(2),
@@ -5199,12 +5217,23 @@ mod tests {
                 flag: P(2),
                 size: 1,
             },
+            OpCode::Bls12381Pow2LookupField {
+                amount: P(2),
+                factor: P(2),
+                flag: P(2),
+                size: 1,
+            },
             OpCode::Bn254RngchkField {
                 val: P(2),
                 flag: P(2),
                 bits: 1,
             },
             OpCode::GoldilocksRngchkField {
+                val: P(2),
+                flag: P(2),
+                bits: 1,
+            },
+            OpCode::Bls12381RngchkField {
                 val: P(2),
                 flag: P(2),
                 bits: 1,
@@ -5225,13 +5254,25 @@ mod tests {
                 stride: 4,
                 elem_kind: ELEM_FIELD,
             },
+            OpCode::Bls12381ArrayLookupField {
+                array: P(20),
+                index: P(2),
+                result: P(2),
+                flag: P(2),
+                stride: 4,
+                elem_kind: ELEM_FIELD,
+            },
         ] {
             // Separate tape regions keep every forward opcode's writes in allocated storage, and
             // each field's copies run on tapes of that field.
             let mut bn254_tapes = vec![Bn254::ZERO; 8 * 16];
-            let mut test_tapes = vec![Goldilocks::ZERO; 8 * 16];
-            let mut vm = if opcode.to_string().starts_with("goldilocks_") {
-                witgen_vm_on(&mut test_tapes)
+            let mut goldilocks_tapes = vec![Goldilocks::ZERO; 8 * 16];
+            let mut bls12_381_tapes = vec![Bls12_381::ZERO; 8 * 16];
+            let name = opcode.to_string();
+            let mut vm = if name.starts_with("goldilocks_") {
+                witgen_vm_on(&mut goldilocks_tapes)
+            } else if name.starts_with("bls12_381_") {
+                witgen_vm_on(&mut bls12_381_tapes)
             } else {
                 witgen_vm_on(&mut bn254_tapes)
             };
@@ -5292,7 +5333,7 @@ mod tests {
     /// inserting, removing or reordering an opcode renumbers every later one and breaks every
     /// compiled program. Byte sizes cannot see that, so this table pins the numbers, and a change
     /// to existing production numbers must bump [`PROGRAM_FORMAT_VERSION`]. Appending a declared
-    /// opcode also shifts Goldilocks' copies, which are persisted in artifacts.
+    /// opcode also shifts the copies of Goldilocks and BLS12-381, which are persisted in artifacts.
     #[test]
     fn opcode_numbers_are_pinned() {
         assert_eq!(
@@ -5488,6 +5529,55 @@ mod tests {
             (183, "goldilocks_verifier_spread_lookup_field"),
             (184, "goldilocks_verifier_pow2_lookup_field"),
             (185, "goldilocks_verifier_array_lookup_field"),
+            // The BLS12-381 copies follow the Goldilocks copies, so they move whenever an opcode is
+            // declared, as the Goldilocks copies do.
+            (186, "bls12_381_r1c"),
+            (187, "bls12_381_write_witness"),
+            (188, "bls12_381_reserve_entry_columns"),
+            (189, "bls12_381_write_witness_at"),
+            (190, "bls12_381_eq_field"),
+            (191, "bls12_381_lt_field"),
+            (192, "bls12_381_add_field"),
+            (193, "bls12_381_sub_field"),
+            (194, "bls12_381_div_field"),
+            (195, "bls12_381_mul_field"),
+            (196, "bls12_381_cast_field_to_int"),
+            (197, "bls12_381_cast_field_to_int128"),
+            (198, "bls12_381_cast_int_to_field"),
+            (199, "bls12_381_cast_int128_to_field"),
+            (200, "bls12_381_cast_field_to_intn"),
+            (201, "bls12_381_cast_intn_to_field"),
+            (202, "bls12_381_blob_read_field"),
+            (203, "bls12_381_bump_da"),
+            (204, "bls12_381_bump_db"),
+            (205, "bls12_381_bump_dc"),
+            (206, "bls12_381_next_d_coeff"),
+            (207, "bls12_381_pure_to_witness_ref"),
+            (208, "bls12_381_mul_const"),
+            (209, "bls12_381_add_boxed"),
+            (210, "bls12_381_assert_eq_field"),
+            (211, "bls12_381_rangecheck"),
+            (212, "bls12_381_to_bytes_be"),
+            (213, "bls12_381_to_bytes_le"),
+            (214, "bls12_381_to_bits_le"),
+            (215, "bls12_381_to_bits_be"),
+            (216, "bls12_381_spread_lookup_field"),
+            (217, "bls12_381_dspread_lookup_field"),
+            (218, "bls12_381_pow2_lookup_field"),
+            (219, "bls12_381_dpow2_lookup_field"),
+            (220, "bls12_381_rngchk_field"),
+            (221, "bls12_381_array_lookup_field"),
+            (222, "bls12_381_drngchk_field"),
+            (223, "bls12_381_darray_lookup_field"),
+            (224, "bls12_381_verifier_read_witness_at"),
+            (225, "bls12_381_verifier_read_witness"),
+            (226, "bls12_381_verifier_constant"),
+            (227, "bls12_381_verifier_next_coeff"),
+            (228, "bls12_381_verifier_accumulate"),
+            (229, "bls12_381_verifier_rngchk_field"),
+            (230, "bls12_381_verifier_spread_lookup_field"),
+            (231, "bls12_381_verifier_pow2_lookup_field"),
+            (232, "bls12_381_verifier_array_lookup_field"),
         ];
         let actual: Vec<(usize, &str)> = OPCODE_NAMES.iter().copied().enumerate().collect();
         let mismatches: Vec<_> = actual.iter().zip(pinned).filter(|(a, p)| a != p).collect();
@@ -5499,6 +5589,12 @@ mod tests {
         assert_eq!(pinned[FIRST_GOLDILOCKS_OPCODE], (139, "goldilocks_r1c"));
         assert!(
             !pinned[FIRST_GOLDILOCKS_OPCODE - 1]
+                .1
+                .starts_with("goldilocks_")
+        );
+        assert_eq!(pinned[FIRST_BLS12_381_OPCODE], (186, "bls12_381_r1c"));
+        assert!(
+            pinned[FIRST_BLS12_381_OPCODE - 1]
                 .1
                 .starts_with("goldilocks_")
         );
@@ -5631,7 +5727,7 @@ mod tests {
             opcode.to_binary(&mut binary, &mut Vec::new());
             let id = binary[0] as usize;
             assert!(
-                id >= FIRST_GOLDILOCKS_OPCODE,
+                (FIRST_GOLDILOCKS_OPCODE..FIRST_BLS12_381_OPCODE).contains(&id),
                 "{opcode} is a Goldilocks copy, numbered after the declared opcodes"
             );
             let end = OpCode::next_opcode(&binary, 0);
@@ -5651,36 +5747,23 @@ mod tests {
     /// `_intn` pair runs at every width. The result is compared with a sentinel after it, so an
     /// opcode writing past its result fails.
     #[test]
-    fn the_field_cast_opcodes_agree_with_the_model_on_both_fields() {
-        type Make = fn(FramePosition, FramePosition) -> OpCode;
-        type MakeN = fn(u64, FramePosition, FramePosition) -> OpCode;
-        check_field_cast_opcodes::<Bn254>(
-            |res, a| OpCode::Bn254CastIntToField { res, a },
-            |res, a| OpCode::Bn254CastInt128ToField { res, a },
-            |bits, res, a| OpCode::Bn254CastIntnToField { bits, res, a },
-            |res, a| OpCode::Bn254CastFieldToInt { res, a },
-            |res, a| OpCode::Bn254CastFieldToInt128 { res, a },
-            |bits, res, a| OpCode::Bn254CastFieldToIntn { bits, res, a },
-        );
-        check_field_cast_opcodes::<Goldilocks>(
-            |res, a| OpCode::GoldilocksCastIntToField { res, a },
-            |res, a| OpCode::GoldilocksCastInt128ToField { res, a },
-            |bits, res, a| OpCode::GoldilocksCastIntnToField { bits, res, a },
-            |res, a| OpCode::GoldilocksCastFieldToInt { res, a },
-            |res, a| OpCode::GoldilocksCastFieldToInt128 { res, a },
-            |bits, res, a| OpCode::GoldilocksCastFieldToIntn { bits, res, a },
-        );
+    fn the_field_cast_opcodes_agree_with_the_model_on_every_field() {
+        mavros_artifacts::for_each_field!(|F| check_field_cast_opcodes::<F>());
 
-        fn check_field_cast_opcodes<F: mavros_artifacts::MavrosField>(
-            cast_int: Make,
-            cast_int128: Make,
-            cast_intn: MakeN,
-            cast_field: Make,
-            cast_field128: Make,
-            cast_fieldn: MakeN,
-        ) {
+        fn check_field_cast_opcodes<F: mavros_artifacts::MavrosField>() {
             use mavros_int_semantics::{IntBits, corners, field_to_int, int_to_field};
             use num_bigint::BigUint;
+
+            type P = FramePosition;
+            let pick = |op: FieldOpCode| op.for_field(F::ID);
+            let cast_int = |res: P, a: P| pick(FieldOpCode::CastIntToField { res, a });
+            let cast_int128 = |res: P, a: P| pick(FieldOpCode::CastInt128ToField { res, a });
+            let cast_intn =
+                |bits: u64, res: P, a: P| pick(FieldOpCode::CastIntnToField { bits, res, a });
+            let cast_field = |res: P, a: P| pick(FieldOpCode::CastFieldToInt { res, a });
+            let cast_field128 = |res: P, a: P| pick(FieldOpCode::CastFieldToInt128 { res, a });
+            let cast_fieldn =
+                |bits: u64, res: P, a: P| pick(FieldOpCode::CastFieldToIntn { bits, res, a });
 
             const SENTINEL: u64 = 0xa5a5_a5a5_a5a5_a5a5;
             let canonical = |element: F| {
@@ -5807,7 +5890,7 @@ mod tests {
             let mut binary = Vec::new();
             opcode.to_binary(&mut binary, &mut Vec::new());
             assert!(
-                binary[0] as usize >= FIRST_GOLDILOCKS_OPCODE,
+                (FIRST_GOLDILOCKS_OPCODE..FIRST_BLS12_381_OPCODE).contains(&(binary[0] as usize)),
                 "{opcode} is a Goldilocks copy"
             );
             let (next_pc, _) = DISPATCH[binary[0] as usize](binary.as_ptr(), frame, &mut vm);
@@ -5935,7 +6018,7 @@ mod tests {
             let mut binary = Vec::new();
             opcode.to_binary(&mut binary, &mut Vec::new());
             assert!(
-                binary[0] as usize >= FIRST_GOLDILOCKS_OPCODE,
+                (FIRST_GOLDILOCKS_OPCODE..FIRST_BLS12_381_OPCODE).contains(&(binary[0] as usize)),
                 "{opcode} is a Goldilocks copy"
             );
             let (next_pc, _) = DISPATCH[binary[0] as usize](binary.as_ptr(), frame, vm);
@@ -6021,12 +6104,12 @@ mod tests {
         assert_eq!(counts(&lookups_c[..7]), [1, 0, 1, 0, 1, 0, 1]);
     }
 
-    /// Runs every AD opcode over `F`, choosing the field copies with `pick`, and returns the three
-    /// derivative tapes, followed by the second coefficient read, as signed integers.
-    fn run_ad_program<F: mavros_artifacts::MavrosField>(
-        pick: fn(FieldOpCode) -> OpCode,
-    ) -> (Vec<Vec<i128>>, i128) {
+    /// Runs `F`'s copy of every AD opcode and returns the three derivative tapes, followed by the
+    /// second coefficient read, as signed integers.
+    fn run_ad_program<F: mavros_artifacts::MavrosField>() -> (Vec<Vec<i128>>, i128) {
         use FramePosition as P;
+
+        let pick = |op: FieldOpCode| op.for_field(F::ID);
 
         let small = |value: i64| {
             let magnitude = F::from(value.unsigned_abs());
@@ -6175,23 +6258,29 @@ mod tests {
         (tapes, coeff)
     }
 
-    /// Goldilocks' AD copies, through real dispatch on one-cell tapes, against bn254's.
+    /// Every field's AD copies, run through real dispatch, agree with bn254's.
     ///
-    /// Every value is a small integer, so both fields must produce the same signed integers, and
-    /// the negative ones discriminate each field's arithmetic. The tapes hold one cell per element
-    /// for Goldilocks, so a write at bn254's stride lands on another witness's slot.
+    /// Every value is a small integer, so every field must produce the same signed integers, and
+    /// the negative ones discriminate each field's arithmetic. Goldilocks' tapes hold one cell per
+    /// element, so a write at bn254's stride lands on another witness's slot.
     #[test]
-    fn goldilocks_ad_opcodes_agree_with_bn254() {
-        let (bn254, coeff) = run_ad_program::<Bn254>(FieldOpCode::bn254);
-        let goldilocks = run_ad_program::<Goldilocks>(FieldOpCode::goldilocks);
-        assert_eq!(coeff, -4);
+    fn the_ad_opcodes_agree_on_every_field() {
+        // bn254 comes first in `FieldId::ALL`.
+        let [(_, bn254), others @ ..] = mavros_artifacts::for_each_field!(|F| (
+            <F as mavros_artifacts::MavrosField>::ID,
+            run_ad_program::<F>()
+        ));
+        let (tapes, coeff) = &bn254;
+        assert_eq!(*coeff, -4);
         // Witness 1 reaches the tapes only through the multiply by -3, under the sum, under the
         // sum; witness 2 only through the outer sum.
-        let witness = |index: usize| bn254.iter().map(|tape| tape[index]).collect::<Vec<_>>();
+        let witness = |index: usize| tapes.iter().map(|tape| tape[index]).collect::<Vec<_>>();
         assert_eq!(witness(1), [-21, 33, -39]);
         assert_eq!(witness(2), [7, -11, 13]);
-        assert!(bn254.iter().flatten().filter(|&&value| value != 0).count() > 20);
-        assert_eq!(goldilocks, (bn254, coeff));
+        assert!(tapes.iter().flatten().filter(|&&value| value != 0).count() > 20);
+        for (field, other) in others {
+            assert_eq!(other, bn254, "{field}");
+        }
     }
 
     /// The guard behind `Tape`'s one-field-per-run pairing.
@@ -6506,8 +6595,8 @@ mod tests {
             PROGRAM_FORMAT_VERSION, 6,
             "the format version these codes belong to"
         );
-        assert_eq!([FieldId::Bn254.code(), FieldId::Goldilocks.code()], [1, 2]);
-        for field in [FieldId::Bn254, FieldId::Goldilocks] {
+        assert_eq!(FieldId::ALL.map(FieldId::code), [1, 2, 3]);
+        for field in FieldId::ALL {
             let binary = Program {
                 constraint_layouts: None,
                 functions: vec![Function {
@@ -6528,7 +6617,7 @@ mod tests {
             assert_eq!(FieldId::from_code(field.code()), Some(field));
         }
         assert_eq!(FieldId::from_code(0), None);
-        assert_eq!(FieldId::from_code(3), None);
+        assert_eq!(FieldId::from_code(4), None);
     }
 
     #[test]

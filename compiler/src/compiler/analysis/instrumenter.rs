@@ -2637,10 +2637,10 @@ mod tests {
         }
     }
 
-    /// Both field casts answer the model at every corner on both fields, never `Unknown`: a cast
+    /// Both field casts answer the model at every corner on every field, never `Unknown`: a cast
     /// the cost interpreter cannot see through prices everything downstream of it as unknown.
     #[test]
-    fn the_field_casts_delegate_to_the_model_on_both_fields() {
+    fn the_field_casts_delegate_to_the_model_on_every_field() {
         use crate::compiler::{
             ssa::hlssa::CastTarget,
             util::test::{FIELDS, element_of, model_field_to_int, model_int_to_field, modulus_of},
@@ -2677,10 +2677,10 @@ mod tests {
     }
 
     /// The evaluators that read an element as its integer agree with the model at every corner on
-    /// both fields: its bits and bytes, a bit window and a division. A wrong answer here only
+    /// every field: its bits and bytes, a bit window and a division. A wrong answer here only
     /// misprices, but a mispriced specialization is never the one that pays.
     #[test]
-    fn the_element_evaluators_read_the_canonical_integer_on_both_fields() {
+    fn the_element_evaluators_read_the_canonical_integer_on_every_field() {
         use num_bigint::BigUint;
 
         use crate::compiler::util::test::{FIELDS, element_of, modulus_of};

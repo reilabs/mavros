@@ -604,7 +604,7 @@ fn cast_target_for_integer_type(ty: &Type) -> CastTarget {
 
 #[cfg(test)]
 mod tests {
-    use mavros_artifacts::{Bn254, Goldilocks, InputValueOrdered, MavrosField};
+    use mavros_artifacts::{InputValueOrdered, MavrosField};
 
     use super::*;
     use crate::{
@@ -628,17 +628,10 @@ mod tests {
         for endianness in [Endianness::Little, Endianness::Big] {
             for count in [MIN_LOOPED_RUN, 8] {
                 for guarded in [false, true] {
-                    check_every_radix_byte_is_held_to_a_byte::<Bn254>(
-                        FieldConfig::bn254(),
-                        endianness,
-                        count,
-                        guarded,
-                    );
-                    check_every_radix_byte_is_held_to_a_byte::<Goldilocks>(
-                        FieldConfig::goldilocks(),
-                        endianness,
-                        count,
-                        guarded,
+                    mavros_artifacts::for_each_field!(
+                        |F| check_every_radix_byte_is_held_to_a_byte::<F>(
+                            endianness, count, guarded
+                        )
                     );
                 }
             }
@@ -646,11 +639,11 @@ mod tests {
     }
 
     fn check_every_radix_byte_is_held_to_a_byte<F: MavrosField>(
-        field: FieldConfig,
         endianness: Endianness,
         count: usize,
         guarded: bool,
     ) {
+        let field = F::CONFIG;
         let mut ssa = HLSSA::with_main(field, "main".to_string());
         let main_id = ssa.get_unique_entrypoint_id();
         let bytes = ssa.fresh_value();

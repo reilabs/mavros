@@ -798,7 +798,8 @@ fn extract_low_chunk(
 
 #[cfg(test)]
 mod tests {
-    use mavros_artifacts::{Bn254, Goldilocks, InputValueOrdered, MavrosField};
+
+    use mavros_artifacts::{Bls12_381, Bn254, Goldilocks, InputValueOrdered, MavrosField};
     use mavros_int_semantics::IntBits;
 
     use super::*;
@@ -813,7 +814,7 @@ mod tests {
 
     /// Each chunk the loop of a spilled range check reads is held to its width. Moving `2^w` into
     /// one looped chunk from the chunk above it keeps the value the chunks spell, so only that
-    /// chunk's lookup refuses it. That holds on both fields, and under a witnessed branch, whose
+    /// chunk's lookup refuses it. That holds on every field, and under a witnessed branch, whose
     /// guard gates every lookup.
     fn check_looped_chunks<F: MavrosField>(bits: usize, guarded: bool) {
         let field = F::CONFIG;
@@ -883,6 +884,7 @@ mod tests {
         for guarded in [false, true] {
             check_looped_chunks::<Bn254>(128, guarded);
             check_looped_chunks::<Goldilocks>(60, guarded);
+            check_looped_chunks::<Bls12_381>(128, guarded);
         }
     }
 

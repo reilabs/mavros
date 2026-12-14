@@ -128,7 +128,7 @@ pub fn ice_unvalidated_assert_constant() -> ! {
 /// Utilities only available in tests.
 #[cfg(test)]
 pub mod test {
-    use mavros_artifacts::FieldConfig;
+    use mavros_artifacts::{FieldConfig, FieldId, MavrosField};
 
     use crate::compiler::{
         Field,
@@ -140,8 +140,9 @@ pub mod test {
         FieldConfig::bn254().constant(n)
     }
 
-    /// Both configured fields, for a sweep that must hold on each.
-    pub const FIELDS: [FieldConfig; 2] = [FieldConfig::bn254(), FieldConfig::goldilocks()];
+    /// Every supported field, for a sweep that must hold on each.
+    pub const FIELDS: [FieldConfig; FieldId::ALL.len()] =
+        mavros_artifacts::for_each_field!(|F| <F as MavrosField>::CONFIG);
 
     /// The field's modulus as a magnitude, the form the reference model takes it in.
     pub fn modulus_of(field: FieldConfig) -> num_bigint::BigUint {
@@ -369,7 +370,7 @@ mod tests {
         assert_eq!(field_constant(field, &IntBits::all_ones(256)), None);
     }
 
-    /// The residue is the model's on both fields at every corner, and is [`field_constant`]'s
+    /// The residue is the model's on every field at every corner, and is [`field_constant`]'s
     /// answer wherever that answers.
     #[test]
     fn the_residue_is_the_models_and_agrees_with_the_exact_reading() {

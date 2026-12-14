@@ -17,6 +17,9 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# The oracle the hand-written BLS12-381 arithmetic is tested against. Keep it a dev-dependency,
+# because linked into the VM it would slow the bn254 handlers (see `mavros_limb_arith::bls12_381`).
+ark-bls12-381.workspace = true
 ark-std.workspace = true
 
 [lints]

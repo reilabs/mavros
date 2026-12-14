@@ -1,6 +1,7 @@
 mod common;
 
-use mavros_artifacts::{Bn254, Goldilocks, MavrosField};
+use mavros_artifacts::{Bls12_381, Bn254, Goldilocks, MavrosField};
+
 use mavros_compiler::{
     api,
     compiler::{
@@ -15,9 +16,9 @@ fn pow2(bits: usize) -> BigInt {
 }
 
 #[test]
-fn wide_parameters_cross_as_limbs_on_both_fields() {
-    // On bn254 `x`, `y`, `p.1` and `s.hi` cross as limbs, every one with a value past the modulus;
-    // on Goldilocks every integer but `p.0` and `s.lo` does.
+fn wide_parameters_cross_as_limbs_on_every_field() {
+    // On bn254 and BLS12-381, `x`, `y`, `p.1` and `s.hi` cross as limbs, every one with a value
+    // past the modulus. On Goldilocks every integer but `p.0` and `s.lo` does.
     let main = "struct S { lo: u8, hi: u260 }
         fn main(x: pub u256, y: [i300; 2], z: pub u128, p: (u8, u512), s: S) -> pub u32 {
             assert(y[0] == -y[1]);
@@ -33,7 +34,7 @@ fn wide_parameters_cross_as_limbs_on_both_fields() {
         pow2(511) + 3u8,
         pow2(259),
     );
-    common::check_both_fields(main, &inputs);
+    common::check_every_field(main, &inputs);
 }
 
 /// A wide parameter read at a witness index goes through the array lookup, limb by limb.
@@ -44,7 +45,7 @@ fn a_wide_parameter_array_is_read_at_a_witness_index() {
         "xs = [1, '{}', 3]\ni = 1\nreturn = 4294967295",
         pow2(256) - 1u8
     );
-    common::check_both_fields(main, &inputs);
+    common::check_every_field(main, &inputs);
 }
 
 /// Goldilocks holds no `u64` in one element: a `u64` past its modulus crosses as limbs.
@@ -73,9 +74,11 @@ fn the_manifest_gives_a_wide_integer_one_column_per_limb() {
             .collect();
         (params, manifest.returns.unwrap().len)
     }
-    // 64-bit limbs on bn254, which holds a `u128` in one element; 16-bit limbs on Goldilocks.
+    // bn254 and BLS12-381 hold a `u128` in one element and cut wider integers into 64-bit limbs.
+    // Goldilocks cuts into 16-bit limbs.
     assert_eq!(widths::<Bn254>(), (vec![4, 2, 1], 5));
     assert_eq!(widths::<Goldilocks>(), (vec![16, 16, 1], 17));
+    assert_eq!(widths::<Bls12_381>(), (vec![4, 2, 1], 5));
 }
 
 /// An unused wide parameter keeps its limb columns for its range check
@@ -93,7 +96,8 @@ fn an_unused_wide_parameter_keeps_its_columns() {
     }
     assert_eq!(columns::<Bn254>(main), [(4, Some(1)), (1, Some(5))]);
     assert_eq!(columns::<Goldilocks>(main), [(16, Some(1)), (1, Some(17))]);
-    common::check_both_fields(
+    assert_eq!(columns::<Bls12_381>(main), [(4, Some(1)), (1, Some(5))]);
+    common::check_every_field(
         main,
         &format!("x = '{}'\ny = 7\nreturn = 7", pow2(256) - 1u8),
     );
@@ -102,7 +106,7 @@ fn an_unused_wide_parameter_keeps_its_columns() {
 /// A wide return is published as its limbs, from a parameter, a constant or arithmetic, wherever
 /// it sits in the type. The `return` the inputs declare is the plain integer.
 #[test]
-fn wide_returns_are_published_as_limbs_on_both_fields() {
+fn wide_returns_are_published_as_limbs_on_every_field() {
     // On Goldilocks the `u64` is wide too, and `z + 1` is past its modulus.
     let main = "fn main(x: u256, y: pub i300, z: u64) -> pub (u256, [i300; 2], u512, u8, u64) {
             (x + 1, [y, -y], 0xff << 504, 3, z + 1)
@@ -120,7 +124,7 @@ fn wide_returns_are_published_as_limbs_on_both_fields() {
         pow2(512) - pow2(504),
         &goldilocks + 4u8,
     );
-    common::check_both_fields(main, &inputs);
+    common::check_every_field(main, &inputs);
 }
 
 /// A return's limbs tell `v` from `v + p`, which one column holding its residue would not.
@@ -143,6 +147,7 @@ fn a_wide_return_is_not_taken_for_its_residue() {
     }
     check::<Bn254>("u256");
     check::<Goldilocks>("u64");
+    check::<Bls12_381>("u256");
 }
 
 /// A returned array of `MIN_LOOPED_RUN` or more elements is bound in a counted loop, nested arrays
@@ -237,6 +242,11 @@ fn a_looped_return_is_published_in_order_and_bound_on_goldilocks() {
     a_looped_return_is_published_in_order_and_bound::<Goldilocks>();
 }
 
+#[test]
+fn a_looped_return_is_published_in_order_and_bound_on_bls12_381() {
+    a_looped_return_is_published_in_order_and_bound::<Bls12_381>();
+}
+
 /// A constant wide return is published as its constant limbs, and each of its columns is held to
 /// its limb: a witness with any one of them off by one breaks a constraint. On Goldilocks the
 /// `u64` is wide too.
@@ -290,6 +300,11 @@ fn a_constant_wide_return_is_bound_on_goldilocks() {
     a_constant_wide_return_is_bound::<Goldilocks>();
 }
 
+#[test]
+fn a_constant_wide_return_is_bound_on_bls12_381() {
+    a_constant_wide_return_is_bound::<Bls12_381>();
+}
+
 /// A returned array of `MIN_LOOPED_RUN` or more elements is bound in a loop, so a longer one adds
 /// no code to the entry point.
 #[test]
@@ -311,12 +326,12 @@ fn a_long_returned_array_is_bound_in_a_loop() {
 /// A looped return of zero-width elements takes no columns.
 #[test]
 fn a_looped_return_of_zero_width_elements_takes_no_columns() {
-    common::check_both_fields(
+    common::check_every_field(
         "struct Empty {}
         fn main(x: u8) -> pub [Empty; 4] { let _ = x; [Empty {}; 4] }",
         "x = 1\nreturn = [{}, {}, {}, {}]",
     );
-    common::check_both_fields(
+    common::check_every_field(
         "fn main(x: u8) -> pub [[u8; 0]; 4] { let _ = x; [[]; 4] }",
         "x = 1\nreturn = [[], [], [], []]",
     );

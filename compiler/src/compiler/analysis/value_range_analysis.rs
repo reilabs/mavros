@@ -3923,11 +3923,11 @@ mod int_semantics_conformance {
         );
     }
 
-    /// The cast transfer is sound for both field casts on both fields: every corner's answer lies
+    /// The cast transfer is sound for both field casts on every field: every corner's answer lies
     /// in both readings of the range the transfer gives its singleton, and the range across the
     /// modulus, `[p - 1, p + 1]`, keeps all three residues.
     #[test]
-    fn the_field_cast_transfer_is_sound_on_both_fields() {
+    fn the_field_cast_transfer_is_sound_on_every_field() {
         use crate::compiler::util::test::{
             FIELDS, canonical_of, element_of, model_field_to_int, model_int_to_field, modulus_of,
         };

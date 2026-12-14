@@ -1230,7 +1230,7 @@ fn run_constraint_program<F: mavros_artifacts::MavrosField>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mavros_artifacts::{Bn254, Goldilocks};
+    use mavros_artifacts::{Bls12_381, Bn254, Goldilocks};
     use mavros_int_semantics::IntBits;
 
     #[test]
@@ -1238,7 +1238,8 @@ mod tests {
         use bytecode::{FieldOpCode as Op, FramePosition as P, Function, Program};
         use mavros_artifacts::MavrosField;
 
-        fn check<F: MavrosField>(emit: impl Fn(Op) -> OpCode) {
+        fn check<F: MavrosField>() {
+            let emit = |op: Op| op.for_field(F::ID);
             let wl = WitnessLayout {
                 algebraic_size: 2,
                 multiplicities_size: 2,
@@ -1323,8 +1324,7 @@ mod tests {
             assert_eq!([result.r_aw, result.r_bw, result.r_cw], expected);
             assert_eq!(result.instrumenter.final_memory_usage(), 0);
         }
-        check::<Bn254>(Op::bn254);
-        check::<Goldilocks>(Op::goldilocks);
+        mavros_artifacts::for_each_field!(|F| check::<F>());
     }
 
     /// The frame's cell count and the compiler's are the same.
@@ -1365,16 +1365,14 @@ mod tests {
         assert_eq!(frame.read_u64(7), 0xbeef, "the write ran off the high end");
     }
 
-    /// A program over `F` (its field opcodes chosen by `pick`) repeating its LogUp argument
-    /// `repetitions` times.
+    /// A program over `F` repeating its LogUp argument `repetitions` times.
     /// Its witgen entry reads six inputs from its blob, writes one algebraic row and looks up into
     /// a table of every kind, the rangecheck table three times (once with a zero flag); its AD
     /// entry bumps two fresh witnesses by the first two coefficients.
-    fn every_table_program<F: mavros_artifacts::MavrosField>(
-        pick: fn(bytecode::FieldOpCode) -> OpCode,
-        repetitions: usize,
-    ) -> Vec<u64> {
+    fn every_table_program<F: mavros_artifacts::MavrosField>(repetitions: usize) -> Vec<u64> {
         use bytecode::{ELEM_WORD, FieldOpCode, FramePosition as P, Function, Program};
+
+        let pick = |op: FieldOpCode| op.for_field(F::ID);
 
         // The blob's elements, one per `F::STORAGE_CELLS` cells from cell 2: 3, 5, 1, 2, 30 and 0.
         let input = |index: usize| P(2 + F::STORAGE_CELLS * index);
@@ -1516,12 +1514,10 @@ mod tests {
     /// Runs [`every_table_program`] through the generic entry points and checks, in `F`, that
     /// `a·b = c` on every constraint row and that the post-commitment witness solves the
     /// rangecheck table's rows and the first lookup.
-    fn run_every_table_program<F: mavros_artifacts::MavrosField>(
-        pick: fn(bytecode::FieldOpCode) -> OpCode,
-    ) -> EveryTableRun {
+    fn run_every_table_program<F: mavros_artifacts::MavrosField>() -> EveryTableRun {
         use crate::test_field::signed;
 
-        let binary = every_table_program::<F>(pick, 1);
+        let binary = every_table_program::<F>(1);
         let (witness_layout, constraints_layout) = every_table_layouts(1);
         let inputs = every_table_inputs::<F>();
         let result = run::<F>(&binary, witness_layout, constraints_layout, &inputs, None)
@@ -1568,15 +1564,16 @@ mod tests {
         }
     }
 
-    /// The generic entry points end to end, comparing a run over Goldilocks' one-cell elements
-    /// with one over bn254: the entry blob's stride, phase 2's reads of the `u64`s kept in field
-    /// slots, its batch inversion and its challenges, and the AD entry's dA tape.
+    /// The generic entry points end to end: the entry blob's stride, phase 2's reads of the `u64`s
+    /// kept in field slots, its batch inversion and its challenges, and the AD entry's dA tape.
+    /// Every field gives bn254's run, whatever its element width and modulus.
     #[test]
-    fn the_entry_points_run_a_goldilocks_program() {
-        use mavros_artifacts::MavrosField;
-
-        let bn254 = run_every_table_program::<Bn254>(bytecode::FieldOpCode::bn254);
-        let goldilocks = run_every_table_program::<Goldilocks>(bytecode::FieldOpCode::goldilocks);
+    fn the_entry_points_agree_on_every_field() {
+        // bn254 comes first in `FieldId::ALL`.
+        let [(_, bn254), others @ ..] = mavros_artifacts::for_each_field!(|F| (
+            <F as mavros_artifacts::MavrosField>::ID,
+            run_every_table_program::<F>()
+        ));
         // The algebraic witnesses, then the multiplicities of the rangecheck, spread, powers-of-two
         // and array tables, in that order.
         let pre_commitment = [3, 5, 15, 0, 0, 2, 0, 0, 1, 0, 1, 0, 0, 1];
@@ -1594,8 +1591,16 @@ mod tests {
         .map(|bit| bit == '1')
         .collect::<Vec<_>>();
         assert_eq!(bn254.post_commitment_written, written);
-        assert_eq!(goldilocks, bn254);
-        // The challenges are the seed's, reduced into Goldilocks.
+        for (field, other) in others {
+            assert_eq!(other, bn254, "{field}");
+        }
+    }
+
+    /// The challenges are the seed's, reduced into Goldilocks.
+    #[test]
+    fn the_challenges_reduce_into_goldilocks() {
+        use mavros_artifacts::MavrosField;
+
         let challenges = fake_challenges::<Goldilocks>(2)
             .into_iter()
             .map(|challenge| challenge.to_canonical_limbs()[0])
@@ -1609,15 +1614,15 @@ mod tests {
     /// single-repetition run's.
     #[test]
     fn phase_two_fills_every_repetition() {
-        fn check<F: mavros_artifacts::MavrosField>(pick: fn(bytecode::FieldOpCode) -> OpCode) {
+        fn check<F: mavros_artifacts::MavrosField>() {
             let single = {
                 let (wl, cl) = every_table_layouts(1);
-                let binary = every_table_program::<F>(pick, 1);
+                let binary = every_table_program::<F>(1);
                 run::<F>(&binary, wl, cl, &every_table_inputs::<F>(), None).unwrap()
             };
             for repetitions in [2, 3] {
                 let (wl, cl) = every_table_layouts(repetitions);
-                let binary = every_table_program::<F>(pick, repetitions);
+                let binary = every_table_program::<F>(repetitions);
                 let result = run::<F>(&binary, wl, cl, &every_table_inputs::<F>(), None)
                     .expect("every flagged lookup is in range");
                 for (row, ((a, b), c)) in result
@@ -1669,15 +1674,14 @@ mod tests {
                 assert_eq!(post[lookups..lookups + 9], single.out_wit_post_comm[16..25]);
             }
         }
-        check::<Bn254>(bytecode::FieldOpCode::bn254);
-        check::<Goldilocks>(bytecode::FieldOpCode::goldilocks);
+        mavros_artifacts::for_each_field!(|F| check::<F>());
     }
 
     /// Phase 1's tables locate their multiplicities by offset, so a clone completes after the
     /// original is gone.
     #[test]
     fn a_cloned_phase_one_result_completes_on_its_own() {
-        let binary = every_table_program::<Bn254>(bytecode::FieldOpCode::bn254, 1);
+        let binary = every_table_program::<Bn254>(1);
         let (witness_layout, constraints_layout) = every_table_layouts(1);
         let phase1 = run_phase1::<Bn254>(
             &binary,
@@ -1699,7 +1703,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "phase 2 takes one challenge per challenge witness")]
     fn phase_two_refuses_a_challenge_count_off_the_layout() {
-        let binary = every_table_program::<Bn254>(bytecode::FieldOpCode::bn254, 1);
+        let binary = every_table_program::<Bn254>(1);
         let (witness_layout, constraints_layout) = every_table_layouts(1);
         let phase1 = run_phase1(
             &binary,
@@ -1837,6 +1841,21 @@ mod tests {
             &[],
             witness_layout,
             constraints_layout,
+            None,
+        );
+    }
+
+    /// bn254 and BLS12-381 elements have the same width, so only the header tells their programs
+    /// apart.
+    #[test]
+    #[should_panic(expected = "a VM program over bn254 cannot run over bls12_381")]
+    fn a_run_over_a_field_of_the_same_width_is_refused() {
+        let (witness_layout, constraints_layout) = empty_layouts(0);
+        let _ = run::<Bls12_381>(
+            &empty_program(2, 0, 0),
+            witness_layout,
+            constraints_layout,
+            &[],
             None,
         );
     }

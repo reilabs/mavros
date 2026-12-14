@@ -1,6 +1,6 @@
 mod common;
 
-use mavros_artifacts::{Bn254, FieldConfig, FieldId, Goldilocks, MavrosField};
+use mavros_artifacts::{Bls12_381, Bn254, FieldConfig, FieldId, Goldilocks, MavrosField};
 use mavros_compiler::{
     Project, api,
     compiler::codegen::CodeGenOptions,
@@ -14,8 +14,8 @@ fn frontend(source: &str, field: FieldConfig) -> Result<(), Error> {
 }
 
 #[test]
-fn portable_stdlib_replacements_compile_on_both_fields() {
-    for field in [FieldConfig::bn254(), FieldConfig::goldilocks()] {
+fn portable_stdlib_replacements_compile_on_every_field() {
+    for field in FieldId::ALL.map(FieldConfig::of) {
         for source in [
             "fn main(x: u8) -> pub u8 { x + 1 }",
             "fn main(x: [u8; 3]) -> pub [u8; 32] { std::hash::blake2s(x) }",
@@ -30,7 +30,7 @@ fn portable_stdlib_replacements_compile_on_both_fields() {
 }
 
 #[test]
-fn bn254_crypto_stays_available_and_is_unresolved_on_goldilocks() {
+fn bn254_crypto_stays_available_and_is_unresolved_on_the_other_fields() {
     for (source, unavailable_item) in [
         (
             "fn main(x: [u8; 32], y: [u8; 32], sig: [u8; 64], hash: [u8; 32]) -> pub bool {
@@ -56,22 +56,25 @@ fn bn254_crypto_stays_available_and_is_unresolved_on_goldilocks() {
             source.to_owned(),
             source.replace("fn main", "unconstrained fn main"),
         ] {
-            let error = frontend(&source, FieldConfig::goldilocks()).unwrap_err();
-            let Error::NoirCompilerError {
-                diagnostics,
-                rendered,
-            } = &error
-            else {
-                panic!("expected a Noir resolution error, got {error}");
-            };
-            let expected = format!("Could not resolve '{unavailable_item}' in path");
-            assert!(
-                diagnostics
-                    .iter()
-                    .any(|diagnostic| diagnostic.message == expected),
-                "expected {expected:?}, got {diagnostics:?}"
-            );
-            assert!(rendered.contains("src/main.nr:"), "{error}");
+            let off_bn254 = FieldId::ALL.into_iter().filter(|&id| id != FieldId::Bn254);
+            for field in off_bn254.map(FieldConfig::of) {
+                let error = frontend(&source, field).unwrap_err();
+                let Error::NoirCompilerError {
+                    diagnostics,
+                    rendered,
+                } = &error
+                else {
+                    panic!("expected a Noir resolution error, got {error}");
+                };
+                let expected = format!("Could not resolve '{unavailable_item}' in path");
+                assert!(
+                    diagnostics
+                        .iter()
+                        .any(|diagnostic| diagnostic.message == expected),
+                    "expected {expected:?}, got {diagnostics:?}"
+                );
+                assert!(rendered.contains("src/main.nr:"), "{error}");
+            }
         }
     }
 }
@@ -170,12 +173,19 @@ fn sha256_goldilocks_unconstrained_matches_known_digests() {
 }
 
 #[test]
+fn sha256_bls12_381_witnesses_match_known_digests() {
+    check_sha256::<Bls12_381>(false);
+}
+
+#[test]
 fn sha256_bn254_witnesses_match_known_digests() {
     check_sha256::<Bn254>(false);
 }
 
+/// BLAKE2s and BLAKE3 give the reference digests through the helper's integer-carry `g`, which
+/// every field other than bn254 takes.
 #[test]
-fn blake_goldilocks_witnesses_match_reference_digests() {
+fn blake_portable_witnesses_match_reference_digests() {
     // BLAKE2s reference from Python hashlib; BLAKE3 from the independent Rust implementation.
     let blake2s = [
         80u8, 140, 94, 140, 50, 124, 20, 226, 225, 167, 43, 163, 78, 235, 69, 47, 55, 69, 139, 32,
@@ -191,7 +201,9 @@ fn blake_goldilocks_witnesses_match_reference_digests() {
             [std::hash::blake2s(input), std::hash::blake3(input)]
         }}"
         );
-        check_program::<Goldilocks>(&source, &inputs, !mode.is_empty());
+        mavros_artifacts::for_each_field!(|F| if F::ID != FieldId::Bn254 {
+            check_program::<F>(&source, &inputs, !mode.is_empty());
+        });
     }
 }
 
@@ -205,13 +217,13 @@ fn unsafe_cast_is_internal_to_the_standard_library() {
     );
 }
 
-/// Noir's `x as uN` and `x as iN` on a `Field` keep the low bits, witnessed or pure, on both fields.
-/// The frontend puts no bit window in front of the cast: the witnessed one gets
+/// Noir's `x as uN` and `x as iN` on a `Field` keep the low bits, witnessed or pure, on every
+/// field. The frontend puts no bit window in front of the cast: the witnessed one gets
 /// `LowerWitnessNarrowingCast`'s, and both backends truncate the pure one. The low byte has its top
 /// bit set, so `x as i8` reads negative and sign-extends.
 #[test]
-fn field_narrowing_casts_truncate_on_both_fields() {
-    // 2^40 + 456, which both fields carry: the low byte is 200, or -56 as an `i8`.
+fn field_narrowing_casts_truncate_on_every_field() {
+    // 2^40 + 456, which every field carries: the low byte is 200, or -56 as an `i8`.
     let x = common::le_bytes(&1099511628232u64.into(), 8);
     let inputs = [format!("x = {x}\nreturn = [200, 456, 4294967240]\n")];
     for mode in ["", "unconstrained "] {
@@ -220,8 +232,11 @@ fn field_narrowing_casts_truncate_on_both_fields() {
              let x = Field::from_le_bytes_checked(x); \
              [(x as u8) as u32, x as u32, (x as i8) as u32] }}"
         );
-        check_program::<Bn254>(&source, &inputs, !mode.is_empty());
-        check_program::<Goldilocks>(&source, &inputs, !mode.is_empty());
+        mavros_artifacts::for_each_field!(|F| check_program::<F>(
+            &source,
+            &inputs,
+            !mode.is_empty()
+        ));
     }
 }
 
@@ -245,7 +260,7 @@ fn field_to_u128_truncates_above_the_host_word() {
 }
 
 /// A witnessed element's bytes, little- and big-endian, as a counted loop decomposes them, on
-/// both fields.
+/// every field.
 #[test]
 fn a_witnessed_element_decomposes_into_its_bytes_in_either_order() {
     let main = "fn main(x: u32, y: u32) -> pub ([u8; 8], [u8; 8]) {
@@ -260,7 +275,7 @@ fn a_witnessed_element_decomposes_into_its_bytes_in_either_order() {
         let value = x + (y << 24);
         let le: Vec<String> = value.to_le_bytes().iter().map(u8::to_string).collect();
         let be: Vec<String> = value.to_be_bytes().iter().map(u8::to_string).collect();
-        common::check_both_fields(
+        common::check_every_field(
             main,
             &format!(
                 "x = {x}\ny = {y}\nreturn = [[{}], [{}]]",
@@ -311,6 +326,5 @@ fn to_le_bytes_past_the_element_compiles_and_fails_at_its_bound() {
             F::ID
         );
     }
-    check::<Bn254>();
-    check::<Goldilocks>();
+    mavros_artifacts::for_each_field!(|F| check::<F>());
 }

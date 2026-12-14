@@ -1,6 +1,4 @@
-use mavros_artifacts::{
-    Bn254, FieldConfig, Goldilocks, InputValueOrdered, MavrosField, SealedR1CS,
-};
+use mavros_artifacts::{FieldConfig, InputValueOrdered, MavrosField, SealedR1CS};
 use mavros_compiler::{
     Project, api,
     compiler::{
@@ -221,9 +219,8 @@ pub fn check<F: MavrosField>(source: &str, inputs: &str) {
     }
 }
 
-/// [`check`] on bn254 and on Goldilocks.
+/// [`check`] on every field.
 #[allow(dead_code)]
-pub fn check_both_fields(source: &str, inputs: &str) {
-    check::<Bn254>(source, inputs);
-    check::<Goldilocks>(source, inputs);
+pub fn check_every_field(source: &str, inputs: &str) {
+    mavros_artifacts::for_each_field!(|F| check::<F>(source, inputs));
 }

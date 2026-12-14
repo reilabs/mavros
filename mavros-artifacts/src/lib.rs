@@ -10,7 +10,7 @@ use sha2::{Digest as _, Sha256};
 use tracing::error;
 
 pub use field::{
-    Bn254, FieldConfig, FieldElement, FieldId, Goldilocks, IntoFieldElement, MavrosField,
+    Bls12_381, Bn254, FieldConfig, FieldElement, FieldId, Goldilocks, IntoFieldElement, MavrosField,
 };
 pub use manifest::{
     ARTIFACT_DIGEST_DOMAIN, ARTIFACT_FORMAT_VERSION, ARTIFACT_MAGIC, Artifact, ArtifactError,
@@ -326,8 +326,8 @@ mod flamegraph_profile_tests {
 pub type LC<F> = Vec<(usize, F)>;
 
 // A coefficient is written as its `F::CANONICAL_LIMBS` canonical limbs, a fixed-size array, so the
-// encoding carries no length: four limbs for bn254, pinned by
-// `r1cs_coefficients_serialize_as_their_canonical_limbs`, and one for Goldilocks.
+// encoding carries no length: four limbs for bn254 and BLS12-381, and one for Goldilocks, as
+// `r1cs_coefficients_serialize_as_their_canonical_limbs` pins.
 mod lc_serde {
     use super::*;
 

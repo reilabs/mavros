@@ -24,10 +24,7 @@ pub(super) fn bn254() -> FieldConfig {
     FieldConfig::bn254()
 }
 
-/// The fields the structural audits run on.
-pub(super) fn fields() -> [FieldConfig; 2] {
-    [bn254(), FieldConfig::goldilocks()]
-}
+pub(super) use crate::compiler::util::test::FIELDS;
 
 /// Two widths past what one element of `field` holds: one with a narrow top limb, then one with
 /// a full one.
@@ -35,6 +32,7 @@ pub(super) fn limbed_widths(field: FieldConfig) -> [usize; 2] {
     match field.id() {
         FieldId::Bn254 => [254, 320],
         FieldId::Goldilocks => [100, 64],
+        FieldId::Bls12381 => [255, 320],
     }
 }
 
@@ -113,7 +111,6 @@ pub(super) fn guard_every_instruction(ssa: &mut HLSSA) -> ValueId {
 /// with `forge` applied to the witness-spilled program: witness generation finishes and every
 /// constraint holds.
 pub(super) fn operation_accepts<F: MavrosField>(
-    field: FieldConfig,
     limb_bits: usize,
     kind: BinaryArithOpKind,
     num_bits: usize,
@@ -121,6 +118,7 @@ pub(super) fn operation_accepts<F: MavrosField>(
     guard: Option<bool>,
     forge: impl FnOnce(&mut HLSSA),
 ) -> bool {
+    let field = F::CONFIG;
     let mut ssa = HLSSA::with_main(field, "main".to_string());
     let main = ssa.get_unique_entrypoint_id();
     let location = || SourceLocation::synthetic("operation_accepts");

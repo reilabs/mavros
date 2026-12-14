@@ -1,4 +1,4 @@
-use mavros_artifacts::{Bn254, FieldConfig, Goldilocks, InputValueOrdered, MavrosField};
+use mavros_artifacts::{Bn254, FieldConfig, InputValueOrdered, MavrosField};
 use mavros_compiler::{
     api,
     compiler::{
@@ -245,8 +245,7 @@ fn an_unread_entry_blob_survives_bytecode_dce() {
             F::ID
         );
     }
-    check::<Bn254>();
-    check::<Goldilocks>();
+    mavros_artifacts::for_each_field!(|F| check::<F>());
 }
 
 /// The frontend refuses the data bus on every function, `main` included.

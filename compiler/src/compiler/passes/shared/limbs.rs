@@ -77,8 +77,8 @@ pub fn narrow_int_bits_for_modulus(modulus: &BigInt) -> usize {
 /// in every evaluator, so the table silently stops holding powers of two: a soundness bound, and so
 /// derived from the field rather than named.
 ///
-/// Clamped to [`MAX_POW2_TABLE_SIZE`], the backends' table-cache size. bn254 reaches it exactly (7,
-/// widest row `2^127`); goldilocks gives 6.
+/// Clamped to [`MAX_POW2_TABLE_SIZE`], the backends' table-cache size. bn254 and BLS12-381 reach it
+/// exactly (7, widest row `2^127`), and goldilocks gives 6.
 pub fn max_pow2_table_size(field: FieldConfig) -> usize {
     max_pow2_table_size_for_modulus(&field_modulus(field))
 }
@@ -119,7 +119,8 @@ pub fn witness_limb_bits(field: FieldConfig) -> usize {
 /// The widest witnessed integer carried as a single field element.
 ///
 /// A wider value has no element to hold it, so it is held as limbs. This is
-/// [`widest_injective_int_bits`], so it is field-derived: 253 on bn254, 63 on goldilocks.
+/// [`widest_injective_int_bits`], so it is field-derived: 253 on bn254, 254 on BLS12-381 and 63 on
+/// goldilocks.
 ///
 /// A gadget that needs more headroom than one element leaves does not move this; it asks for a
 /// bound locally, as the carry chain asks [`widest_cell_sum_bits`], one bit narrower.
@@ -138,8 +139,9 @@ pub fn int_limb_widths(bits: usize, field: FieldConfig) -> Vec<usize> {
 /// The widest admissible `h` with `2h <= widest_injective_int_bits`: every product of two limbs is
 /// then a distinct element of `modulus`.
 ///
-/// So is a limb times a power of two up to `2^h`, and on bn254 and goldilocks the bits between `2h`
-/// and the injective width hold the partial products and carries a column of a product accumulates.
+/// So is a limb times a power of two up to `2^h`, and on every supported field the bits between
+/// `2h` and the injective width hold the partial products and carries a column of a product
+/// accumulates.
 /// Asking only that a bare `(2^h - 1)^2` stay below the modulus would give goldilocks a 32-bit
 /// limb, whose product has 64 bits: past the injective width that the lowerings state their bounds
 /// against.
@@ -435,7 +437,7 @@ mod tests {
     /// The LLVM lane's `Int <-> Field` packing has room the field does not carry.
     #[test]
     fn the_packing_has_room_the_field_does_not_carry() {
-        for field in [FieldConfig::bn254(), FieldConfig::goldilocks()] {
+        for field in crate::compiler::util::test::FIELDS {
             let packing = crate::compiler::ssa::hlssa_to_llssa::int_to_field_max_bits(field);
             assert!(packing > widest_injective_int_bits(field));
             assert!(!combined_limbs_fit_modulus(
@@ -448,7 +450,7 @@ mod tests {
 
     #[test]
     fn the_injective_width_is_where_a_single_limb_stops_fitting() {
-        for modulus in [field_modulus(FieldConfig::bn254()), goldilocks()] {
+        for modulus in crate::compiler::util::test::FIELDS.map(field_modulus) {
             let widest = widest_injective_int_bits_for_modulus(&modulus);
 
             assert!(combined_limbs_fit_modulus(&modulus, widest, 1));
@@ -456,11 +458,12 @@ mod tests {
         }
     }
 
-    /// The answers for bn254 and goldilocks, written out.
+    /// The answers for every field, written out.
     #[test]
-    fn the_injective_widths_of_the_two_moduli() {
+    fn the_injective_widths_of_the_moduli() {
         assert_eq!(widest_injective_int_bits(FieldConfig::bn254()), 253);
         assert_eq!(widest_injective_int_bits(FieldConfig::goldilocks()), 63);
+        assert_eq!(widest_injective_int_bits(FieldConfig::bls12_381()), 254);
     }
 
     /// On bn254 the division's bound answers `2 · bits <= 253` at every width, so every bn254
@@ -541,6 +544,15 @@ mod tests {
     }
 
     #[test]
+    fn bls12_381_is_capped_by_the_host_as_bn254_is() {
+        let bls12_381 = FieldConfig::bls12_381();
+        assert_eq!(witness_limb_bits(bls12_381), 64);
+        assert_eq!(witness_half_limb_bits(bls12_381), 32);
+        assert!(2 * (HOST_LIMB_BITS + 1) <= widest_injective_int_bits(bls12_381));
+        assert_eq!(narrow_int_bits(bls12_381), 128);
+    }
+
+    #[test]
     fn goldilocks_gets_a_16_bit_limb_because_a_32_bit_product_is_not_injective() {
         let goldilocks_config = FieldConfig::goldilocks();
         assert_eq!(witness_limb_bits(goldilocks_config), 16);
@@ -570,15 +582,16 @@ mod tests {
         assert!(128usize.div_ceil(24) * 24 > narrow_int_bits(FieldConfig::bn254()));
     }
 
-    /// The pow2 ceiling is a field question, which the two moduli answer differently. That bn254
-    /// meets the cache-slot ceiling exactly is a coincidence.
+    /// The pow2 ceiling is a field question, which the moduli answer differently. That bn254 and
+    /// BLS12-381 meet the cache-slot ceiling exactly is a coincidence.
     #[test]
     fn the_pow2_ceiling_is_the_widest_row_the_modulus_can_hold() {
         assert_eq!(max_pow2_table_size(FieldConfig::bn254()), 7);
         assert_eq!(max_pow2_table_size(FieldConfig::goldilocks()), 6);
+        assert_eq!(max_pow2_table_size(FieldConfig::bls12_381()), 7);
 
         // Each answer and the size past it, so the boundary is pinned rather than a number.
-        for modulus in [field_modulus(FieldConfig::bn254()), goldilocks()] {
+        for modulus in crate::compiler::util::test::FIELDS.map(field_modulus) {
             let size = max_pow2_table_size_for_modulus(&modulus);
             assert!(widest_pow2_row(size) < modulus);
             assert!(size == MAX_POW2_TABLE_SIZE || widest_pow2_row(size + 1) >= modulus);
@@ -592,9 +605,10 @@ mod tests {
         let bn254 = FieldConfig::bn254();
         assert_eq!(narrow_int_bits(bn254), 128);
         assert_eq!(narrow_int_bits_for_modulus(&goldilocks()), 63);
+        assert_eq!(narrow_int_bits(FieldConfig::bls12_381()), 128);
 
         // The property, at each answer and one past it.
-        for modulus in [field_modulus(bn254), goldilocks()] {
+        for modulus in crate::compiler::util::test::FIELDS.map(field_modulus) {
             let n = narrow_int_bits_for_modulus(&modulus);
             assert!(
                 combined_limbs_fit_modulus(&modulus, n, 1),
@@ -621,11 +635,11 @@ mod tests {
     /// for a size-7 table against a ceiling of 6.
     #[test]
     fn every_narrow_width_and_every_limb_has_a_powers_of_two_table() {
-        for modulus in [field_modulus(FieldConfig::bn254()), goldilocks()] {
+        for modulus in crate::compiler::util::test::FIELDS.map(field_modulus) {
             let size = max_pow2_table_size_for_modulus(&modulus);
             let rows = 1usize << size;
 
-            // The narrow half: 128 <= 128 on bn254, 63 <= 64 on goldilocks.
+            // The narrow half: 128 <= 128 on bn254 and BLS12-381, 63 <= 64 on goldilocks.
             let narrow = narrow_int_bits_for_modulus(&modulus);
             assert!(
                 narrow <= rows,

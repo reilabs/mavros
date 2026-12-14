@@ -2,7 +2,7 @@
 
 mod common;
 
-use mavros_artifacts::{Bn254, Goldilocks, InputValueOrdered, MavrosField};
+use mavros_artifacts::{InputValueOrdered, MavrosField};
 use mavros_compiler::{
     api,
     compiler::ssa::hlssa::{Type, builder::HLEmitter as _},
@@ -73,6 +73,5 @@ fn an_unread_private_parameter_gets_no_column() {
             F::ID
         );
     }
-    check::<Bn254>();
-    check::<Goldilocks>();
+    mavros_artifacts::for_each_field!(|F| check::<F>());
 }

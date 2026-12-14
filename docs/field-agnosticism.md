@@ -6,10 +6,11 @@ witness generation, and automatic differentiation, as well as the verifier.
 
 Currently, Mavros supports the following fields.
 
-| Field        | Modulus                                               | Bits |
-| ------------ | ----------------------------------------------------- | ---- |
-| `bn254`      | the BN254 scalar field, `0x30644e72e131a029…f0000001` | 254  |
-| `goldilocks` | `2^64 − 2^32 + 1`                                     | 64   |
+| Field        | Modulus                                                   | Bits |
+| ------------ | --------------------------------------------------------- | ---- |
+| `bn254`      | the BN254 scalar field, `0x30644e72e131a029…f0000001`     | 254  |
+| `goldilocks` | `2^64 − 2^32 + 1`                                         | 64   |
+| `bls12_381`  | the BLS12-381 scalar field, `0x73eda753…ffffffff00000001` | 255  |
 
 Key to this is that a program's integers have the same semantics on every field, regardless of their
 size, matching the [described](./int-semantics.md) semantics. Do note that performance
@@ -31,12 +32,12 @@ well.
 
 Choosing the field that Mavros uses is simple, but depends on your interaction modality:
 
-- **CLI:** On the command line, pass the `--field` argument, with either `bn254` or `goldilocks` as
-  the value. This can be passed before or after any subcommand, and if not passed defaults to
-  `bn254` for backwards compatibility.
+- **CLI:** On the command line, pass the `--field` argument, with `bn254`, `goldilocks` or
+  `bls12_381` as the value. This can be passed before or after any subcommand, and if not passed
+  defaults to `bn254` for backwards compatibility.
 - **API:** If calling Mavros through its API, the field is selected by the type parameter `F` on the
-  functions in `mavros_compiler::api`. The available options are currently `mavros_artifacts::Bn254`
-  and `mavros_artifacts::Goldilocks`.
+  functions in `mavros_compiler::api`. The available options are currently
+  `mavros_artifacts::Bn254`, `mavros_artifacts::Goldilocks` and `mavros_artifacts::Bls12_381`.
 
 The selected field is carried by every compiled program in its header. This ensures that trying to
 load an artifact compiled for a field other than the configured one will result in an error, instead
@@ -54,9 +55,9 @@ The `Field` type in Mavros has the following semantics regardless of which field
   based on the configured field.
 - **Casts _to_ `Field`:** Casts from `uN` into `Field` must be injective, and ones that are not are
   refused by the frontend. A cast is injective only when the largest `uN` value, $2^N - 1$, is below
-  the modulus, so `N` may be at most 253 on `bn254` and at most 63 on `goldilocks`. This means that
-  field casts may be denied on some fields but not others. Signed integers `iN` cannot be cast to
-  `Field`.
+  the modulus, so `N` may be at most 253 on `bn254`, 254 on `bls12_381` and 63 on `goldilocks`. This
+  means that field casts may be denied on some fields but not others. Signed integers `iN` cannot be
+  cast to `Field`.
 - **Casts _from_ `Field`:** Casts out of the configured `Field` keep the low bits of the element's
   canonical value. The answer may thus depend on the field.
 - **Bit and Byte Decompositions:** The decompositions of a `Field` are _at most_ as wide as the
@@ -129,9 +130,9 @@ bits. `K` is the smallest count that meets `--logup-soundness`.
 
 A challenge that zeroes the denominator of a row whose numerator is zero (a table entry of
 multiplicity zero, or a lookup with a zero flag) leaves that row's inverse free, which adds at most
-another `D/|F|`. Flooring `log₂ p` absorbs that factor of two on `goldilocks`, while on `bn254` the
-count can be up to 0.41 bits per repetition high, far inside its margin. `compute_logup_soundness`
-states the model in full.
+another `D/|F|`. Flooring `log₂ p` absorbs that factor of two on `goldilocks`, while on `bn254` and
+`bls12_381` the count can be up to 0.41 and 0.15 bits per repetition high respectively, far inside
+their margins. `compute_logup_soundness` states the model in full.
 
 The driver refuses with `Error::LogupSoundnessUnsupported` on any target that needs more than
 `MAX_LOGUP_REPETITIONS` (16), or with a field too small for one repetition to give any bits
@@ -144,31 +145,52 @@ repetitions would cap the soundness, and the prover must **draw every challenge 
 
 ### Testing
 
-The functional test runner compiles and runs every corpus program on both fields, on the VM and on
-WASM, and reports a separate success rate for each field. Goldilocks is also tested through
-hand-built SSA in `compiler/tests/bigints/goldilocks.rs`, which covers field arithmetic and constant
-folding at the field's boundary values, the integer operations either side of each lowering switch,
-and the casts across the field boundary.
+The functional test runner compiles and runs every corpus program on each supported field, and runs
+them on the VM and on WASM. Goldilocks and BLS12-381 are also tested through hand-built SSA in
+`compiler/tests/bigints/goldilocks.rs` and `compiler/tests/bigints/bls12_381.rs`, which cover field
+arithmetic and constant folding at each field's boundary values, the integer operations either side
+of each lowering switch, and the casts across the field boundary.
 
 ### Adding a Field
 
 1. Add the field to the pinned Noir fork (its `acvm::FieldId`, field configuration and the
    `#[field(..)]` predicates its standard library gates on), bump the pin in `compiler/Cargo.toml`,
    and map it in `noir_field_id` (`compiler/src/driver.rs`).
-2. Add a `FieldId` variant in Mavros, then follow the compile errors through `FieldConfig`'s
-   exhaustive matches and `FieldElement`. However, `FieldId::ALL` and `FieldId::from_code` are not
-   checked this way and must be extended by hand.
-3. Implement `MavrosField` for the field's raw type.
+2. Add a `FieldId` variant in Mavros, then follow the compile errors of
+   `cargo check --workspace --all-targets`, which include the matches in test code. They lead
+   through `FieldConfig`'s exhaustive matches, `FieldElement`, `limbed_widths`, and the field list
+   of `for_each_field!` (`field/mavros_field.rs`), which also needs the field's type from step 3.
+   `FieldId::ALL` and the compiler's test `FIELDS` are built from that list.
+3. Implement `MavrosField` for the field's raw type. Do **not** make that type a second four-limb
+   instance of arkworks' generic `Fp`. It would share arkworks' limb helpers with bn254, which the
+   release profile's `opt-level = "z"` then stops inlining, slowing bn254 programs by 1–4%. Write
+   the arithmetic in `limb-arith`, as Goldilocks and BLS12-381 do, so the VM and the WASM runtime
+   share it, and test it against arkworks as a dev-dependency. Export the type from `field/mod.rs`
+   and the crate root, where `for_each_field!` names it, and add it to the `embed_raw!` list in
+   `field/config.rs`, which no compile error points to.
 4. Add it to the `#[interpreter(fields(..))]` list in `vm/src/bytecode.rs`, and pin its opcode
    numbers in the `opcode_numbers_are_pinned` test.
-5. Add its WASM runtime entry points, in the ABI shape, and in `FieldRuntimeSymbols::of`. Add it to
-   the `the_runtime_archive_defines_the_field_entry_points` test which checks them through a linked
-   module, and to the `every_field_has_a_wasm_lane` test.
-6. Add it to the compiler's test `FIELDS` (`compiler/src/compiler/util.rs`), which the conformance
-   sweeps run over, and to CI in `.github/workflows/test-runner.yml`: the corpus job's `field`
-   matrix, a download step for its report, and the report list of the "Merge Field Reports" step.
-7. Gate any standard library builtin whose constants or algorithm do not hold on the new field. The
+5. Add its WASM runtime entry points, in the ABI shape, and in `FieldRuntimeSymbols::of`. The
+   `the_runtime_archive_defines_the_field_entry_points` test checks them through a linked module.
+   Test them against a reference implementation. A four-limb Montgomery field lists them in a
+   `four_cell_checks::EntryPoints` and runs each of its checks in a `#[test]`, as
+   `wasm-runtime/src/bls12_381.rs` does.
+6. Register the field's `limb-arith` and WASM runtime files in `EVALUATORS`
+   (`int-semantics/src/register.rs`) with their conformance tests, and waive their modular wrapping
+   arithmetic in `int-semantics/tests/register.rs`. `cargo test -p mavros-int-semantics` fails until
+   both are done.
+7. Add it to CI in `.github/workflows/test-runner.yml`: the corpus job's `field` matrix, a download
+   step for its report, and the report list of the "Merge Field Reports" step.
+8. Extend the per-field test lists that no compile error points to. These are the tests that pass
+   each field different arguments or define a test per field, which a case-insensitive search of the
+   tests for `bls12_?381` finds. The other per-field checks run over `for_each_field!`, the
+   compiler's test `FIELDS`, or `FieldId::ALL`. Implement `HarnessField`
+   (`compiler/tests/bigints/harness.rs`) and add a `compiler/tests/bigints` suite at the field's
+   boundary values.
+9. Gate any standard library builtin whose constants or algorithm do not hold on the new field. The
    builtins that assume BN254 are marked `FIELD-ASSUMPTION` in `mavros_stdlib`, each with what it
    would need.
-8. Run the corpus on the new field, and record each fixture whose outcome depends on the field in
-   `FIELD_EXPECTATION_OVERRIDES` (`compiler/src/bin/test_runner/expectations.rs`).
+10. Run the corpus on the new field, and record each fixture whose outcome depends on the field in
+    `FIELD_EXPECTATION_OVERRIDES` (`compiler/src/bin/test_runner/expectations.rs`).
+11. List the field in the README (its `--field` value and limb width), in this document's table and
+    its notes on casts and lookup soundness, and in `mavros_stdlib/README.md`.

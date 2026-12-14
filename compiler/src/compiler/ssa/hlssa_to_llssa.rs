@@ -5643,7 +5643,7 @@ mod tests {
     /// [`int_to_field_max_bits`] is the layout's capacity.
     #[test]
     fn the_packing_carries_more_than_the_field_does_injectively() {
-        for field in [FieldConfig::bn254(), FieldConfig::goldilocks()] {
+        for field in crate::compiler::util::test::FIELDS {
             assert_eq!(
                 int_to_field_max_bits(field),
                 LLStruct::limbs(field).fields.len() * FIELD_LIMB_BITS,

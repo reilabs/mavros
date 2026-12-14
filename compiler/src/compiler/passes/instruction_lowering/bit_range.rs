@@ -613,7 +613,7 @@ fn cast_target_for_scalar_type(ty: &Type) -> CastTarget {
 
 #[cfg(test)]
 mod tests {
-    use mavros_artifacts::{Bn254, Goldilocks, InputValueOrdered, MavrosField};
+    use mavros_artifacts::{InputValueOrdered, MavrosField};
 
     use super::*;
     use crate::{
@@ -669,8 +669,8 @@ mod tests {
     // THE CANONICAL BYTES
     // --------------------------------------------------------------------------------------
 
-    /// bn254 has 32 bytes split at bit 128. Goldilocks has `2^33 < p`, so its 8 bytes split at bit
-    /// 32.
+    /// bn254 and BLS12-381 have 32 bytes split at bit 128. Goldilocks has `2^33 < p`, so its 8
+    /// bytes split at bit 32.
     #[test]
     fn each_field_splits_its_bytes_near_the_middle() {
         assert_eq!(
@@ -687,6 +687,13 @@ mod tests {
                 split: 32
             }
         );
+        assert_eq!(
+            CanonicalBytes::of(FieldConfig::bls12_381()),
+            CanonicalBytes {
+                bytes: 32,
+                split: 128
+            }
+        );
     }
 
     /// Every representative `x + k·p` that fits the bytes sums to the element `x`, so only the
@@ -699,11 +706,11 @@ mod tests {
     /// `p - 1 - x`, makes the high distance `d` and the low one `t`.
     #[test]
     fn only_the_canonical_bytes_decompose_a_witnessed_element() {
-        check_only_the_canonical_bytes_decompose::<Bn254>(FieldConfig::bn254());
-        check_only_the_canonical_bytes_decompose::<Goldilocks>(FieldConfig::goldilocks());
+        mavros_artifacts::for_each_field!(|F| check_only_the_canonical_bytes_decompose::<F>());
     }
 
-    fn check_only_the_canonical_bytes_decompose<F: MavrosField>(field: FieldConfig) {
+    fn check_only_the_canonical_bytes_decompose<F: MavrosField>() {
+        let field = F::CONFIG;
         let CanonicalBytes { bytes, split } = CanonicalBytes::of(field);
         let modulus = biguint_of_limbs(field.modulus_limbs());
         let room = BigUint::from(1u8) << (8 * bytes);
@@ -717,9 +724,8 @@ mod tests {
             &modulus - 1u8,
             largest_with_a_second,
         ];
-        let accepts = |value: &BigUint, forgery: &Forgery| {
-            accepts_the_forgery::<F>(field, value, (0, 8), forgery)
-        };
+        let accepts =
+            |value: &BigUint, forgery: &Forgery| accepts_the_forgery::<F>(value, (0, 8), forgery);
         for value in &values {
             let mut representative = value.clone();
             while representative < room {
@@ -771,11 +777,13 @@ mod tests {
     /// value in range, which only the high gap refuses.
     #[test]
     fn a_split_byte_takes_only_its_honest_high_part() {
-        check_a_split_byte_takes_only_its_honest_high_part::<Bn254>(FieldConfig::bn254());
-        check_a_split_byte_takes_only_its_honest_high_part::<Goldilocks>(FieldConfig::goldilocks());
+        mavros_artifacts::for_each_field!(
+            |F| check_a_split_byte_takes_only_its_honest_high_part::<F>()
+        );
     }
 
-    fn check_a_split_byte_takes_only_its_honest_high_part<F: MavrosField>(field: FieldConfig) {
+    fn check_a_split_byte_takes_only_its_honest_high_part<F: MavrosField>() {
+        let field = F::CONFIG;
         let modulus = biguint_of_limbs(field.modulus_limbs());
         let half: BigUint = (&modulus + 1u8) >> 1u32;
         // Each window has one end inside a byte: the low bits up to that end split it.
@@ -793,7 +801,6 @@ mod tests {
                 let honest = byte >> lo_size;
                 let accepts = |hi: &BigUint| {
                     accepts_the_forgery::<F>(
-                        field,
                         &BigUint::from(value),
                         (offset, width),
                         &Forgery {
@@ -836,11 +843,11 @@ mod tests {
     /// it.
     #[test]
     fn every_byte_of_the_decomposition_is_held_to_a_byte() {
-        check_every_byte_is_held_to_a_byte::<Bn254>(FieldConfig::bn254());
-        check_every_byte_is_held_to_a_byte::<Goldilocks>(FieldConfig::goldilocks());
+        mavros_artifacts::for_each_field!(|F| check_every_byte_is_held_to_a_byte::<F>());
     }
 
-    fn check_every_byte_is_held_to_a_byte<F: MavrosField>(field: FieldConfig) {
+    fn check_every_byte_is_held_to_a_byte<F: MavrosField>() {
+        let field = F::CONFIG;
         let CanonicalBytes { bytes, split } = CanonicalBytes::of(field);
         let modulus = biguint_of_limbs(field.modulus_limbs());
         let one = BigUint::from(1u8);
@@ -857,7 +864,7 @@ mod tests {
                 ..Forgery::default()
             };
             assert!(
-                accepts_the_forgery::<F>(field, &value, (8, 8), &honest),
+                accepts_the_forgery::<F>(&value, (8, 8), &honest),
                 "{:?}: the honest bytes of {value}, written as elements, are refused",
                 F::ID
             );
@@ -867,7 +874,7 @@ mod tests {
                 ..Forgery::default()
             };
             assert!(
-                !accepts_the_forgery::<F>(field, &value, (8, 8), &forged),
+                !accepts_the_forgery::<F>(&value, (8, 8), &forged),
                 "{:?}: {value} is accepted with a byte of 256 at place {place}",
                 F::ID
             );
@@ -886,7 +893,7 @@ mod tests {
             ..Forgery::default()
         };
         assert!(
-            accepts_the_forgery::<F>(field, &value, (8, 8), &honest),
+            accepts_the_forgery::<F>(&value, (8, 8), &honest),
             "{:?}: the honest bytes of {value}, written as elements, are refused",
             F::ID
         );
@@ -899,7 +906,7 @@ mod tests {
             ..Forgery::default()
         };
         assert!(
-            !accepts_the_forgery::<F>(field, &value, (8, 8), &forged),
+            !accepts_the_forgery::<F>(&value, (8, 8), &forged),
             "{:?}: {value} is accepted with a high half of -1",
             F::ID
         );
@@ -910,12 +917,12 @@ mod tests {
             ..Forgery::default()
         };
         assert!(
-            accepts_the_forgery::<F>(field, &five, (0, 8), &bytes_of(5)),
+            accepts_the_forgery::<F>(&five, (0, 8), &bytes_of(5)),
             "{:?}: the honest bytes of 5 are refused",
             F::ID
         );
         assert!(
-            !accepts_the_forgery::<F>(field, &five, (0, 8), &bytes_of(256)),
+            !accepts_the_forgery::<F>(&five, (0, 8), &bytes_of(256)),
             "{:?}: 5 is accepted with the bytes of 256",
             F::ID
         );
@@ -968,11 +975,11 @@ mod tests {
     /// Whether `main(x: Field) -> Field { bit_range(x, offset, width) }` accepts `value` with the
     /// hints `forgery` names replaced.
     fn accepts_the_forgery<F: MavrosField>(
-        field: FieldConfig,
         value: &BigUint,
         (offset, width): (usize, usize),
         forgery: &Forgery,
     ) -> bool {
+        let field = F::CONFIG;
         let count = CanonicalBytes::of(field).bytes;
         let mut ssa = HLSSA::with_main(field, "main".to_string());
         let main_id = ssa.get_unique_entrypoint_id();
