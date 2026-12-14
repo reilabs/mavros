@@ -98,6 +98,11 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
         TestExpectation::ReturnMismatch,
     ),
     (
+        "noir/test_programs/execution_success/regression_10180",
+        FieldId::Bls12381,
+        TestExpectation::ReturnMismatch,
+    ),
+    (
         "noir/test_programs/execution_success/regression_8755",
         FieldId::Goldilocks,
         TestExpectation::ReturnMismatch,
@@ -212,7 +217,7 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
         FieldId::Bls12381,
         TestExpectation::WitgenTrap,
     ),
-    // These assume bn254's modulus, so R1CS generation proves them unsatisfiable on every other
+    // This assumes bn254's modulus, so R1CS generation proves it unsatisfiable on every other
     // field.
     (
         "noir/test_programs/execution_success/modulus",
@@ -224,11 +229,8 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
         FieldId::Bls12381,
         TestExpectation::ExecutionFailure,
     ),
-    (
-        "noir/test_programs/execution_success/to_bytes_integration",
-        FieldId::Goldilocks,
-        TestExpectation::ExecutionFailure,
-    ),
+    // This has a variant for bn254 and one off it written for Goldilocks, which R1CS generation
+    // proves unsatisfiable on BLS12-381.
     (
         "noir/test_programs/execution_success/to_bytes_integration",
         FieldId::Bls12381,
