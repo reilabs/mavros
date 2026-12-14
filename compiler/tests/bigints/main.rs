@@ -1,5 +1,6 @@
 //! The oracle's test suite: what the pipeline must agree with the model about.
 
+mod bls12_381;
 mod goldilocks;
 mod harness;
 
@@ -859,7 +860,7 @@ impl Limbed {
 ///
 /// The corners sit either side of the lowest limb boundary and of the top limb's, plus the
 /// extremes. 254 has a narrow top limb, 320 a full one. The limb is the **field's** witness limb;
-/// only on bn254 is it also the host word.
+/// on bn254 and BLS12-381 it is also the host word.
 ///
 /// [`the_limbed_corner_matrix_agrees_with_the_model`] runs every corner in
 /// [`corners::wide_values`], which sit at the host word; the matrix asserts the two limbs coincide.
@@ -5421,8 +5422,7 @@ fn a_wide_constant_cast_to_field_is_its_residue() {
 /// place value or limb order answers another element.
 #[test]
 fn a_witnessed_limbed_integer_casts_to_field_as_its_residue() {
-    check_a_limbed_cast_to_field::<Bn254>();
-    check_a_limbed_cast_to_field::<mavros_artifacts::Goldilocks>();
+    mavros_artifacts::for_each_field!(|F| check_a_limbed_cast_to_field::<F>());
 }
 
 fn check_a_limbed_cast_to_field<F: HarnessField>() {
@@ -5486,7 +5486,7 @@ fn program_casting_a_field_down<F: HarnessField>(target: CastTarget) -> HLSSA {
     )
 }
 
-/// A bare cast of a witnessed field element to a narrower integer **truncates** on both fields, as
+/// A bare cast of a witnessed field element to a narrower integer **truncates** on every field, as
 /// one of a witnessed integer does, at every width below the field's. Nothing else bounds a `Field`
 /// below the target, so `LowerWitnessNarrowingCast` puts the bit window in front of it.
 ///
@@ -5494,8 +5494,7 @@ fn program_casting_a_field_down<F: HarnessField>(target: CastTarget) -> HLSSA {
 /// the field's, where the window's canonical decomposition is at its widest.
 #[test]
 fn a_bare_witnessed_field_cast_truncates_the_element() {
-    check_a_bare_field_cast_truncates::<Bn254>();
-    check_a_bare_field_cast_truncates::<mavros_artifacts::Goldilocks>();
+    mavros_artifacts::for_each_field!(|F| check_a_bare_field_cast_truncates::<F>());
 }
 
 fn check_a_bare_field_cast_truncates<F: HarnessField>() {
@@ -5548,8 +5547,7 @@ fn check_a_bare_field_cast_truncates<F: HarnessField>() {
 /// element, so the honest witness does not satisfy them. Whatever emits the cast owes the bound.
 #[test]
 fn an_unchecked_witnessed_field_cast_relabels_the_element() {
-    check_an_unchecked_field_cast_relabels::<Bn254>();
-    check_an_unchecked_field_cast_relabels::<mavros_artifacts::Goldilocks>();
+    mavros_artifacts::for_each_field!(|F| check_an_unchecked_field_cast_relabels::<F>());
 }
 
 fn check_an_unchecked_field_cast_relabels<F: HarnessField>() {
@@ -6315,8 +6313,7 @@ fn wide_return_program(
 /// integer would publish its residue, `v` and `v + p` alike.
 #[test]
 fn a_main_return_wider_than_an_element_is_published_as_its_limbs() {
-    check_a_wide_main_return::<Bn254>();
-    check_a_wide_main_return::<mavros_artifacts::Goldilocks>();
+    mavros_artifacts::for_each_field!(|F| check_a_wide_main_return::<F>());
 }
 
 fn check_a_wide_main_return<F: HarnessField>() {
@@ -6398,8 +6395,7 @@ fn check_a_wide_main_return<F: HarnessField>() {
 /// one column each, wherever the integer sits in the type.
 #[test]
 fn a_main_parameter_wider_than_an_element_crosses_as_its_limbs() {
-    check_a_wide_main_parameter::<Bn254>();
-    check_a_wide_main_parameter::<mavros_artifacts::Goldilocks>();
+    mavros_artifacts::for_each_field!(|F| check_a_wide_main_parameter::<F>());
 }
 
 fn check_a_wide_main_parameter<F: HarnessField>() {
@@ -6812,19 +6808,19 @@ fn every_column_of_a_wide_sequence_is_pinned() {
     }
 }
 
-/// A witness-indexed read tells apart two elements one modulus apart, on both fields.
+/// A witness-indexed read tells apart two elements one modulus apart, on every field.
 ///
 /// Their residues are equal, so the lookup it moves through has to key on the injective image,
 /// one element per limb. `main(i) -> int32 { [c, c + p][i] as int32 }`, and the two low halves
 /// differ, so the declared return names which element was read.
 #[test]
 fn a_witness_indexed_read_tells_apart_two_elements_one_modulus_apart() {
-    check_a_read_of_two_elements_one_modulus_apart::<Bn254>(256);
-    check_a_read_of_two_elements_one_modulus_apart::<mavros_artifacts::Goldilocks>(64);
+    mavros_artifacts::for_each_field!(|F| check_a_read_of_two_elements_one_modulus_apart::<F>());
 }
 
-fn check_a_read_of_two_elements_one_modulus_apart<F: HarnessField>(bits: usize) {
+fn check_a_read_of_two_elements_one_modulus_apart<F: HarnessField>() {
     let field = F::CONFIG;
+    let bits = F::CANONICAL_LIMBS * 64;
     let modulus = biguint_of_limbs(field.modulus_limbs());
     let elements = [
         IntBits::from_u128(bits, 5),
@@ -6869,12 +6865,11 @@ fn check_a_read_of_two_elements_one_modulus_apart<F: HarnessField>(bits: usize) 
 }
 
 /// A bit window of a witnessed field element, the shape the Noir frontend gives `x as uN`, is the
-/// window of its canonical integer on both fields: around each byte boundary and the top bit, at
+/// window of its canonical integer on every field: around each byte boundary and the top bit, at
 /// `p - 1`, around `2^n` for every window width, and at the low half of `p`.
 #[test]
 fn a_witnessed_field_bit_window_reads_the_canonical_integer() {
-    check_witnessed_field_windows::<Bn254>();
-    check_witnessed_field_windows::<mavros_artifacts::Goldilocks>();
+    mavros_artifacts::for_each_field!(|F| check_witnessed_field_windows::<F>());
 }
 
 fn check_witnessed_field_windows<F: HarnessField>() {
@@ -8103,7 +8098,7 @@ fn a_pure_wide_ordering_asserted_in_a_witness_branch_binds_only_where_taken() {
     assert!(taken.rejects(), "{taken:?}");
 }
 
-/// A witnessed field element reads back as a wide integer on both fields: its canonical value,
+/// A witnessed field element reads back as a wide integer on every field: its canonical value,
 /// zero-filled.
 ///
 /// The widths are the field's bit size, a ragged one past it and a far wider one; the values reach
@@ -8114,6 +8109,7 @@ fn a_pure_wide_ordering_asserted_in_a_witness_branch_binds_only_where_taken() {
 fn a_witnessed_field_reads_back_as_a_wide_integer() {
     check_a_witnessed_field_reads_back_as_a_wide_integer::<Bn254>(64, 190);
     check_a_witnessed_field_reads_back_as_a_wide_integer::<mavros_artifacts::Goldilocks>(32, 48);
+    check_a_witnessed_field_reads_back_as_a_wide_integer::<mavros_artifacts::Bls12_381>(64, 190);
 }
 
 /// Each window is `window` bits wide, the high one starting at bit `high`.

@@ -1,9 +1,10 @@
 //! Runtime Library for Mavros WASM
 //!
 //! Provides field arithmetic and heap allocation called by LLVM-generated WASM. Field elements are
-//! Montgomery-form storage cells: 4 x i64 on bn254, one on Goldilocks (see [`goldilocks`]).
+//! Montgomery-form storage cells: 4 x i64 on bn254 and BLS12-381 (see [`bls12_381`]), one on
+//! Goldilocks (see [`goldilocks`]).
 //!
-//! bn254's ABI (matching LLVM's wasm32 lowering of [4 x i64]):
+//! The ABI of the four-cell fields (matching LLVM's wasm32 lowering of [4 x i64]):
 //!   __bn254_mul(result_ptr, a0, a1, a2, a3, b0, b1, b2, b3)
 //!
 //! VM struct access (forward-pass writes, AD accumulators, AD witness/coeff counters) is emitted
@@ -83,8 +84,10 @@ pub unsafe extern "C" fn free(ptr: *mut u8) {
 // the symbol names `FieldRuntimeSymbols` (`compiler/src/compiler/codegen/llssa_to_llvm.rs`) gives
 // that field, passed positionally in the matcher's order, which is the order it defines them in. An
 // operand is the type's Montgomery storage, four limbs by value; a field result comes back through
-// `result_ptr`. The helpers expand at the call site beside the entry points. A one-cell field has a
-// different ABI, so [`goldilocks`] defines its entry points without this macro.
+// `result_ptr`. The helpers expand at the call site beside the entry points. Only bn254 uses this
+// macro. The BLS12-381 entry points ([`bls12_381`]) are hand-written so that they share no arkworks
+// code with the bn254 ones. A one-cell field has a different ABI, so [`goldilocks`] also defines
+// its entry points by hand.
 // ═══════════════════════════════════════════════════════════════════════════════
 
 macro_rules! field_runtime {
@@ -622,6 +625,9 @@ pub unsafe extern "C" fn __int_slt(a: *const u64, b: *const u64, limbs: u32, bit
     }
 }
 
+mod bls12_381;
+#[cfg(test)]
+mod four_cell_checks;
 mod goldilocks;
 
 /// The runtime helpers' conformance to the normative model in `mavros-int-semantics`.
@@ -952,50 +958,10 @@ mod int_semantics_conformance {
     }
 
     /// The bn254 limb conversions, which both field casts lower through, answer the model at every
-    /// corner the four-limb packing holds: `from_limbs` reduces, and `to_limbs` gives the canonical
-    /// value, which the lowering then truncates or zero-extends.
+    /// corner the four-limb packing holds.
     #[test]
     fn the_helper_field_conversions_agree_with_the_model() {
-        use ark_ff::PrimeField;
-        use num_bigint::BigUint;
-
-        type Fr = ark_bn254::Fr;
-        let modulus = BigUint::from(Fr::MODULUS);
-        let packing = 4 * HOST_LIMB_BITS;
-        let field_bits = usize::try_from(modulus.bits()).expect("a modulus width fits a usize");
-        let storage = |canonical: &BigUint| Fr::from(canonical.clone()).0.0;
-
-        let mut checked = 0usize;
-        for bits in corners::field_cast_widths(field_bits) {
-            if bits > packing {
-                continue;
-            }
-            for pattern in corners::field_cast_patterns(bits, &modulus) {
-                let mut limbs = [0u64; 4];
-                limbs[..pattern.limb_count()].copy_from_slice(pattern.limbs());
-                let [l0, l1, l2, l3] = limbs.map(|limb| limb as i64);
-                let mut out = [0u64; 4];
-                unsafe { super::__bn254_from_limbs(out.as_mut_ptr(), l0, l1, l2, l3) };
-                assert_eq!(
-                    out,
-                    storage(&mavros_int_semantics::int_to_field(&pattern, &modulus)),
-                    "__bn254_from_limbs of {pattern:?}"
-                );
-                checked += 1;
-            }
-        }
-        for canonical in corners::field_cast_elements(&modulus) {
-            let [l0, l1, l2, l3] = storage(&canonical).map(|limb| limb as i64);
-            let mut out = [0u64; 4];
-            unsafe { super::__bn254_to_limbs(out.as_mut_ptr(), l0, l1, l2, l3) };
-            assert_eq!(
-                IntBits::from_limbs(packing, &out),
-                mavros_int_semantics::field_to_int(&canonical, &modulus, packing),
-                "__bn254_to_limbs of {canonical}"
-            );
-            checked += 1;
-        }
-        assert!(checked > 100, "only {checked} conversions were checked");
+        super::field_entry_points::BN254.the_field_conversions_agree_with_the_model();
     }
 
     #[test]
@@ -1141,71 +1107,31 @@ mod int_semantics_conformance {
 /// with.
 #[cfg(test)]
 mod field_entry_points {
-    use ark_bn254::Fr;
-    use ark_ff::{AdditiveGroup, BigInt, Field, PrimeField};
+    use crate::four_cell_checks::EntryPoints;
 
-    type Binary = unsafe extern "C" fn(*mut u64, i64, i64, i64, i64, i64, i64, i64, i64);
-    type Unary = unsafe extern "C" fn(*mut u64, i64, i64, i64, i64);
-
-    fn storage(x: Fr) -> [i64; 4] {
-        x.0.0.map(|limb| limb as i64)
-    }
-
-    fn binary(op: Binary, a: Fr, b: Fr) -> Fr {
-        let ([a0, a1, a2, a3], [b0, b1, b2, b3]) = (storage(a), storage(b));
-        let mut out = [0u64; 4];
-        unsafe { op(out.as_mut_ptr(), a0, a1, a2, a3, b0, b1, b2, b3) };
-        Fr::new_unchecked(BigInt::new(out))
-    }
-
-    fn unary(op: Unary, limbs: [u64; 4]) -> [u64; 4] {
-        let [l0, l1, l2, l3] = limbs.map(|limb| limb as i64);
-        let mut out = [0u64; 4];
-        unsafe { op(out.as_mut_ptr(), l0, l1, l2, l3) };
-        out
-    }
-
-    fn samples() -> Vec<Fr> {
-        let big = Fr::from(3u64).pow([200u64]) + Fr::from(11u64);
-        vec![Fr::ZERO, Fr::ONE, Fr::from(7u64), -Fr::ONE, big, -big]
-    }
+    pub(crate) const BN254: EntryPoints<ark_bn254::FrConfig> = EntryPoints {
+        add: super::__bn254_add,
+        sub: super::__bn254_sub,
+        mul: super::__bn254_mul,
+        div: super::__bn254_div,
+        lt: super::__bn254_lt,
+        from_limbs: super::__bn254_from_limbs,
+        to_limbs: super::__bn254_to_limbs,
+        field: std::marker::PhantomData,
+    };
 
     #[test]
     fn arithmetic_matches_the_field() {
-        for a in samples() {
-            for b in samples() {
-                assert_eq!(binary(super::__bn254_add, a, b), a + b);
-                assert_eq!(binary(super::__bn254_sub, a, b), a - b);
-                assert_eq!(binary(super::__bn254_mul, a, b), a * b);
-                let quotient = if b == Fr::ZERO { Fr::ZERO } else { a / b };
-                assert_eq!(binary(super::__bn254_div, a, b), quotient);
-            }
-        }
+        BN254.arithmetic_matches_the_field();
     }
 
-    /// Ordered on the canonical integers. The samples include a pair whose Montgomery storage
-    /// orders the other way, so comparing storage fails this.
     #[test]
     fn less_than_compares_canonical_integers() {
-        let mut storage_disagrees = false;
-        for a in samples() {
-            for b in samples() {
-                let ([a0, a1, a2, a3], [b0, b1, b2, b3]) = (storage(a), storage(b));
-                let lt = unsafe { super::__bn254_lt(a0, a1, a2, a3, b0, b1, b2, b3) };
-                let canonical = a.into_bigint() < b.into_bigint();
-                assert_eq!(lt, canonical, "{a} < {b}");
-                storage_disagrees |= canonical != (a.0 < b.0);
-            }
-        }
-        assert!(storage_disagrees);
+        BN254.less_than_compares_canonical_integers();
     }
 
     #[test]
     fn limbs_are_the_canonical_integer() {
-        for x in samples() {
-            let canonical = x.into_bigint().0;
-            assert_eq!(unary(super::__bn254_to_limbs, x.0.0), canonical);
-            assert_eq!(unary(super::__bn254_from_limbs, canonical), x.0.0);
-        }
+        BN254.limbs_are_the_canonical_integer();
     }
 }

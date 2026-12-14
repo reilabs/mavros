@@ -4,7 +4,7 @@
 //! Every program here also passes the harness' AD check, on each lane it has.
 
 use mavros_artifacts::{
-    Bn254, FieldConfig, Goldilocks, InputValueOrdered, field::goldilocks::MODULUS,
+    FieldConfig, Goldilocks, InputValueOrdered, MavrosField, field::goldilocks::MODULUS,
 };
 use mavros_compiler::{
     compiler::{
@@ -367,10 +367,10 @@ fn check_limbed_matrix_pairs(
 #[test]
 fn every_field_has_a_wasm_lane() {
     let program = |field| main_program(field, &[Type::int(8)], &[Type::int(8)], |_, p| vec![p[0]]);
-    let bn254 = Compiled::<Bn254>::compile(program(FieldConfig::bn254())).unwrap();
-    assert!(bn254.wasm_is_available());
-    let goldilocks = Compiled::<Goldilocks>::compile(program(FieldConfig::goldilocks())).unwrap();
-    assert!(goldilocks.wasm_is_available());
+    mavros_artifacts::for_each_field!(|F| {
+        let compiled = Compiled::<F>::compile(program(F::CONFIG)).unwrap();
+        assert!(compiled.wasm_is_available(), "{}", F::ID);
+    });
 }
 
 /// 63 bits, the widest integer one Goldilocks element holds injectively: the limbed lowerings split

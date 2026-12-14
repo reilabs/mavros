@@ -27,7 +27,7 @@ use std::{
     sync::OnceLock,
 };
 
-use mavros_artifacts::{Bn254, FieldConfig, Goldilocks, InputValueOrdered, MavrosField};
+use mavros_artifacts::{Bls12_381, Bn254, FieldConfig, Goldilocks, InputValueOrdered, MavrosField};
 use mavros_int_semantics::{IntBits, IntOp, Outcome, residue};
 use num_bigint::BigUint;
 use rand::{SeedableRng as _, rngs::StdRng};
@@ -64,8 +64,8 @@ use mavros_compiler::{
 
 /// A field the harness compiles and runs programs over.
 pub trait HarnessField: MavrosField {
-    /// `value` as an element. bn254 reduces it modulo the modulus; Goldilocks refuses a value at or
-    /// above its modulus, since no entry point takes one.
+    /// `value` as an element. bn254 reduces it modulo the modulus. Goldilocks and BLS12-381 refuse
+    /// a value at or above the modulus, because no entry point takes one.
     fn of_biguint(value: &BigUint) -> Self;
 }
 
@@ -81,6 +81,16 @@ impl HarnessField for Goldilocks {
             panic!(
                 "the input {value} is not below the Goldilocks modulus, so no entry point \
                      takes it"
+            )
+        })
+    }
+}
+
+impl HarnessField for Bls12_381 {
+    fn of_biguint(value: &BigUint) -> Self {
+        Bls12_381::try_from_canonical_limbs(&value.to_u64_digits()).unwrap_or_else(|| {
+            panic!(
+                "the input {value} is not below the BLS12-381 modulus, so no entry point takes it"
             )
         })
     }

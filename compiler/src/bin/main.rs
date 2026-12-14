@@ -9,7 +9,7 @@ use clap::{
     Parser, Subcommand,
     builder::{PossibleValuesParser, TypedValueParser},
 };
-use mavros_artifacts::{Bn254, FieldId, Goldilocks, MavrosField};
+use mavros_artifacts::{Bls12_381, Bn254, FieldId, Goldilocks, MavrosField};
 use mavros_compiler::compiler::codegen::r1cs_compact;
 use mavros_compiler::{
     Project,
@@ -265,6 +265,7 @@ fn run_compile_package(
     let compile = match settings.field {
         FieldId::Bn254 => compile_package::<Bn254>,
         FieldId::Goldilocks => compile_package::<Goldilocks>,
+        FieldId::Bls12381 => compile_package::<Bls12_381>,
     };
 
     compile(source, output, verifier_output, settings)
@@ -489,6 +490,7 @@ fn run_package(args: &ProgramOptions, runtime_lib: Option<&Path>) -> Result<Exit
     match args.field {
         FieldId::Bn254 => run_package_over::<Bn254>(args, runtime_lib),
         FieldId::Goldilocks => run_package_over::<Goldilocks>(args, runtime_lib),
+        FieldId::Bls12381 => run_package_over::<Bls12_381>(args, runtime_lib),
     }
 }
 

@@ -236,7 +236,7 @@ fn rewrite_block(block: &mut HLBlock, groups: &[&Group], fresh: &mut Vec<ValueId
 
 #[cfg(test)]
 mod tests {
-    use mavros_artifacts::{Bn254, FieldConfig, Goldilocks, InputValueOrdered, MavrosField};
+    use mavros_artifacts::{Bn254, FieldConfig, InputValueOrdered, MavrosField};
 
     use super::*;
     use crate::{
@@ -613,7 +613,6 @@ mod tests {
                 "{at}: a window of 0x24 is accepted"
             );
         }
-        check::<Bn254>();
-        check::<Goldilocks>();
+        mavros_artifacts::for_each_field!(|F| check::<F>());
     }
 }

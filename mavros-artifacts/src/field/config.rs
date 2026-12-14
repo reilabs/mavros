@@ -8,6 +8,7 @@
 use ark_ff::{AdditiveGroup, PrimeField};
 
 use crate::field::{
+    bls12_381::{self, Bls12_381},
     element::FieldElement,
     goldilocks::{self, Goldilocks},
     mavros_field::{FieldId, MavrosField},
@@ -42,6 +43,12 @@ impl FieldConfig {
         FieldConfig::of(FieldId::Goldilocks)
     }
 
+    /// The BLS12-381 scalar field configuration.
+    #[must_use]
+    pub const fn bls12_381() -> FieldConfig {
+        FieldConfig::of(FieldId::Bls12381)
+    }
+
     /// The configuration of the field `id` names.
     #[must_use]
     pub const fn of(id: FieldId) -> FieldConfig {
@@ -57,10 +64,9 @@ impl FieldConfig {
     /// The number of bits required to represent the modulus.
     #[must_use]
     pub fn field_bit_size(&self) -> u32 {
-        match self.id {
-            FieldId::Bn254 => <ark_bn254::Fr as PrimeField>::MODULUS_BIT_SIZE,
-            FieldId::Goldilocks => u64::BITS - goldilocks::MODULUS.leading_zeros(),
-        }
+        let limbs = self.modulus_limbs();
+        let top = limbs.last().expect("a modulus has a limb");
+        limbs.len() as u32 * u64::BITS - top.leading_zeros()
     }
 
     /// The field modulus, as its [`FieldConfig::canonical_limbs`] little-endian 64-bit limbs.
@@ -69,6 +75,7 @@ impl FieldConfig {
         match self.id {
             FieldId::Bn254 => &<ark_bn254::Fr as PrimeField>::MODULUS.0,
             FieldId::Goldilocks => &[goldilocks::MODULUS],
+            FieldId::Bls12381 => &bls12_381::MODULUS,
         }
     }
 
@@ -80,6 +87,7 @@ impl FieldConfig {
         match self.id {
             FieldId::Bn254 => <ark_bn254::Fr as MavrosField>::STORAGE_CELLS,
             FieldId::Goldilocks => <Goldilocks as MavrosField>::STORAGE_CELLS,
+            FieldId::Bls12381 => <Bls12_381 as MavrosField>::STORAGE_CELLS,
         }
     }
 
@@ -90,6 +98,7 @@ impl FieldConfig {
         match self.id {
             FieldId::Bn254 => <ark_bn254::Fr as MavrosField>::CANONICAL_LIMBS,
             FieldId::Goldilocks => <Goldilocks as MavrosField>::CANONICAL_LIMBS,
+            FieldId::Bls12381 => <Bls12_381 as MavrosField>::CANONICAL_LIMBS,
         }
     }
 
@@ -108,6 +117,7 @@ impl FieldConfig {
         match self.id {
             FieldId::Bn254 => FieldElement::Bn254(<ark_bn254::Fr as AdditiveGroup>::ZERO),
             FieldId::Goldilocks => FieldElement::Goldilocks(Goldilocks::ZERO),
+            FieldId::Bls12381 => FieldElement::Bls12381(Bls12_381::ZERO),
         }
     }
 
@@ -117,11 +127,13 @@ impl FieldConfig {
         match self.id {
             FieldId::Bn254 => FieldElement::Bn254(<ark_bn254::Fr as ark_ff::Field>::ONE),
             FieldId::Goldilocks => FieldElement::Goldilocks(Goldilocks::ONE),
+            FieldId::Bls12381 => FieldElement::Bls12381(Bls12_381::ONE),
         }
     }
 
     /// Embeds a value into the field: an integer or `bool` reduces modulo the modulus, and an
-    /// element (a [`FieldElement`] or a raw `ark_bn254::Fr`/`Goldilocks`) passes through.
+    /// element (a [`FieldElement`], or a raw `ark_bn254::Fr`, `Goldilocks` or `Bls12_381`) passes
+    /// through.
     ///
     /// # Panics
     ///
@@ -143,6 +155,8 @@ impl FieldConfig {
                 .map(FieldElement::Bn254),
             FieldId::Goldilocks => <Goldilocks as MavrosField>::try_from_canonical_limbs(limbs)
                 .map(FieldElement::Goldilocks),
+            FieldId::Bls12381 => <Bls12_381 as MavrosField>::try_from_canonical_limbs(limbs)
+                .map(FieldElement::Bls12381),
         }
     }
 }
@@ -168,6 +182,7 @@ macro_rules! embed_int {
                     match field.id {
                         FieldId::Bn254 => FieldElement::Bn254(ark_bn254::Fr::from(self)),
                         FieldId::Goldilocks => FieldElement::Goldilocks(Goldilocks::from(self)),
+                        FieldId::Bls12381 => FieldElement::Bls12381(Bls12_381::from(self)),
                     }
                 }
             }
@@ -192,7 +207,7 @@ macro_rules! embed_raw {
     };
 }
 
-embed_raw!(ark_bn254::Fr, Goldilocks);
+embed_raw!(ark_bn254::Fr, Goldilocks, Bls12_381);
 
 /// An element passes through unchanged when it belongs to the field.
 impl IntoFieldElement for FieldElement {
@@ -235,6 +250,58 @@ mod tests {
         assert_eq!(cfg.modulus_limbs(), [goldilocks::MODULUS]);
         assert_eq!(cfg.storage_cells(), 1);
         assert_eq!(cfg.canonical_limbs(), 1);
+    }
+
+    #[test]
+    fn bls12_381_config_reports_backing_constants() {
+        type B = ark_bls12_381::Fr;
+        let cfg = FieldConfig::bls12_381();
+        assert_eq!(cfg.id(), FieldId::Bls12381);
+        assert_eq!(cfg.field_bit_size(), 255);
+        assert_eq!(cfg.modulus_limbs(), <B as PrimeField>::MODULUS.0);
+        // The modulus of the Ethereum precompiles (EIP-2537).
+        assert_eq!(
+            cfg.modulus_limbs(),
+            [
+                0xffff_ffff_0000_0001,
+                0x53bd_a402_fffe_5bfe,
+                0x3339_d808_09a1_d805,
+                0x73ed_a753_299d_7d48
+            ]
+        );
+        assert_eq!(cfg.storage_cells(), 4);
+        assert_eq!(cfg.canonical_limbs(), 4);
+    }
+
+    #[test]
+    fn bls12_381_constants_reduce_modulo_r() {
+        type B = ark_bls12_381::Fr;
+        let cfg = FieldConfig::bls12_381();
+        let bls = |value: B| {
+            FieldElement::from(Bls12_381::from_canonical(value.into_bigint().0).unwrap())
+        };
+        assert_eq!(cfg.zero(), bls(<B as AdditiveGroup>::ZERO));
+        assert_eq!(cfg.one(), bls(<B as ark_ff::Field>::ONE));
+        assert_eq!(cfg.constant(-1i64), -cfg.one());
+        assert_eq!(cfg.constant(u128::MAX), bls(B::from(u128::MAX)));
+        assert_eq!(
+            cfg.two_pow(255),
+            bls(ark_ff::Field::pow(&B::from(2u64), [255]))
+        );
+        assert_eq!(cfg.constant(Bls12_381::from(7u64)), cfg.constant(7u64));
+
+        // `r - 1` is the largest element, and `r` names no element.
+        let mut below = cfg.modulus_limbs().to_vec();
+        below[0] -= 1;
+        assert_eq!(cfg.from_canonical_limbs(&below), Some(-cfg.one()));
+        assert_eq!(cfg.from_canonical_limbs(cfg.modulus_limbs()), None);
+        assert_eq!(cfg.from_canonical_limbs(&[7, 0, 0, 0, 1]), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "which it does not belong to")]
+    fn bls12_381_constant_refuses_a_bn254_element() {
+        let _ = FieldConfig::bls12_381().constant(Fr::from(7u64));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use super::{
     int_limb_widths, multi_cell_int_bits,
     test_utils::{
-        bn254, emitted, fields, guard_every_instruction, limbed_widths, operation_with, run_pass,
+        FIELDS, bn254, emitted, guard_every_instruction, limbed_widths, operation_with, run_pass,
     },
     types::{limb_types, limb_widths},
 };
@@ -254,12 +254,12 @@ fn program_injecting(field: FieldConfig, bits: usize) -> HLSSA {
 /// checked structurally.
 #[test]
 fn a_pure_value_injected_into_the_representation_is_bounded_per_limb() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         // Above the representation threshold, so the value is held as limbs, and not a whole
         // number of them, so the top limb is bounded at its width rather than a full limb's.
         let bits = match field.id() {
-            FieldId::Bn254 => 328,
+            FieldId::Bn254 | FieldId::Bls12381 => 328,
             FieldId::Goldilocks => 100,
         };
         let mut ssa = program_injecting(field, bits);
@@ -320,7 +320,7 @@ fn program_spelling(field: FieldConfig, bits: usize, witnessed: bool) -> (HLSSA,
 /// bounded or constrained, as the limbs' emitter bounds them.
 #[test]
 fn witnessed_limbs_are_the_value_they_spell() {
-    for field in fields() {
+    for field in FIELDS {
         for bits in limbed_widths(field) {
             let (mut ssa, limbs) = program_spelling(field, bits, true);
             run_pass(&mut ssa);
@@ -358,7 +358,7 @@ fn witnessed_limbs_are_the_value_they_spell() {
 /// width, shifted to its place and or-ed in, with nothing witnessed.
 #[test]
 fn pure_limbs_are_recombined_into_the_value_they_spell() {
-    for field in fields() {
+    for field in FIELDS {
         for bits in limbed_widths(field) {
             let id = field.id();
             let (mut ssa, limbs) = program_spelling(field, bits, false);
@@ -609,7 +609,7 @@ fn the_field_image_of_a_pure_read_is_cast_from_the_limbs_it_was_read_as() {
 /// results, and nothing shifts right or divides.
 #[test]
 fn a_pinned_write_of_a_stripped_witness_writes_the_limbs_it_was_stripped_from() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         let bits = limbed_widths(field)[0];
         let mut ssa = pinned_write_of(field, bits, true, entry_return());
@@ -714,7 +714,7 @@ fn entry_return() -> SourceLocation {
 /// split out of the value.
 #[test]
 fn a_pinned_write_of_a_pure_value_writes_one_column_per_limb() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         let bits = limbed_widths(field)[0];
         let mut ssa = pinned_write_of(field, bits, false, entry_return());
@@ -746,7 +746,7 @@ fn a_pinned_wide_write_outside_the_return_is_refused() {
 /// their place values.
 #[test]
 fn a_field_cast_of_a_wide_witness_is_one_element_summed_from_its_limbs() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         for bits in limbed_widths(field) {
             let mut ssa = program_answering(
@@ -838,12 +838,12 @@ fn a_field_cast_of_a_wide_witness_is_one_element_summed_from_its_limbs() {
 /// column-by-column perturbation has nothing left to find.
 #[test]
 fn a_value_entering_the_representation_is_witnessed_bounded_and_tied_back() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         // A source that is not a whole number of limbs, so the top limb is bounded at its width
         // rather than a full limb's.
         let (from, to) = match field.id() {
-            FieldId::Bn254 => (200, 320),
+            FieldId::Bn254 | FieldId::Bls12381 => (200, 320),
             FieldId::Goldilocks => (50, 100),
         };
         let mut ssa = program_widening(field, from, to);
@@ -898,7 +898,7 @@ fn a_value_entering_the_representation_is_witnessed_bounded_and_tied_back() {
 /// top borrow lets the prover answer zero, which admits `v + p`.
 #[test]
 fn a_field_read_as_a_wide_integer_is_held_below_the_modulus() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         let field_bits = field.field_bit_size() as usize;
         let mut ssa = HLSSA::with_main(field, "main".to_string());
@@ -991,13 +991,11 @@ fn a_field_read_as_a_wide_integer_is_held_below_the_modulus() {
 /// room for `p + 5`.
 #[test]
 fn a_field_read_as_a_wide_integer_refuses_the_limbs_of_v_plus_p() {
-    check_the_limbs_of_v_plus_p_are_refused::<mavros_artifacts::Bn254>(bn254());
-    check_the_limbs_of_v_plus_p_are_refused::<mavros_artifacts::Goldilocks>(
-        FieldConfig::goldilocks(),
-    );
+    mavros_artifacts::for_each_field!(|F| check_the_limbs_of_v_plus_p_are_refused::<F>());
 }
 
-fn check_the_limbs_of_v_plus_p_are_refused<F: MavrosField>(field: FieldConfig) {
+fn check_the_limbs_of_v_plus_p_are_refused<F: MavrosField>() {
+    let field = F::CONFIG;
     let id = field.id();
     let bits = field.field_bit_size() as usize;
     let five = BigUint::from(5u8);
@@ -1071,14 +1069,12 @@ fn check_the_limbs_of_v_plus_p_are_refused<F: MavrosField>(field: FieldConfig) {
 /// split into one per limb, so the read is one hint per limb.
 #[test]
 fn a_witness_indexed_read_takes_only_its_element_limb_for_limb() {
-    check_a_read_takes_only_its_element::<mavros_artifacts::Bn254>(bn254(), 256);
-    check_a_read_takes_only_its_element::<mavros_artifacts::Goldilocks>(
-        FieldConfig::goldilocks(),
-        64,
-    );
+    mavros_artifacts::for_each_field!(|F| check_a_read_takes_only_its_element::<F>());
 }
 
-fn check_a_read_takes_only_its_element<F: MavrosField>(field: FieldConfig, bits: usize) {
+fn check_a_read_takes_only_its_element<F: MavrosField>() {
+    let field = F::CONFIG;
+    let bits = F::CANONICAL_LIMBS * 64;
     let id = field.id();
     let modulus = biguint_of_limbs(field.modulus_limbs());
     let c = BigUint::from(5u8);
@@ -1251,7 +1247,7 @@ fn difference(field: FieldConfig, bits: usize) -> HLSSA {
 /// while each limb still passes.
 #[test]
 fn every_carry_is_a_bit_and_every_limb_of_the_chain_is_bounded() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         let h = witness_limb_bits(field);
         for bits in limbed_widths(field) {
@@ -1346,7 +1342,7 @@ fn every_carry_is_a_bit_and_every_limb_of_the_chain_is_bounded() {
 /// range-checked one bit narrower.
 #[test]
 fn every_sign_bit_is_cut_out_of_its_top_limb() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         let h = witness_limb_bits(field);
         let audit = |what: &str, ssa: &mut HLSSA, columns: usize, narrower: Vec<usize>, ties| {
@@ -1586,7 +1582,7 @@ fn a_sign_extension_of_a_known_top_limb_fills_at_compile_time() {
 /// the branch not taken left, and its answer is zero there.
 #[test]
 fn a_guarded_chain_is_checked_only_under_its_guard() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         let bits = limbed_widths(field)[1];
         let mut ssa = difference(field, bits);
@@ -1831,7 +1827,7 @@ impl Audit {
 /// because a pinned column has no check to perturb: the identity is its bound.
 #[test]
 fn every_column_of_a_division_is_bounded_and_every_limb_pinned() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         let h = witness_limb_bits(field);
         for kind in [BinaryArithOpKind::UDiv, BinaryArithOpKind::URem] {
@@ -1935,7 +1931,7 @@ fn a_constant_divisor_narrows_the_quotient_and_the_remainder() {
 /// A widened operand's limbs above its source are known zeros, which lower the degree of the product's identity.
 #[test]
 fn a_widened_operand_lowers_the_degree_of_a_product() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         let h = witness_limb_bits(field);
         for bits in limbed_widths(field) {
@@ -2002,7 +1998,7 @@ fn program_multiplying_widened(
 /// only checks under the guard.
 #[test]
 fn a_guarded_division_is_checked_only_under_its_guard() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         let bits = limbed_widths(field)[1];
         let k = limb_widths(bits, witness_limb_bits(field)).len();
@@ -2496,7 +2492,7 @@ fn with_constant_rhs(ssa: &mut HLSSA, pattern: IntBits) {
 /// low half is a difference, not a column, so perturbing columns cannot reach it.
 #[test]
 fn every_column_of_a_shift_is_bounded_and_every_half_checked() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         let h = witness_limb_bits(field);
         for bits in limbed_widths(field) {
@@ -2626,7 +2622,7 @@ fn a_shift_by_a_constant_cuts_each_limb_at_most_once() {
 /// past the width while every width is below `2^h`, the most the lowest limb holds.
 #[test]
 fn every_legal_shift_amount_fits_the_amounts_lowest_limb() {
-    for field in fields() {
+    for field in FIELDS {
         let lowest = BigUint::one() << witness_limb_bits(field);
         assert!(
             BigUint::from(MAX_SUPPORTED_INT_BITS) < lowest,
@@ -2726,7 +2722,7 @@ fn program_answering(
 /// read.
 #[test]
 fn a_spread_at_the_widest_width_is_one_narrow_spread_per_half_limb() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         let bits = MAX_SPREAD_INPUT_BITS;
         let half = witness_half_limb_bits(field);
@@ -2775,7 +2771,7 @@ fn a_spread_at_the_widest_width_is_one_narrow_spread_per_half_limb() {
 /// one-bit check is built under it, so that none of them holds where the guard does not.
 #[test]
 fn a_guarded_spread_or_unspread_builds_every_check_under_its_guard() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         let bits = 600usize;
         for unspread in [false, true] {
@@ -2923,7 +2919,7 @@ fn a_limb_known_to_be_zero_costs_a_spread_or_unspread_nothing() {
 /// limb the read takes one bit of is range-checked to a bit instead, having no odd bit.
 #[test]
 fn an_unspread_at_the_widest_width_is_one_narrow_unspread_per_limb() {
-    for field in fields() {
+    for field in FIELDS {
         let id = field.id();
         let bits = MAX_SUPPORTED_INT_BITS;
         let limb = witness_limb_bits(field);

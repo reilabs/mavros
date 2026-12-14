@@ -1234,6 +1234,7 @@ mod tests {
         for (field, cells) in [
             (FieldConfig::bn254(), 4usize),
             (FieldConfig::goldilocks(), 1),
+            (FieldConfig::bls12_381(), 4),
         ] {
             let inline = |count| count * cells;
             let leaves = |layout: LLStruct| {
