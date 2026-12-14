@@ -4,6 +4,6 @@ type = "lib"
 authors = [""]
 
 [dependencies]
-fr = { path = "../fr" }
-poseidon2 = { path = "../poseidon2" }
+fr = { path = "../../../fr_libs/fr" }
+poseidon2 = { path = "../../../fr_libs/poseidon2" }
 babyjubjub = { path = "../babyjubjub" }

@@ -5,8 +5,6 @@ use crate::sha256::{finalize_sha256_blocks, partial_sha256_var_end, process_full
 use constants as sha224_constants;
 
 pub(crate) mod constants;
-mod tests;
-mod oracle_tests;
 
 // Variable size SHA-224 hash
 pub fn sha224_var<let N: u32>(msg: [u8; N], message_size: u32) -> sha224_constants::HASH_SHA224 {

@@ -1,0 +1,8 @@
+[package]
+name = "babyjubjub"
+type = "lib"
+authors = [""]
+
+[dependencies]
+fr = { path = "../../../fr_libs/fr" }
+poseidon2 = { path = "../../../fr_libs/poseidon2" }

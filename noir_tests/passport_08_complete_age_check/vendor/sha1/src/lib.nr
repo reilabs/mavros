@@ -11,8 +11,6 @@ mod permutation;
 #[field(bn254)]
 mod tables;
 #[field(bn254)]
-mod benchmarks;
-#[field(bn254)]
 pub mod sha1 {
     pub fn digest<let N: u32>(msg: [u8; N]) -> [u8; 20] {
         crate::permutation::digest::<_>(msg)

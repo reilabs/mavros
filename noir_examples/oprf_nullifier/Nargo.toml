@@ -4,7 +4,7 @@ type = "bin"
 authors = [""]
 
 [dependencies]
-fr = { path = "vendor/fr" }
-poseidon2 = { path = "vendor/poseidon2" }
+fr = { path = "../fr_libs/fr" }
+poseidon2 = { path = "../fr_libs/poseidon2" }
 babyjubjub = { path = "vendor/babyjubjub" }
 eddsa_poseidon2 = { path = "vendor/eddsa_poseidon2" }

@@ -1,8 +1,0 @@
-[package]
-name = "babyjubjub"
-type = "lib"
-authors = [""]
-
-[dependencies]
-fr = { path = "../fr" }
-poseidon2 = { path = "../poseidon2" }

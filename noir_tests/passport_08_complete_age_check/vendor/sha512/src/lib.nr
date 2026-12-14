@@ -6,15 +6,9 @@ mod permutation;
 #[field(bn254)]
 mod tables;
 #[field(bn254)]
-mod generate_tables;
-#[field(bn254)]
 mod encoding;
 #[field(bn254)]
-mod benchmarks;
-#[field(bn254)]
 mod formatting;
-#[field(bn254)]
-mod oracle_tests;
 
 use std::ops::WrappingAdd;
 pub global SHA512_LENGTH_PARAMETER_BYTES: u32 = 16;

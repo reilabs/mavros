@@ -9,10 +9,6 @@ mod runtime_bignum;
 #[field(bn254)]
 mod constants;
 
-// Pre-defined fields and `BigNum`s for people to use:
-#[field(bn254)]
-pub mod fields;
-
 // Structs enabling people to define their own bignum params
 #[field(bn254)]
 pub mod params;
@@ -22,11 +18,6 @@ pub mod params;
 pub(crate) mod fns;
 #[field(bn254)]
 pub(crate) mod utils;
-
-#[field(bn254)]
-mod benchmarks;
-#[field(bn254)]
-mod tests;
 
 #[field(not(bn254))]
 mod small_limbs;
@@ -89,5 +80,5 @@ pub mod internal {
 }
 
 // A `use` cannot be gated, so only what both implementations have is re-exported here. `BigNum`
-// and `derive_bignum` stay in `bignum`, and the pre-defined types in `fields`, on bn254.
+// and `derive_bignum` stay in `bignum`, on bn254.
 pub use runtime_bignum::RuntimeBigNum;
