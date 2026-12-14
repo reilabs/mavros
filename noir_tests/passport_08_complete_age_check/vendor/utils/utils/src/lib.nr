@@ -3,6 +3,8 @@
 * are defined in the ICAO (International Civil Aviation Organization) 9303 document available here:
 * https://www.icao.int/publications/pages/publication.aspx?docnum=9303
 */
+// The expected limbs are bn254's: 15 and 31 bytes to a `Field`.
+#[field(bn254)]
 pub mod tests;
 pub mod types;
 pub mod constants;
@@ -68,6 +70,8 @@ pub fn pack_be_bytes_into_field<let NBytes: u32, let MAX_FIELD_SIZE: u32>(
     result
 }
 
+// Packs each limb in a `Field`, which holds one of up to 16 bytes on bn254 only.
+#[field(bn254)]
 pub fn pack_be_bytes_into_u128s<let NBytes: u32, let N: u32, let MAX_FIELD_SIZE: u32>(
     x: [u8; NBytes],
 ) -> [u128; N] {
@@ -93,6 +97,34 @@ pub fn pack_be_bytes_into_u128s<let NBytes: u32, let N: u32, let MAX_FIELD_SIZE:
         }
         std::as_witness(limb);
         result[N - i - 1] = u128::unsafe_from(limb);
+    }
+
+    result
+}
+
+// The same limbs, packed in integers on every other field.
+#[field(not(bn254))]
+pub fn pack_be_bytes_into_u128s<let NBytes: u32, let N: u32, let MAX_FIELD_SIZE: u32>(
+    x: [u8; NBytes],
+) -> [u128; N] {
+    std::static_assert(MAX_FIELD_SIZE <= 16, "A limb does not fit a u128");
+    let mut result = [0 as u128; N];
+
+    let mut limb: u128 = 0;
+    let mut k = 0;
+    for _j in 0..(MAX_FIELD_SIZE - (N * MAX_FIELD_SIZE - NBytes)) {
+        limb = limb * 256 + (x[k] as u128);
+        k += 1;
+    }
+    result[N - 1] = limb;
+
+    for i in 1..N {
+        let mut limb: u128 = 0;
+        for _j in 0..MAX_FIELD_SIZE {
+            limb = limb * 256 + (x[k] as u128);
+            k += 1;
+        }
+        result[N - i - 1] = limb;
     }
 
     result

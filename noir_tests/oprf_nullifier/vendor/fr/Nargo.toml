@@ -1,0 +1,6 @@
+[package]
+name = "fr"
+type = "lib"
+authors = [""]
+
+[dependencies]

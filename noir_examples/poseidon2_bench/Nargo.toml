@@ -4,4 +4,5 @@ type = "bin"
 authors = [""]
 
 [dependencies]
-poseidon2 = { tag="v0.5.0-beta.0" , git = "https://github.com/TaceoLabs/noir-poseidon", directory = "poseidon2" }
+fr = { path = "vendor/fr" }
+poseidon2 = { path = "vendor/poseidon2" }

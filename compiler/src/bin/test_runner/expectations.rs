@@ -106,14 +106,8 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
         FieldId::Goldilocks,
         TestExpectation::CompileRejection(WIDE_FIELD_FROM_REFUSAL),
     ),
-    // These depend on an external library that uses `as` between `Field` and an integer: `poseidon`
-    // for Noir's programs, and for `passport_08` also `noir-bignum`, `noir_rsa`, `sha256`, `sha1`
-    // and `sha512`. On Goldilocks they fail regardless, on the libraries' bn254 constants.
-    (
-        "noir_tests/passport_08_complete_age_check",
-        FieldId::Bn254,
-        TestExpectation::CompileRejection(CAST_OUT_OF_FIELD_REFUSAL),
-    ),
+    // These depend on the external `poseidon` library, which uses `as` between `Field` and an
+    // integer. On Goldilocks they fail regardless, on the library's bn254 constants.
     (
         "noir/test_programs/execution_success/bench_2_to_17",
         FieldId::Bn254,

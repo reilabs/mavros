@@ -1,4 +1,3 @@
-use poseidon::poseidon2::Poseidon2;
 use crate::pack_be_bytes_into_fields;
 
 // DG1 types
@@ -61,6 +60,9 @@ where
     }
 }
 
+// The salted hash is Poseidon2 over bn254, so `get_hash` exists on bn254 only. A `use` cannot be
+// gated, so each one names the hash by its path.
+#[field(bn254)]
 impl SaltedValue<u32> {
     /// Gets the salted hash of the value
     /// If the hash is already specified, it will return the hash directly
@@ -79,11 +81,12 @@ impl SaltedValue<u32> {
                 self.salt != 0,
                 "Salt must be non-zero when computing the hash from a clear value and its salt",
             );
-            Poseidon2::hash([self.salt, Field::from(self.value)], 2)
+            poseidon::poseidon2::Poseidon2::hash([self.salt, Field::from(self.value)], 2)
         }
     }
 }
 
+#[field(bn254)]
 impl SaltedValue<Field> {
     /// Gets the salted hash of the value
     /// If the hash is already specified, it will return the hash directly
@@ -102,11 +105,12 @@ impl SaltedValue<Field> {
                 self.salt != 0,
                 "Salt must be non-zero when computing the hash from a clear value and its salt",
             );
-            Poseidon2::hash([self.salt, self.value], 2)
+            poseidon::poseidon2::Poseidon2::hash([self.salt, self.value], 2)
         }
     }
 }
 
+#[field(bn254)]
 impl<let N: u32> SaltedValue<[u8; N]> {
     /// Gets the salted hash of the value
     /// If the hash is already specified, it will return the hash directly
@@ -127,7 +131,7 @@ impl<let N: u32> SaltedValue<[u8; N]> {
             );
             let packed_value: [Field; (N + 30) / 31] =
                 pack_be_bytes_into_fields::<N, _, 31>(self.value);
-            Poseidon2::hash([self.salt].concat(packed_value), (N + 30) / 31 + 1)
+            poseidon::poseidon2::Poseidon2::hash([self.salt].concat(packed_value), (N + 30) / 31 + 1)
         }
     }
 }

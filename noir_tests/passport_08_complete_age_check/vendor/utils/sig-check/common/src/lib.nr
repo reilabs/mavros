@@ -1,8 +1,10 @@
-use sha1::sha1;
 use sha256::{sha224_var, sha256_var};
-use sha512::{sha384, sha512};
 use utils::check_zero_padding;
 
+// The `sha1` and `sha512` libraries exist on bn254 only, and a `use` cannot be gated, so what
+// calls them is gated and names them by path.
+
+#[field(bn254)]
 pub fn sha1_and_check_data_to_sign<let DATA_TO_SIGN_MAX_LEN: u32>(
     data_to_sign: [u8; DATA_TO_SIGN_MAX_LEN],
     data_to_sign_len: u32,
@@ -13,7 +15,7 @@ pub fn sha1_and_check_data_to_sign<let DATA_TO_SIGN_MAX_LEN: u32>(
     // Calculate the hash of data_to_sign up to data_to_sign_len
     let data_to_sign_vec = BoundedVec::from_parts(data_to_sign, data_to_sign_len);
 
-    sha1::sha1_var(data_to_sign_vec)
+    sha1::sha1::sha1_var(data_to_sign_vec)
 }
 
 pub fn sha224_and_check_data_to_sign<let DATA_TO_SIGN_MAX_LEN: u32>(
@@ -38,6 +40,7 @@ pub fn sha256_and_check_data_to_sign<let DATA_TO_SIGN_MAX_LEN: u32>(
     sha256_var(data_to_sign, data_to_sign_len)
 }
 
+#[field(bn254)]
 pub fn sha384_and_check_data_to_sign<let DATA_TO_SIGN_MAX_LEN: u32>(
     data_to_sign: [u8; DATA_TO_SIGN_MAX_LEN],
     data_to_sign_len: u32,
@@ -47,9 +50,10 @@ pub fn sha384_and_check_data_to_sign<let DATA_TO_SIGN_MAX_LEN: u32>(
     check_zero_padding(data_to_sign, data_to_sign_len);
     // Calculate the hash of data_to_sign up to data_to_sign_len
     let data_to_sign_vec = BoundedVec::from_parts(data_to_sign, data_to_sign_len);
-    sha384::sha384_var(data_to_sign_vec)
+    sha512::sha384::sha384_var(data_to_sign_vec)
 }
 
+#[field(bn254)]
 pub fn sha512_and_check_data_to_sign<let DATA_TO_SIGN_MAX_LEN: u32>(
     data_to_sign: [u8; DATA_TO_SIGN_MAX_LEN],
     data_to_sign_len: u32,
@@ -59,5 +63,5 @@ pub fn sha512_and_check_data_to_sign<let DATA_TO_SIGN_MAX_LEN: u32>(
     check_zero_padding(data_to_sign, data_to_sign_len);
     // Calculate the hash of data_to_sign up to data_to_sign_len
     let data_to_sign_vec = BoundedVec::from_parts(data_to_sign, data_to_sign_len);
-    sha512::sha512_var(data_to_sign_vec)
+    sha512::sha512::sha512_var(data_to_sign_vec)
 }
