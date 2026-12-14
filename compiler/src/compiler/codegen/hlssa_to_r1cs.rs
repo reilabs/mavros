@@ -1805,8 +1805,9 @@ pub fn logup_soundness_report(
 /// A challenge that zeroes the denominator of a row whose numerator is zero (a table entry of
 /// multiplicity zero, a lookup with a zero flag) leaves that row's inverse free, which adds at most
 /// another `D/|F|`. Flooring `log2 p` absorbs that factor of two on Goldilocks to within `10^-9`
-/// bits, and bn254 over-reports by at most 0.41 bits per repetition, far inside its margin. Under
-/// Fiat-Shamir these are bits per hash query: a prover grinding `2^t` transcripts gains `t` bits.
+/// bits, and bn254 and BLS12-381 over-report by at most 0.41 and 0.15 bits per repetition
+/// respectively, far inside their margins. Under Fiat-Shamir these are bits per hash query: a
+/// prover grinding `2^t` transcripts gains `t` bits.
 fn compute_logup_soundness(
     requested_bits: u32,
     field_bits: u32,
@@ -1886,6 +1887,15 @@ mod logup_soundness_tests {
         // BN254 at the 128-bit default must be a genuine no-op.
         let r = logup_soundness_report(FieldConfig::bn254(), 128, 1 << 20).unwrap();
         assert_eq!(r.field_bits, 253);
+        assert_eq!(r.repetitions, 1);
+    }
+
+    /// BLS12-381 (`floor(log2 p) = 254`) at the 128-bit default needs one repetition, as bn254
+    /// does.
+    #[test]
+    fn bls12_381_yields_a_single_repetition_at_the_default() {
+        let r = logup_soundness_report(FieldConfig::bls12_381(), 128, 1 << 20).unwrap();
+        assert_eq!(r.field_bits, 254);
         assert_eq!(r.repetitions, 1);
     }
 
@@ -2658,7 +2668,7 @@ mod tests {
 mod int_semantics_conformance {
     use mavros_int_semantics::{IntBits, IntOp, Sign, corners, residue};
 
-    use mavros_artifacts::{Bn254, Goldilocks};
+    use mavros_artifacts::Bn254;
 
     use super::{BinaryArithOpKind, FieldConfig, Type, field_constant, symbolic_executor};
 
@@ -2969,15 +2979,15 @@ mod int_semantics_conformance {
         assert_eq!(even.expect_pattern(64), want_even);
     }
 
-    /// Both field casts of a constant answer the model at every corner on both fields. The fold
+    /// Both field casts of a constant answer the model at every corner on every field. The fold
     /// may not decline, so a pattern past the modulus answers its residue.
     #[test]
-    fn the_field_casts_agree_with_the_model_on_both_fields() {
-        check_field_casts::<Bn254>(FieldConfig::bn254());
-        check_field_casts::<Goldilocks>(FieldConfig::goldilocks());
+    fn the_field_casts_agree_with_the_model_on_every_field() {
+        mavros_artifacts::for_each_field!(|F| check_field_casts::<F>());
     }
 
-    fn check_field_casts<F: mavros_artifacts::MavrosField>(field: FieldConfig) {
+    fn check_field_casts<F: mavros_artifacts::MavrosField>() {
+        let field = F::CONFIG;
         use crate::compiler::{
             ssa::hlssa::CastTarget,
             util::test::{element_of, model_field_to_int, model_int_to_field, modulus_of},
@@ -3018,15 +3028,15 @@ mod int_semantics_conformance {
     }
 
     /// Every fold that reads a constant element as its integer agrees with the model at every
-    /// corner on both fields: its bits and bytes, a bit window, an ordering, a division, and an
+    /// corner on every field: its bits and bytes, a bit window, an ordering, a division, and an
     /// unsigned comparison with a pattern past the modulus, which only the magnitudes answer.
     #[test]
-    fn the_element_folds_read_the_canonical_integer_on_both_fields() {
-        check_element_folds::<Bn254>(FieldConfig::bn254());
-        check_element_folds::<Goldilocks>(FieldConfig::goldilocks());
+    fn the_element_folds_read_the_canonical_integer_on_every_field() {
+        mavros_artifacts::for_each_field!(|F| check_element_folds::<F>());
     }
 
-    fn check_element_folds<F: mavros_artifacts::MavrosField>(field: FieldConfig) {
+    fn check_element_folds<F: mavros_artifacts::MavrosField>() {
+        let field = F::CONFIG;
         use num_bigint::BigUint;
         use symbolic_executor::Value as _;
 

@@ -253,6 +253,15 @@ impl FieldRuntimeSymbols {
                 from_limbs: "__goldilocks_from_limbs",
                 to_limbs: "__goldilocks_to_limbs",
             },
+            FieldId::Bls12381 => FieldRuntimeSymbols {
+                mul: "__bls12_381_mul",
+                add: "__bls12_381_add",
+                sub: "__bls12_381_sub",
+                div: "__bls12_381_div",
+                lt: "__bls12_381_lt",
+                from_limbs: "__bls12_381_from_limbs",
+                to_limbs: "__bls12_381_to_limbs",
+            },
         }
     }
 }
@@ -2661,8 +2670,9 @@ mod tests {
     /// traps, so this runs the module on each field, whose elements lower differently.
     #[test]
     fn the_runtime_archive_defines_the_field_entry_points() {
-        the_runtime_archive_defines_the_entry_points_of(FieldConfig::bn254());
-        the_runtime_archive_defines_the_entry_points_of(FieldConfig::goldilocks());
+        for field in crate::compiler::util::test::FIELDS {
+            the_runtime_archive_defines_the_entry_points_of(field);
+        }
     }
 
     fn the_runtime_archive_defines_the_entry_points_of(field: FieldConfig) {

@@ -50,21 +50,14 @@ All of the tests in the repository can be run using `make test`. There are two m
 for Mavros:
 
 - The **functional tests** are encapsulated in a special test driver included in the repository.
-  They are most easily run using `make func-test`.
+  They are most easily run using `make func-test`. This runner executes every test it has discovered
+  on every supported field (BN254, Goldilocks and BLS12-381).
 - The **unit tests** in the codebase can be run simply using `make unit-test`.
 
-The functional runner runs every discovered binary package under both BN254 and Goldilocks.
-`STATUS.md` identifies each row's field and reports a separate success percentage for each field;
-the regression and growth checks compare only matching test/field pairs. Older reports without a
-field column are treated as BN254 baselines. Success percentages count passed or not-applicable
-pipeline stages, excluding intentionally ignored tests. Unsupported Goldilocks frontend and input
-decoding remain visible as failures.
-
-CI runs the two fields as separate parallel corpus jobs. Pass `--field bn254` or
-`--field goldilocks` to run the full corpus for just one field locally. The regression job waits for
-both reports and combines them with
-`test-runner --merge-status STATUS-bn254.md STATUS-goldilocks.md --output STATUS.md`, then uses the
-usual baseline comparisons and result posting. Merging requires both fields and matching test lists.
+`STATUS.md` reports each row's field and a separate success rate per field, and the regression and
+growth checks compare only matching test/field pairs. CI runs each field as a separate parallel job
+and merges the reports with `test-runner --merge-status`, which refuses a missing field or
+mismatched test lists. Pass `--field <id>` to run the full corpus for one field locally.
 
 A package under `noir_failure_tests/` is expected to fail. One the compiler should refuse holds an
 `expected_error.txt` naming the error's text, which the refusal must say on every field; a program
@@ -183,16 +176,16 @@ This works as follows:
    [`inkwell`](https://github.com/TheDan64/inkwell)/LLVM 22), compiling it for the `wasm32` target.
 2. The generated WASM calls a small set of runtime functions that are implemented in the
    [`mavros-wasm-runtime`](../wasm-runtime/) crate and linked into the module: field arithmetic
-   (`__bn254_*` and `__goldilocks_*`), wide-integer helpers (`__int_*`) and the allocator (`malloc`,
-   `free`). It exports `__mavros_field` to ensure that it is not loaded on a host that does not
-   support its field.
+   (`__bn254_*`, `__goldilocks_*` and `__bls12_381_*`), wide-integer helpers (`__int_*`) and the
+   allocator (`malloc`, `free`). It exports `__mavros_field` to ensure that it is not loaded on a
+   host that does not support its field.
 3. A `.wasm.meta.json` sidecar file is written alongside the `.wasm` with the ABI and R1CS layout
    info, so the host knows how to set up the witness generator's inputs and interpret its outputs.
 
 Running with `--emit-wasm` will execute the full compilation pipeline, and _additionally_ emit the
 `mavros_debug/program.wasm` and `mavros_debug/program.wasm.meta.json`. This can be combined with the
-`--emit-llvm` flag to also save the intermediate LLVM IR as an `.ll` file, and with
-`--field goldilocks` to emit a module over Goldilocks.
+`--emit-llvm` flag to also save the intermediate LLVM IR as an `.ll` file, and with `--field` to
+emit a module over another field.
 
 Pass `--include-debug-info` to additionally emit `mavros_debug/program.debug.wasm`. It is a valid,
 standalone WebAssembly debug companion containing the module structure and DWARF custom sections.

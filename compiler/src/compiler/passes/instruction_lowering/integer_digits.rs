@@ -232,9 +232,22 @@ mod tests {
             (128, true, 16),
             (64, false, 100),
         ];
+        let bls12_381 = [
+            (64, false, 64),
+            (64, false, 254),
+            (64, false, 255),
+            (8, false, 255),
+            (254, false, 255),
+            (64, true, 31),
+            (64, true, 32),
+            (300, false, 300),
+            (300, true, 38),
+            (64, false, 400),
+        ];
         for (field, cases) in [
             (FieldConfig::bn254(), &bn254[..]),
             (FieldConfig::goldilocks(), &goldilocks[..]),
+            (FieldConfig::bls12_381(), &bls12_381[..]),
         ] {
             let widest = widest_injective_int_bits(field);
             for &(bits, bytes, count) in cases {
@@ -260,5 +273,8 @@ mod tests {
         let bn254 = FieldConfig::bn254();
         assert_eq!(field_decompositions(bn254, 64, false, 253), vec![253]);
         assert_eq!(field_decompositions(bn254, 64, true, 31), vec![248]);
+        let bls12_381 = FieldConfig::bls12_381();
+        assert_eq!(field_decompositions(bls12_381, 64, false, 254), vec![254]);
+        assert_eq!(field_decompositions(bls12_381, 64, true, 31), vec![248]);
     }
 }

@@ -482,13 +482,12 @@ mod tests {
                 rewriter::{
                     division::EuclideanDivision, product::UnsignedProduct, sign::SignedProduct,
                 },
-                test_utils::bn254,
+                test_utils::FIELDS,
                 types::limb_widths,
             },
         },
         ssa::ValueId,
     };
-    use mavros_artifacts::FieldConfig;
     use mavros_int_semantics::IntBits;
 
     /// Every block of every identity, at every width, groups no more columns
@@ -496,7 +495,7 @@ mod tests {
     /// also where a one-limb factor lowers its degree.
     #[test]
     fn every_block_of_an_identity_fits_an_element_with_its_carry() {
-        for field in [bn254(), FieldConfig::goldilocks()] {
+        for field in FIELDS {
             let id = field.id();
             let injective = widest_injective_int_bits(field);
             let h = witness_limb_bits(field);

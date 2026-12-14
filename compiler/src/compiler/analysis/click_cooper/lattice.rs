@@ -538,10 +538,10 @@ mod tests {
         );
     }
 
-    /// Both field casts are total, so the folder answers every corner on both fields, with the
+    /// Both field casts are total, so the folder answers every corner on every field, with the
     /// model's answer.
     #[test]
-    fn the_field_casts_fold_to_the_reference_model_on_both_fields() {
+    fn the_field_casts_fold_to_the_reference_model_on_every_field() {
         use crate::compiler::util::test::{
             FIELDS, element_of, model_field_to_int, model_int_to_field, modulus_of,
         };
@@ -574,10 +574,10 @@ mod tests {
         }
     }
 
-    /// The folds that read an element as its integer agree with the model at every corner on both
-    /// fields: a bit window, an ordering and a division.
+    /// The folds that read an element as its integer agree with the model at every corner on every
+    /// field: a bit window, an ordering and a division.
     #[test]
-    fn the_element_folds_read_the_canonical_integer_on_both_fields() {
+    fn the_element_folds_read_the_canonical_integer_on_every_field() {
         use num_bigint::BigUint;
 
         use crate::compiler::util::test::{FIELDS, element_of, modulus_of};

@@ -12,7 +12,7 @@ use std::{
 
 use cargo_metadata::MetadataCommand;
 
-use mavros_artifacts::{Bn254, FieldId, Goldilocks, MavrosField, WitnessManifest};
+use mavros_artifacts::{Bls12_381, Bn254, FieldId, Goldilocks, MavrosField, WitnessManifest};
 use mavros_compiler::{
     Project, abi_helpers, api,
     collections::{HashMap, HashSet},

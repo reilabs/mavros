@@ -1,16 +1,14 @@
-//! The single definition of "this `Add`/`Sub`/`Mul` overflows".
+//! When an integer `Add`, `Sub` or `Mul` overflows, and the checks that reject it.
 //!
-//! Noir rejects an overflowing `+`, `-` or `*` in constrained **and** unconstrained code:
-//! `eval_constant_binary_op` reports `Failure` on a result that does not fit the width, and
-//! `brillig_gen` emits an `add_overflow_check` ahead of the operation. Every mavros backend instead
-//! _wraps_ for totality — the VM's `cell_add` masks, LLVM's `add` has no `nsw`, and `hlssa_to_r1cs`
-//! folds with `wrapping_add` — so without this check R1CS and witness generation agree on the same
-//! wrong answer and nothing downstream will notice.
+//! Noir rejects an overflowing `+`, `-` or `*` in both constrained and unconstrained code
+//! (`eval_constant_binary_op`, and the `add_overflow_check` that `brillig_gen` emits). Every Mavros
+//! backend wraps on overflow: the VM masks the result, LLVM's `add` has no `nsw`, and
+//! `hlssa_to_r1cs` folds with `wrapping_add`. Without these checks, R1CS and witness generation
+//! would agree on the same wrong answer, and nothing downstream would catch it.
 //!
-//! `LowerWitnessIntegerArithOps` computes the sum or product in the field and range-checks it back
-//! down to the width, which rejects the same executions by construction rather than by an explicit
-//! comparison. This module is the pure counterpart of that range check: same contract, different
-//! machinery, because a pure operand reaches no constraint at all.
+//! These checks are for pure operands, which reach no constraint. `LowerWitnessIntegerArithOps`
+//! handles witness operands: it computes the result in the field and range-checks it to the width,
+//! which rejects the same executions through a constraint.
 
 use mavros_int_semantics::IntBits;
 
@@ -25,15 +23,11 @@ use crate::compiler::{
     },
 };
 
-/// The width an `Add`/`Sub`/`Mul` is performed at, or `None` for an operand type whose arithmetic
-/// cannot overflow.
+/// The width at which an `Add`, `Sub` or `Mul` on `lhs_type` is performed, or `None` for a type
+/// whose arithmetic cannot overflow.
 ///
-/// This is the overflow counterpart of [`super::shift_guard::shift_operand_bits`], and returns the
-/// width for the same reason: every predicate below is stated against it.
-///
-/// `Field` answers `None` deliberately, and is the one difference from
-/// [`super::divmod_guard::divmod_can_fail`], which accepts it. Field arithmetic **wraps** rather
-/// than failing.
+/// `Field` gives `None`, since field arithmetic is defined modulo the prime. A `Field` division by
+/// zero still fails, so [`super::divmod_guard::divmod_can_fail`] does accept `Field`.
 pub fn overflow_operand_bits(lhs_type: &Type) -> Option<usize> {
     match lhs_type.strip_witness().expr {
         TypeExpr::Int(bits) => Some(bits),
@@ -41,24 +35,19 @@ pub fn overflow_operand_bits(lhs_type: &Type) -> Option<usize> {
     }
 }
 
-/// Whether the range domain **proves** this operation stays inside its width, so the check
-/// [`emit_overflow_cond`] would build is dead and need not be emitted at all.
+/// Whether the range domain proves that the operation stays inside its width, so the check that
+/// [`emit_overflow_cond`] builds can be left out.
 ///
-/// This is the exact complement of that function: it discharges the same condition, computing the
-/// operation's _mathematical_ result interval and asking whether the whole of it is representable.
-/// Ordinary interval arithmetic is enough because `Add`, `Sub` and `Mul` are monotone in each
-/// operand, so the endpoint hull is exact.
+/// It computes the interval of the exact result and asks whether all of it fits the width: in
+/// `[0, 2^bits)` for an unsigned operation, and in `[−2^(bits−1), 2^(bits−1))` for a signed one.
+/// Interval arithmetic is exact here, since the extremes of `Add`, `Sub` and `Mul` over a box of
+/// operands lie at its corners. A ⊥ range answers `false`, as in every other `proves_*` query.
 ///
-/// The reading is chosen by the operation, exactly as the check is: an unsigned `Add` overflows
-/// when the raw sum leaves `[0, 2^bits)`, a signed one when the two's-complement sum leaves
-/// `[−2^(bits−1), 2^(bits−1))`. Note that ⊥ answers `false`, like every other `proves_*` query.
-///
-/// This is a _constraint-eliding_ consumer of the domain, so it inherits the one assumption the
-/// domain cannot discharge itself — the `WriteWitness` hint range that
-/// [`super::divmod_guard::divmod_provably_defined`] spells out. The exposure is narrower here,
-/// because every caller has already established that both operands are **pure**: in constrained
-/// code that means they are compile-time constants, and in unconstrained code no constraint is
-/// being elided at all, only a runtime assert.
+/// Leaving out a check relies on the `WriteWitness` hint range that
+/// [`super::divmod_guard::divmod_provably_defined`] describes. Every caller has established that
+/// both operands are pure, which limits that reliance. Pure operands in constrained code are
+/// compile-time constants, and in unconstrained code the check is a runtime assert that no
+/// constraint depends on.
 pub fn overflow_provably_impossible(
     lhs: &ValueRange,
     rhs: &ValueRange,
@@ -76,7 +65,7 @@ pub fn overflow_provably_impossible(
         ArithGroup::Add => l.add(r),
         ArithGroup::Sub => l.sub(r),
         ArithGroup::Mul => l.mul(r),
-        // A check that is not understood must not be discharged.
+        // Keep the check for any other group.
         _ => return false,
     };
 
@@ -87,10 +76,9 @@ pub fn overflow_provably_impossible(
     }
 }
 
-/// A `u1` that is `1` exactly when `lhs op rhs` leaves the operand width.
+/// Emits a `u1` that is `1` exactly when `lhs op rhs` overflows the width `bits`.
 ///
-/// `wrapped` is the operation's wrapped result, **required for `Add` and `Sub`** and ignored for
-/// `Mul`. Every test is built at `bits` under either reading.
+/// `wrapped` is the wrapped result of the operation. `Add` and `Sub` need it, and `Mul` ignores it.
 ///
 /// # Panics
 ///
@@ -108,7 +96,7 @@ pub fn emit_overflow_cond(
     match (signed, kind.group()) {
         (_, group @ (ArithGroup::Add | ArithGroup::Sub)) => {
             let wrapped = wrapped.expect(
-                "ICE: an add/sub overflow check compares against the operation's own result, so the caller must have emitted it",
+                "ICE: an add/sub overflow check reads the wrapped result, which the caller must emit first",
             );
             if signed {
                 signed_add_sub_overflow(emitter, group, lhs, rhs, wrapped, bits)
@@ -122,7 +110,7 @@ pub fn emit_overflow_cond(
     }
 }
 
-/// Emit `assert(!overflows(lhs, rhs))`, the unguarded form of the check.
+/// Emits `assert(!overflows(lhs, rhs))`, the unguarded form of the check.
 ///
 /// The caller emits the operation and passes its result as `wrapped`.
 ///
@@ -146,11 +134,11 @@ pub fn emit_no_overflow_assert(
     });
 }
 
-/// The unsigned wrap test: the result moved the wrong way along the number line.
+/// The unsigned add and subtract overflow test.
 ///
-/// A sum that wraps lands _below_ the operand it was added to, and a difference that borrows lands
-/// _above_ the one it was subtracted from; neither can happen without leaving the width. One
-/// comparison covers every unsigned width because the wrapped result is already masked to it.
+/// A wrapped sum is less than `lhs` exactly when the addition overflows, and a wrapped difference
+/// is greater than `lhs` exactly when the subtraction borrows. One comparison works at every width,
+/// since `wrapped` is already masked to it.
 fn unsigned_add_sub_overflow(
     emitter: &mut impl HLEmitter,
     group: ArithGroup,
@@ -164,13 +152,12 @@ fn unsigned_add_sub_overflow(
     }
 }
 
-/// The signed wrap test, which is about **sign bits** rather than magnitude.
+/// The signed add and subtract overflow test, which reads only sign bits.
 ///
-/// Two's-complement addition overflows exactly when the operands share a sign and the result does
-/// not; subtraction exactly when they differ in sign and the result differs from the left operand.
-/// Both are the same shape, which is why the two polarities share one instruction sequence: `Add`
-/// wants the negation of `sign_l ^ sign_r` and `Sub` wants that value itself, so both are built and
-/// DCE or SCS reclaims whichever went unused (measured to be true).
+/// A two's-complement sum overflows exactly when the operands have the same sign and the result's
+/// sign differs from `lhs`'s. A difference overflows exactly when the operands' signs differ and
+/// the result's sign differs from `lhs`'s. Both values are emitted, and DCE or SCS removes the one
+/// the operation does not use.
 fn signed_add_sub_overflow(
     emitter: &mut impl HLEmitter,
     group: ArithGroup,
@@ -194,12 +181,12 @@ fn signed_add_sub_overflow(
     }
 }
 
-/// The unsigned multiply test, written **flat**: no branch, and one division.
+/// The unsigned multiply overflow test, with one division and no branch.
 ///
-/// `MAX / rhs < lhs` for a nonzero `rhs`. A zero `rhs` is replaced by `rhs | (rhs == 0)` rather
-/// than branched on, which would add blocks at every multiply. With divisor `1` the test is
-/// `MAX < lhs`, always false, so no `rhs != 0` conjunct is needed; that relies on
-/// [`mul_overflows_nonzero`] using **exactly `MAX`** as its numerator.
+/// It tests `MAX / rhs < lhs`, with a zero `rhs` replaced by `1` through
+/// [`substitute_one_for_zero`]. A branch on `rhs` would add blocks at every multiply. With divisor
+/// `1` the test is `MAX < lhs`, which is always false, so no `rhs != 0` term is needed. This relies
+/// on [`mul_overflows_nonzero`] using exactly `MAX` as its numerator.
 fn unsigned_mul_overflow(
     emitter: &mut impl HLEmitter,
     lhs: ValueId,
@@ -210,10 +197,9 @@ fn unsigned_mul_overflow(
     mul_overflows_nonzero(emitter, lhs, safe_rhs, bits)
 }
 
-/// `value | (value == 0)`: the value itself, or `1` where it is zero.
+/// `value | (value == 0)`, which is `value`, or `1` when `value` is zero.
 ///
-/// The branch-free stand-in for a divisor that must not be zero. See [`unsigned_mul_overflow`] for
-/// why it is an `Or` rather than a `Select` or an `Add`.
+/// It uses no `Select`, for the reason [`abs_as_u`] gives.
 fn substitute_one_for_zero(emitter: &mut impl HLEmitter, value: ValueId, bits: usize) -> ValueId {
     let zero = emitter.int_const(IntBits::zero(bits));
     let is_zero = emitter.eq(value, zero);
@@ -221,21 +207,15 @@ fn substitute_one_for_zero(emitter: &mut impl HLEmitter, value: ValueId, bits: u
     emitter.or(value, bump)
 }
 
-/// `MAX / rhs < lhs`: the unsigned multiply overflow test for a divisor known to be nonzero.
+/// `MAX / rhs < lhs`: the unsigned multiply overflow test for a nonzero `rhs`.
 ///
-/// Shared by the flat form above and by `LowerPureGuards`' guarded lowering, which reaches it on
-/// the arm where it has already branched on `rhs != 0`. Keeping both on one predicate is the point
-/// of this module.
+/// Both [`unsigned_mul_overflow`] and `LowerPureGuards`' guarded lowering use it, the latter on the
+/// arm where `rhs != 0`, so both lowerings share one predicate. `MAX / rhs` rounds down, so it is
+/// the largest `lhs` whose product fits.
 ///
-/// `MAX / rhs` floors, so it is the largest `lhs` whose product still fits, and the test is a
-/// strict `<`.
-///
-/// The numerator being **exactly `MAX`** matters beyond this function: it lets
-/// [`unsigned_mul_overflow`] substitute `1` for a zero divisor and drop the `rhs != 0` conjunct.
-///
-/// `MAX` is [`IntBits::all_ones`] at the operand's width. As a host word it would cap the _check_
-/// at 128 bits while both pure backends multiply well past that, refusing the operation for want
-/// of a constant rather than a lowering.
+/// The numerator must be exactly `MAX`, which [`unsigned_mul_overflow`] relies on. `MAX` is
+/// [`IntBits::all_ones`] at the operand width. A host-word constant would limit the check to 128
+/// bits, while both pure backends multiply at any width.
 pub fn mul_overflows_nonzero(
     emitter: &mut impl HLEmitter,
     lhs: ValueId,
@@ -247,18 +227,18 @@ pub fn mul_overflows_nonzero(
     emitter.ult(limit, lhs)
 }
 
-/// The signed multiply test, flat for the reason [`unsigned_mul_overflow`] is.
+/// The signed multiply overflow test, with no branch for the reason that [`unsigned_mul_overflow`]
+/// gives.
 ///
-/// The product's sign is known before the product is: it is `sign(lhs) ^ sign(rhs)`. That matters
-/// because the signed range is **asymmetric** — `−2^(bits−1)` is representable and `+2^(bits−1)` is
-/// not — so the magnitude bound depends on which way the result points.
+/// The product's sign is `sign(lhs) ^ sign(rhs)`, which is known before the product. The signed
+/// range is asymmetric, since `−2^(bits−1)` fits and `2^(bits−1)` does not, so the bound on the
+/// product's magnitude depends on that sign.
 ///
-/// The zero divisor falls out as it does in [`unsigned_mul_overflow`] for the same reason.
-/// `|rhs| == 0` only when `rhs == 0`, so `rhs` is then non-negative, the product's sign is `lhs`'s,
-/// and the bound `MAX_S + sign(lhs)` is exactly the largest magnitude an operand of that sign can
-/// have — `MAX_S` for a positive `lhs`, `2^(bits−1)` for a negative one, which is `INT_MIN`'s. So
-/// `bound / 1 < |lhs|` is false whatever `lhs` is, which is the right answer for a multiply by
-/// zero.
+/// A zero `|rhs|` is replaced by `1`, as in [`unsigned_mul_overflow`]. `rhs` is then zero, so the
+/// product has the sign of `lhs`, and the bound `MAX_S + sign(lhs)` is the largest magnitude a
+/// value of that sign can have: `MAX_S` for a non-negative `lhs` and `2^(bits−1)` for a negative
+/// one. The test `bound / 1 < |lhs|` is then false for every `lhs`, which is correct for a product
+/// with zero.
 fn signed_mul_overflow(
     emitter: &mut impl HLEmitter,
     lhs: ValueId,
@@ -276,7 +256,7 @@ fn signed_mul_overflow(
     )
 }
 
-/// What [`signed_mul_magnitude_overflows`] needs, decomposed out of a signed multiply's operands.
+/// The operands of a signed multiply, in the form [`signed_mul_magnitude_overflows`] takes.
 pub struct SignedMulOperands {
     /// `|lhs|`, as an unsigned integer of the operand width.
     pub abs_lhs: ValueId,
@@ -284,11 +264,11 @@ pub struct SignedMulOperands {
     /// `|rhs|`, as an unsigned integer of the operand width.
     pub abs_rhs: ValueId,
 
-    /// The product's sign as a `u1`, known before the product is.
+    /// The sign of the product, as a `u1`.
     pub result_sign: ValueId,
 }
 
-/// Split a signed multiply into the magnitudes and result sign its overflow test is stated over.
+/// Splits the operands of a signed multiply into their magnitudes and the sign of the product.
 pub fn signed_mul_operands(
     emitter: &mut impl HLEmitter,
     lhs: ValueId,
@@ -308,14 +288,13 @@ pub fn signed_mul_operands(
     }
 }
 
-/// `(MAX_S + result_sign) / |rhs| < |lhs|`: the signed multiply overflow test for a magnitude known
-/// to be nonzero.
+/// `(MAX_S + result_sign) / |rhs| < |lhs|`: the signed multiply overflow test for a nonzero
+/// `|rhs|`.
 ///
-/// The counterpart of [`mul_overflows_nonzero`], shared with `LowerPureGuards`' guarded lowering on
-/// the same terms. `result_sign` shifts the bound from `2^(bits−1) − 1` to `2^(bits−1)`, which is
-/// the one extra magnitude a negative product may have.
-///
-/// Both operands are absolute values under unsigned opcodes; only the product itself is signed.
+/// It is the signed form of [`mul_overflows_nonzero`], and `LowerPureGuards` shares it in the same
+/// way. A negative product can have a magnitude one larger than a positive one, so a
+/// `result_sign` of `1` raises the bound from `2^(bits−1) − 1` to `2^(bits−1)`. The magnitudes are
+/// compared with unsigned opcodes.
 pub fn signed_mul_magnitude_overflows(
     emitter: &mut impl HLEmitter,
     abs_lhs: ValueId,
@@ -337,19 +316,17 @@ pub fn sign_bit(emitter: &mut impl HLEmitter, value: ValueId, bits: usize) -> Va
     emitter.cast_to(CastTarget::Int(1), sign)
 }
 
-/// The value's magnitude, as an unsigned integer of the same width.
+/// The magnitude of `value`, as an unsigned integer of the same width. `sign_u1` is the sign bit
+/// of `value`.
 ///
-/// `(value ^ mask) + sign`, where `mask` is the sign broadcast across the width: `!value + 1` for a
-/// negative value, and the value itself otherwise. The one case to get right is `INT_MIN`, whose
-/// magnitude `2^(bits−1)` is not representable as a _signed_ value: `!INT_MIN + 1` is exactly that
-/// pattern read unsigned. The addition cannot leave the width, as `!value` is at most
-/// `2^(bits−1) − 1` for a negative value.
+/// It computes `(value ^ mask) + sign`, where `mask` is the sign bit copied across the width. That
+/// is `!value + 1` for a negative value, and `value` otherwise. For `INT_MIN` it gives
+/// `2^(bits−1)`, which fits when read unsigned. The addition cannot overflow, since `!value` is at
+/// most `2^(bits−1) − 1` for a negative value.
 ///
-/// Built from integer operations at the operand's width, so it holds at every width without
-/// lifting into the field. It also avoids `Select`: this runs in unconstrained functions too, and
-/// the AD half of the program keeps a copy of those in which nothing lowers a select.
-///
-/// `sign_u1` is the value's sign bit, which the caller already has.
+/// It uses only integer operations at the operand width, so it holds at every width. It uses no
+/// `Select`, because it also runs in unconstrained functions, and nothing lowers a select in the AD
+/// program's copy of those functions.
 pub fn abs_as_u(
     emitter: &mut impl HLEmitter,
     value: ValueId,
@@ -549,11 +526,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the caller must have emitted it")]
+    #[should_panic(expected = "which the caller must emit first")]
     fn an_add_check_without_the_sum_is_a_compiler_bug() {
         // The add/sub test compares against the operation's result, so it cannot be built without
         // it. Rebuilding the sum here would emit a second copy of an operation the caller owns, so
-        // `None` is refused rather than filled in.
+        // `None` is refused.
         with_emitter(|e| {
             let a = e.int_const(IntBits::one(8));
             let b = e.int_const(IntBits::from_u128(8, 2));

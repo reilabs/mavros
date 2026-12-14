@@ -490,11 +490,11 @@ impl Rewriter<'_> {
 #[cfg(test)]
 mod tests {
     use crate::compiler::passes::wide_witness_ints::test_utils::{
-        bn254, default_and_narrowed_width, forge_hint, is_wrapped_product, limbed_widths,
+        default_and_narrowed_width, forge_hint, is_wrapped_product, limbed_widths,
         operation_accepts, twos_complement,
     };
     use crate::compiler::ssa::hlssa::{BinaryArithOpKind, HLSSA};
-    use mavros_artifacts::{FieldConfig, MavrosField};
+    use mavros_artifacts::MavrosField;
     use num_bigint::{BigInt, BigUint};
     use num_traits::{One, Zero};
 
@@ -502,11 +502,11 @@ mod tests {
     /// narrowed one.
     #[test]
     fn a_signed_product_accepts_only_within_bounds_where_its_guard_holds() {
-        check_signed_product_bounds::<mavros_artifacts::Bn254>(bn254());
-        check_signed_product_bounds::<mavros_artifacts::Goldilocks>(FieldConfig::goldilocks());
+        mavros_artifacts::for_each_field!(|F| check_signed_product_bounds::<F>());
     }
 
-    fn check_signed_product_bounds<F: MavrosField>(field: FieldConfig) {
+    fn check_signed_product_bounds<F: MavrosField>() {
+        let field = F::CONFIG;
         let id = field.id();
         for limb_bits in default_and_narrowed_width(field) {
             for bits in limbed_widths(field) {
@@ -514,15 +514,7 @@ mod tests {
                     for (guard, expected) in [(None, fits), (Some(true), fits), (Some(false), true)]
                     {
                         assert_eq!(
-                            signed_product_accepts::<F>(
-                                field,
-                                limb_bits,
-                                bits,
-                                &a,
-                                &b,
-                                guard,
-                                |_| {}
-                            ),
+                            signed_product_accepts::<F>(limb_bits, bits, &a, &b, guard, |_| {}),
                             expected,
                             "{id:?} int{bits} at a {limb_bits}-bit limb: {a} · {b}, guard {guard:?}"
                         );
@@ -536,20 +528,18 @@ mod tests {
     /// limb and a narrowed one.
     #[test]
     fn a_signed_product_refuses_a_forged_answer() {
-        check_a_signed_product_refuses_a_forged_answer::<mavros_artifacts::Bn254>(bn254());
-        check_a_signed_product_refuses_a_forged_answer::<mavros_artifacts::Goldilocks>(
-            FieldConfig::goldilocks(),
-        );
+        mavros_artifacts::for_each_field!(|F| check_a_signed_product_refuses_a_forged_answer::<F>());
     }
 
-    fn check_a_signed_product_refuses_a_forged_answer<F: MavrosField>(field: FieldConfig) {
+    fn check_a_signed_product_refuses_a_forged_answer<F: MavrosField>() {
+        let field = F::CONFIG;
         let id = field.id();
         for limb_bits in default_and_narrowed_width(field) {
             for bits in limbed_widths(field) {
                 let (a, b) = (BigInt::from(-3), BigInt::from(5));
                 let honest_product = twos_complement(bits, &(&a * &b));
                 let accepts = |answer: &BigUint| {
-                    signed_product_accepts::<F>(field, limb_bits, bits, &a, &b, None, |ssa| {
+                    signed_product_accepts::<F>(limb_bits, bits, &a, &b, None, |ssa| {
                         forge_hint(ssa, bits, answer, is_wrapped_product(bits))
                     })
                 };
@@ -571,7 +561,6 @@ mod tests {
     /// under a guard that is on or off where `guard` is given, with `forge` applied to the
     /// witness-spilled program.
     fn signed_product_accepts<F: MavrosField>(
-        field: FieldConfig,
         limb_bits: usize,
         bits: usize,
         a: &BigInt,
@@ -580,7 +569,6 @@ mod tests {
         forge: impl FnOnce(&mut HLSSA),
     ) -> bool {
         operation_accepts::<F>(
-            field,
             limb_bits,
             BinaryArithOpKind::SMul,
             bits,
