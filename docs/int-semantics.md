@@ -22,11 +22,8 @@ upstream, and the expanded integer types allowed by the frontend Mavros is paire
 slices, tuples, references, globals, function arguments, and so on are all supported just as for the
 native integers.
 
-That said, there are currently a few small limits, most of which we hope to lift in future:
+That said, there is currently one limit, which we hope to lift in future:
 
-- **Field Casts:** `as` between `Field` and an integer is a compile-time error. The frontend refuses
-  it by design, and a program writes one of the conversions listed under
-  [Field Semantics](./field-agnosticism.md#field-semantics).
 - **Wide Integers and WASM:** Currently the WASM runner places limits on the number of locals that a
   function can host, as well as the stack size, so functions using extremely wide integers may fail
   to compile at the moment.
@@ -44,11 +41,14 @@ widths. In particular, the following all hold.
   `144`), and `>>` is arithmetic for a signed reading and logical for an unsigned one. The amount
   has the shifted value's type.
 - **Casts** between integers keep the low bits when narrowing and sign-extend a signed source when
-  widening. Conversions between an integer and a `Field` are described under
-  [Field Semantics](./field-agnosticism.md#field-semantics).
+  widening.
 - **A rejection is a runtime failure**, not a compile error: an unsatisfiable constraint or a
   witness-generation trap. A failing operation is never removed as dead code, and unconstrained code
   follows the same rules.
+
+The frontend requires an explicit conversion between an integer and a `Field`. Only a non-negative
+`Field` literal that fits the target integer type may use `as` for this conversion. See
+[Field Semantics](./field-agnosticism.md#field-semantics).
 
 ## For Developers
 

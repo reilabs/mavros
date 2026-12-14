@@ -276,22 +276,6 @@ fn a_witnessed_element_decomposes_into_its_bytes_in_either_order() {
     }
 }
 
-/// The line of the `static_assert` opening `to_le_bytes` in the standard library's `field/mod.nr`.
-fn to_le_bytes_assertion_line() -> u64 {
-    let (_, source) = noirc_driver::stdlib_paths_with_source()
-        .into_iter()
-        .find(|(path, _)| path.ends_with("field/mod.nr"))
-        .unwrap();
-    let mut lines = source.lines().zip(1..);
-    lines
-        .find(|(line, _)| line.contains("fn to_le_bytes"))
-        .unwrap();
-    let (_, number) = lines
-        .find(|(line, _)| line.contains("static_assert"))
-        .unwrap();
-    number
-}
-
 /// An unconstrained byte decomposition into more bytes than a field element holds compiles on
 /// every field, and fails at the standard library's `static_assert` on the byte count.
 #[test]
@@ -321,13 +305,13 @@ fn to_le_bytes_past_the_element_compiles_and_fails_at_its_bound() {
             panic!("{:?}: 40 bytes are past every field's element", F::ID);
         };
         // The trap carries no message, so its innermost frame tells the byte-count assertion from
-        // any other failure: the `static_assert` opening `to_le_bytes` in the standard library's
-        // `field/mod.nr`.
+        // any other failure: the `static_assert` opening `to_le_bytes`, at line 96 of the pinned
+        // standard library's `field/mod.nr`.
         let frame = error.stack_trace().first();
         assert!(
             frame.is_some_and(|frame| frame.function.starts_with("to_le_bytes")
                 && frame.location.file.ends_with("field/mod.nr")
-                && frame.location.line == to_le_bytes_assertion_line()),
+                && frame.location.line == 96),
             "{:?}: {error:?}",
             F::ID
         );

@@ -16,7 +16,7 @@ fn apply_n_times(f: fn(Field) -> Field, x: Field, n: u32) -> Field {
     acc
 }
 
-fn main(x: u8, y: u8, expected_dot: pub u8) {
+fn main(x: u8, y: u8) {
     let x = Field::from(x);
     let y = Field::from(y);
 

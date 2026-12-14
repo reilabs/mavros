@@ -47,9 +47,9 @@ fn fibonacci(x: u32) -> u32 {
 fn nonrecursive_fold_is_also_refused() {
     assert_refused(
         FieldConfig::bn254(),
-        r#"fn main(x: u8) { assert(folded(x) == x); }
+        r#"fn main(x: u8) { assert(folded(Field::from(x)) == Field::from(x)); }
 #[fold]
-fn folded(x: u8) -> u8 { x }
+fn folded(x: Field) -> Field { x }
 "#,
         "#[fold] attribute on function folded is not supported",
     );

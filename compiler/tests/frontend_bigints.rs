@@ -1,6 +1,6 @@
 mod common;
 
-use mavros_artifacts::{Bn254, FieldConfig, Goldilocks};
+use mavros_artifacts::{Bn254, FieldConfig, Goldilocks, MavrosField};
 use mavros_compiler::{abi_helpers, api, compiler::codegen::CodeGenOptions, driver::Error};
 
 /// Exercise source parsing, monomorphization, input decoding, witness generation and R1CS.
@@ -246,9 +246,9 @@ fn field_cast_differential(
 
 /// `source` is refused where its lane asserts: at compile time for a constant, by witness
 /// generation or the constraints otherwise.
-fn assert_cast_refused(lane: CastLane, source: &str, inputs: &str) {
+fn assert_cast_refused<F: MavrosField>(lane: CastLane, source: &str, inputs: &str) {
     let dir = common::noir_project(source);
-    let compiled = api::compile_to_r1cs::<Bn254>(dir.path().to_path_buf(), false);
+    let compiled = api::compile_to_r1cs::<F>(dir.path().to_path_buf(), false);
     if let CastLane::Constant = lane {
         let error = compiled.err().unwrap_or_else(|| panic!("{source}"));
         assert!(
@@ -317,7 +317,7 @@ fn field_casts_agree_with_noirs_comptime_interpreter() {
     for ty in ["u8", "i64", "u256"] {
         for lane in LANES {
             let (source, inputs) = field_cast_differential(ty, &values, 1, &[lane]);
-            assert_cast_refused(lane, &source, &inputs);
+            assert_cast_refused::<Bn254>(lane, &source, &inputs);
         }
     }
 }
@@ -568,7 +568,7 @@ fn frontend_refuses_a_cast_between_field_and_an_integer() {
     for field in [FieldConfig::bn254(), FieldConfig::goldilocks()] {
         for (source, expected) in [
             (
-                "fn main(x: u8) { let _ = x as Field; }",
+                "fn main() { let _ = 2u8 as Field; }",
                 "Cannot cast `u8` as `Field`",
             ),
             (
@@ -614,12 +614,15 @@ fn field_from_takes_only_the_types_with_an_impl_on_the_field() {
         }
     }
 
-    // Each type's largest value, which a conversion that drops or sign-extends a bit changes.
+    // Each integer type's largest value, which a conversion that drops or sign-extends a bit
+    // changes, and both values of a `bool`.
     common::check_both_fields(
-        "fn main(a: u8, b: u16, c: u32) -> pub [bool; 3] {
-            [Field::from(a) == 255, Field::from(b) == 65535, Field::from(c) == 4294967295]
+        "fn main(a: u8, b: u16, c: u32, d: bool, e: bool) -> pub [bool; 5] {
+            [Field::from(a) == 255, Field::from(b) == 65535, Field::from(c) == 4294967295,
+             Field::from(d) == 1, Field::from(e) == 0]
         }",
-        "a = 255\nb = 65535\nc = 4294967295\nreturn = [true, true, true]",
+        "a = 255\nb = 65535\nc = 4294967295\nd = true\ne = false\n\
+         return = [true, true, true, true, true]",
     );
     common::check::<Bn254>(
         "fn main(a: u64, b: u128) -> pub [bool; 2] {
@@ -641,6 +644,11 @@ const FIVE_PAST_GOLDILOCKS: &str = "36893488138829168647";
 /// signed one as its bit pattern. Out of the field, `unsafe_from` keeps the element's low bits.
 #[test]
 fn unsafe_from_wraps_across_the_field_boundary() {
+    check_unsafe_from_wraps::<Bn254>(FIVE_PAST_BN254);
+    check_unsafe_from_wraps::<Goldilocks>(FIVE_PAST_GOLDILOCKS);
+}
+
+fn check_unsafe_from_wraps<F: MavrosField>(five_past: &str) {
     let source = |past: &str| {
         format!(
             "use std::convert::UnsafeFrom;
@@ -654,16 +662,17 @@ fn unsafe_from_wraps_across_the_field_boundary() {
             }}"
         )
     };
-    let inputs = |past: &str| format!("x = '{past}'\nn = -1\nreturn = [4, -128]");
-    common::check::<Bn254>(&source(FIVE_PAST_BN254), &inputs(FIVE_PAST_BN254));
-    common::check::<Goldilocks>(&source(FIVE_PAST_GOLDILOCKS), &inputs(FIVE_PAST_GOLDILOCKS));
+    common::check::<F>(
+        &source(five_past),
+        &format!("x = '{five_past}'\nn = -1\nreturn = [4, -128]"),
+    );
 
     // Each assertion is reached: a value next to the one it holds for is refused.
-    let six_past = (FIVE_PAST_BN254.parse::<num_bigint::BigUint>().unwrap() + 1u8).to_string();
-    assert_cast_refused(CastLane::Constant, &source(&six_past), "");
-    let program = source(FIVE_PAST_BN254);
-    for (x, n) in [(six_past.as_str(), -1), (FIVE_PAST_BN254, -2)] {
-        assert_cast_refused(
+    let six_past = (five_past.parse::<num_bigint::BigUint>().unwrap() + 1u8).to_string();
+    assert_cast_refused::<F>(CastLane::Constant, &source(&six_past), "");
+    let program = source(five_past);
+    for (x, n) in [(six_past.as_str(), -1), (five_past, -2)] {
+        assert_cast_refused::<F>(
             CastLane::Witnessed,
             &program,
             &format!("x = '{x}'\nn = {n}"),

@@ -1,11 +1,13 @@
+use std::convert::UnsafeFrom;
+
 unconstrained fn sqrt(x: Field) -> Field {
-    let mut i: u32 = 0;
+    let mut i: u64 = 0;
     let mut sq: Field = 0;
     while (sq != x) {
         i = i + 1;
-        sq = Field::from(i) * Field::from(i);
+        sq = Field::unsafe_from(i) * Field::unsafe_from(i);
     }
-    Field::from(i)
+    Field::unsafe_from(i)
 }
 
 fn main(x: u8) {

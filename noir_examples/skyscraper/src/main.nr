@@ -1,6 +1,6 @@
 use skyscraper_noir::compress;
 
-fn main(x: u32, z: pub u32) {
+fn main(x: u32) {
   let x = Field::from(x);
 
   let mut r = x;

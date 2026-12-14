@@ -1,7 +1,7 @@
 use crate::utils::split_bits;
 use std::convert::UnsafeFrom;
 
-use crate::constants::{TWO_POW_120, TWO_POW_126, TWO_POW_246};
+use crate::constants::{TWO_POW_120_FIELD, TWO_POW_126, TWO_POW_246};
 use crate::fns::{
     constrained_ops::validate_quotient_in_range, unconstrained_helpers::__barrett_reduction,
 };
@@ -69,7 +69,7 @@ unconstrained fn compute_quadratic_expression_with_borrow_flags<let N: u32, let 
     let mut borrow_flags: [Field; 2 * N - 2] = [0; 2 * N - 2];
     let borrow_shift: Field = TWO_POW_246; // 2^{246}
     let borrow_carry: Field = TWO_POW_126; // 2^{246 - 120} = 2^{126}
-    let downshift: Field = 1 / Field::from(TWO_POW_120);
+    let downshift: Field = 1 / TWO_POW_120_FIELD;
 
     // determine whether we need to borrow from more significant limbs.
     // initial limb is "simple" comparison operation

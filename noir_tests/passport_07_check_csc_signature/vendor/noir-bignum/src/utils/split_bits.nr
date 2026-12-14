@@ -1,11 +1,11 @@
-use crate::constants::TWO_POW_120;
+use crate::constants::{TWO_POW_120, TWO_POW_120_FIELD};
 use std::convert::UnsafeFrom;
 
 unconstrained fn split_120_bits(mut x: Field) -> (u128, u128) {
     // Here we're taking advantage of truncating 128 bit limbs from the input field
     // and then subtracting them from the input such that the field division is equivalent to integer division.
     let low = u128::unsafe_from(x) % TWO_POW_120;
-    let high = u128::unsafe_from((x - Field::from(low)) / Field::from(TWO_POW_120));
+    let high = u128::unsafe_from((x - Field::from(low)) / TWO_POW_120_FIELD);
     (low, high)
 }
 

@@ -1,4 +1,5 @@
 fn main(flag: u8, x: u8, y: u8) {
+    let flag = Field::from(flag);
     let x = Field::from(x);
     let y = Field::from(y);
 

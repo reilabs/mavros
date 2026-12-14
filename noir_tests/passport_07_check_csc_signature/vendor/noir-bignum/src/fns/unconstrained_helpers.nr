@@ -1,4 +1,4 @@
-use crate::constants::{TWO_POW_119, TWO_POW_120};
+use crate::constants::{TWO_POW_119, TWO_POW_120, TWO_POW_120_FIELD};
 use crate::fns::unconstrained_ops::{__add, __gte, __mul, __neg, __one, __pow};
 use crate::params::BigNumParams as P;
 use crate::utils::msb::get_msb;
@@ -10,10 +10,10 @@ pub(crate) unconstrained fn __from_field<let N: u32>(field: Field) -> [u128; N] 
     let x_first_u128 = u128::unsafe_from(x);
     let first: u128 = x_first_u128 % TWO_POW_120;
     // this becomes the same as a integer division because we're removing the remainder
-    x = (x - Field::from(first)) / Field::from(TWO_POW_120);
+    x = (x - Field::from(first)) / TWO_POW_120_FIELD;
     let x_second_u128 = u128::unsafe_from(x);
     let second = x_second_u128 % TWO_POW_120;
-    x = (x - Field::from(second)) / Field::from(TWO_POW_120);
+    x = (x - Field::from(second)) / TWO_POW_120_FIELD;
     let x_third_u128 = u128::unsafe_from(x);
     let third = x_third_u128 % TWO_POW_120;
     let mut result: [u128; N] = [0; N];

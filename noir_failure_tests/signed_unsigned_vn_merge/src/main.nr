@@ -10,11 +10,12 @@ use std::convert::UnsafeFrom;
 // the unsigned form into the signed one deletes the unsigned overflow check outright.
 //
 // Each pair below is a signed operation and an unsigned one over operands the analyses see as
-// equal: `i8::unsafe_from(x)` and `u8::unsafe_from(x)` are the same expression (both are a
-// `bit_range` and a cast to `int8` over the same input, since an HLSSA integer type carries no
-// sign), and the literal `10` is one interned `Constant::Int(8, 10)` whichever way it is read.
-// Only the unsigned half of each pair fails; the signed half is there purely to be congruent
-// with it.
+// equal: `i8::unsafe_from(x)` and `u8::unsafe_from(x)` are the same expression (each is one cast
+// to `int8` of the same input, since an HLSSA integer type carries no sign, and the bit window
+// that truncates the element is put in front of the cast only later, by
+// `LowerWitnessNarrowingCast`), and the literal `10` is one interned `Constant::Int(8, 10)`
+// whichever way it is read. Only the unsigned half of each pair fails; the signed half is there
+// purely to be congruent with it.
 //
 // This is an execution_failure test, so the assertion that matters is the one the harness
 // makes: the program must be rejected. What makes it load-bearing is that it was *accepted*

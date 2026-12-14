@@ -1,4 +1,5 @@
 fn main(w: u8, i: u32, expected: pub u8) {
+    let w = Field::from(w);
     let expected = Field::from(expected);
 
     let mut x = 3;

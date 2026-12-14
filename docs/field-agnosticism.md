@@ -52,14 +52,19 @@ The `Field` type in Mavros has the following semantics regardless of which field
 - **Literals:** All `Field` literals must be below the modulus. A literal at or above the modulus
   results in a compile-time error. A negative literal `-n` is `p - n`, so has a value that changes
   based on the configured field.
-- **Casts _to_ `Field`:** The frontend refuses `as` from an integer into `Field`, so a program names
-  the conversion it wants. An integer literal is exempt: `2 as Field` compiles. `Field::from` is
-  exact, and the standard library has it for `u8`, `u16` and `u32` on every field, and for `u64` and
-  `u128` only where the field holds them injectively: on `bn254`, but not on `goldilocks`.
-  `Field::unsafe_from`, from `std::convert::UnsafeFrom`, reduces an integer of any type modulo the
-  field's prime, reading a signed integer as its bit pattern. `Field::try_from`, from
-  `std::convert::TryFrom`, is `None` for a negative value and for one at or above the modulus.
-- **Casts _from_ `Field`:** The frontend refuses `as` out of `Field` too. An integer type's
+- **Casts _to_ `Field`:** The frontend refuses `as` from an integer type into `Field`, so a program
+  names the conversion it wants. A literal of an integer type is refused like any other integer:
+  `2u8 as Field` does not compile. A literal with no type of its own is already a `Field`, so
+  `2 as Field` casts nothing. `Field::from` is exact, and the standard library has it for `bool`,
+  `u8`, `u16` and `u32` on every field, and for `u64` and `u128` only where the field holds them
+  injectively: on `bn254`, but not on `goldilocks`. `Field::unsafe_from`, from
+  `std::convert::UnsafeFrom`, reduces an integer of any type modulo the field's prime, reading a
+  signed integer as its bit pattern. `Field::try_from`, from `std::convert::TryFrom`, is `None` for
+  a negative value and for one at or above the modulus.
+- **Casts _from_ `Field`:** Converting a field element to an integer requires `try_from` or
+  `unsafe_from` in every crate. The standard library implements these conversions through builtins.
+  A non-negative `Field` literal may also use `as` to convert to an integer type that holds its
+  value. For example, `5 as u8` compiles, and `256 as u8` and `-1 as i8` do not. An integer type's
   `unsafe_from` keeps the low bits of the element's canonical value, so the answer may depend on the
   field, and its `try_from` is `None` for an element the type cannot hold.
 - **Bit and Byte Decompositions:** The decompositions of a `Field` are _at most_ as wide as the

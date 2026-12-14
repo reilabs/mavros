@@ -13,6 +13,7 @@ use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
 pub mod constants {
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
     pub(crate) global TWO_POW_120: u128 = 0x1000000000000000000000000000000;
+    pub(crate) global TWO_POW_120_FIELD: Field = Field::from(TWO_POW_120);
     pub(crate) global TWO_POW_126: Field = 0x40000000000000000000000000000000;
     pub(crate) global TWO_POW_246: Field =
         0x40000000000000000000000000000000000000000000000000000000000000;
@@ -44,11 +45,11 @@ pub mod utils {
     pub mod split_bits {
         use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
         use crate::convert::UnsafeFrom;
-        use crate::mavros::vendor::bignum::constants::TWO_POW_120;
+        use crate::mavros::vendor::bignum::constants::{TWO_POW_120, TWO_POW_120_FIELD};
 
         pub(crate) unconstrained fn __split_120_bits(mut x: Field) -> (u128, Field) {
             let low: u128 = u128::unsafe_from(x) % TWO_POW_120;
-            let high: Field = ((x - Field::from(low)) / Field::from(TWO_POW_120));
+            let high: Field = ((x - Field::from(low)) / TWO_POW_120_FIELD);
             (low, high)
         }
 
@@ -271,7 +272,7 @@ pub mod fns {
 
         use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
         use crate::convert::UnsafeFrom;
-        use crate::mavros::vendor::bignum::constants::TWO_POW_120;
+        use crate::mavros::vendor::bignum::constants::TWO_POW_120_FIELD;
 
         use crate::mavros::vendor::bignum::fns::{
             expressions::evaluate_quadratic_expression,
@@ -294,9 +295,9 @@ pub mod fns {
             let mut r: Field = 0;
             let mut modulus_mod_p: Field = 0;
             for i in 0..N {
-                l *= Field::from(TWO_POW_120);
-                r *= Field::from(TWO_POW_120);
-                modulus_mod_p *= Field::from(TWO_POW_120);
+                l *= TWO_POW_120_FIELD;
+                r *= TWO_POW_120_FIELD;
+                modulus_mod_p *= TWO_POW_120_FIELD;
 
                 l += Field::from(lhs[N - i - 1]);
                 r += Field::from(rhs[N - i - 1]);
@@ -360,13 +361,13 @@ pub mod fns {
         ) -> [u128; N] {
             let mut result: [u128; N] = [0; N];
             let limb_0: Field =
-                Field::from(lhs[0]) - Field::from(rhs[0]) + (borrow_flags[0] as Field) * Field::from(TWO_POW_120);
+                Field::from(lhs[0]) - Field::from(rhs[0]) + (borrow_flags[0] as Field) * TWO_POW_120_FIELD;
             limb_0.assert_max_bit_size::<128>();
             result[0] = u128::unsafe_from(limb_0);
 
             for i in 1..N - 1 {
                 let limb_i: Field = Field::from(lhs[i]) - Field::from(rhs[i])
-                    + (borrow_flags[i] as Field) * Field::from(TWO_POW_120)
+                    + (borrow_flags[i] as Field) * TWO_POW_120_FIELD
                     - (borrow_flags[i - 1] as Field);
                 limb_i.assert_max_bit_size::<128>();
                 result[i] = u128::unsafe_from(limb_i);
@@ -395,8 +396,8 @@ pub mod fns {
             // Compute first limb
             let limb_0: Field = Field::from(lhs[0]) - Field::from(rhs[0])
                 + Field::from(addend[0])
-                + (borrow_flags[0] as Field) * Field::from(TWO_POW_120)
-                - (carry_flags[0] as Field) * Field::from(TWO_POW_120);
+                + (borrow_flags[0] as Field) * TWO_POW_120_FIELD
+                - (carry_flags[0] as Field) * TWO_POW_120_FIELD;
             limb_0.assert_max_bit_size::<128>();
             result[0] = u128::unsafe_from(limb_0);
 
@@ -404,8 +405,8 @@ pub mod fns {
             for i in 1..N - 1 {
                 let limb_i: Field = Field::from(lhs[i]) - Field::from(rhs[i])
                     + Field::from(addend[i])
-                    + (borrow_flags[i] as Field) * Field::from(TWO_POW_120)
-                    - (carry_flags[i] as Field) * Field::from(TWO_POW_120)
+                    + (borrow_flags[i] as Field) * TWO_POW_120_FIELD
+                    - (carry_flags[i] as Field) * TWO_POW_120_FIELD
                     - (borrow_flags[i - 1] as Field)
                     + (carry_flags[i - 1] as Field);
                 limb_i.assert_max_bit_size::<128>();
@@ -439,8 +440,8 @@ pub mod fns {
 
             // Compute first limb
             let limb_0: Field = Field::from(lhs[0]) + Field::from(rhs[0]) - Field::from(subtrahend[0])
-                + (borrow_flags[0] as Field) * Field::from(TWO_POW_120)
-                - (carry_flags[0] as Field) * Field::from(TWO_POW_120);
+                + (borrow_flags[0] as Field) * TWO_POW_120_FIELD
+                - (carry_flags[0] as Field) * TWO_POW_120_FIELD;
             limb_0.assert_max_bit_size::<128>();
             result[0] = u128::unsafe_from(limb_0);
 
@@ -450,8 +451,8 @@ pub mod fns {
                     - Field::from(subtrahend[i])
                     - (borrow_flags[i - 1] as Field)
                     + (carry_flags[i - 1] as Field)
-                    + (borrow_flags[i] as Field) * Field::from(TWO_POW_120)
-                    - (carry_flags[i] as Field) * Field::from(TWO_POW_120);
+                    + (borrow_flags[i] as Field) * TWO_POW_120_FIELD
+                    - (carry_flags[i] as Field) * TWO_POW_120_FIELD;
                 limb_i.assert_max_bit_size::<128>();
                 result[i] = u128::unsafe_from(limb_i);
             }
@@ -483,10 +484,10 @@ pub mod fns {
 
             let mut p_minus_self: [Field; N] = [0; N];
             p_minus_self[0] = Field::from(modulus[0]) - Field::from(val[0])
-                + (borrow_flags[0] as Field) * Field::from(TWO_POW_120);
+                + (borrow_flags[0] as Field) * TWO_POW_120_FIELD;
             for i in 1..N - 1 {
                 p_minus_self[i] = Field::from(modulus[i]) - Field::from(val[i])
-                    + (borrow_flags[i] as Field) * Field::from(TWO_POW_120)
+                    + (borrow_flags[i] as Field) * TWO_POW_120_FIELD
                     - (borrow_flags[i - 1] as Field);
             }
             p_minus_self[N - 1] =
@@ -895,7 +896,7 @@ pub mod fns {
         use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
         use crate::mavros::vendor::bignum::utils::split_bits;
 
-        use crate::mavros::vendor::bignum::constants::{TWO_POW_120, TWO_POW_126, TWO_POW_246};
+        use crate::mavros::vendor::bignum::constants::{TWO_POW_120_FIELD, TWO_POW_126, TWO_POW_246};
 
         use crate::mavros::vendor::bignum::fns::constrained_ops::{validate_in_range, validate_quotient_in_range};
         use crate::mavros::vendor::bignum::fns::unconstrained_helpers::__barrett_reduction;
@@ -964,7 +965,7 @@ pub mod fns {
             let mut borrow_flags: [bool; N - 1] = [false; N - 1];
             let borrow_shift: Field = TWO_POW_246; // 2^{246}
             let borrow_carry: Field = TWO_POW_126; // 2^{126} = 2^{246 - 120}
-            let downshift_120: Field = 1 / Field::from(TWO_POW_120);
+            let downshift_120: Field = 1 / TWO_POW_120_FIELD;
 
             // determine whether we need to borrow from more significant limbs.
             // initial limb is "simple" comparison operation
@@ -1208,7 +1209,7 @@ pub mod fns {
         }
 
         fn validate_expression_is_zero<let N: u32>(mut limbs: [Field; N]) {
-            let hi_shift: Field = Field::from(TWO_POW_120);
+            let hi_shift: Field = TWO_POW_120_FIELD;
             let hi_downshift: Field = 1 / hi_shift;
             for i in 0..N - 1 {
                 limbs[i] *= hi_downshift;

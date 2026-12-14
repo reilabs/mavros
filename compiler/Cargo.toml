@@ -12,7 +12,7 @@ mavros-vm.workspace = true
 mavros-wasm-layout.workspace = true
 
 # The Noir crates that the compiler depends on (worldfnd/noir provekit-v2).
-# Keep every crate pinned to the same revision for wide-integer frontend support.
+# Keep every crate pinned to the same revision.
 acvm = { git = "https://github.com/worldfnd/noir.git", rev = "8276827cd05ebcd3cb9819e6211b56ab8a7644dd", package = "acvm" }
 fm = { git = "https://github.com/worldfnd/noir.git", rev = "8276827cd05ebcd3cb9819e6211b56ab8a7644dd", package = "fm" }
 nargo = { git = "https://github.com/worldfnd/noir.git", rev = "8276827cd05ebcd3cb9819e6211b56ab8a7644dd", package = "nargo" }

@@ -1,4 +1,4 @@
-use crate::constants::TWO_POW_120;
+use crate::constants::{TWO_POW_120, TWO_POW_120_FIELD};
 use crate::fns::{
     expressions::evaluate_quadratic_expression,
     unconstrained_helpers::{
@@ -56,8 +56,8 @@ pub(crate) fn limbs_to_field<let N: u32, let MOD_BITS: u32>(
         // validate_in_range::<N, 254>(limbs);
         (
             Field::from(limbs[0])
-                + Field::from(limbs[1]) * Field::from(TWO_POW_120)
-                + Field::from(limbs[2]) * Field::from(TWO_POW_120) * Field::from(TWO_POW_120)
+                + Field::from(limbs[1]) * TWO_POW_120_FIELD
+                + Field::from(limbs[2]) * TWO_POW_120_FIELD * TWO_POW_120_FIELD
         )
     }
 }
@@ -106,7 +106,6 @@ pub(crate) fn from_field<let N: u32, let MOD_BITS: u32>(
         }
 
         // validate the limbs sum up to the field value
-        let TWO_POW_120_FIELD = Field::from(TWO_POW_120);
         let field_val = if N < 2 {
             Field::from(result[0])
         } else if N == 2 {
@@ -258,9 +257,9 @@ pub(crate) fn assert_is_not_equal<let N: u32, let MOD_BITS: u32>(
     let mut r: Field = 0;
     let mut modulus_mod_n: Field = 0;
     for i in 0..N {
-        l *= Field::from(TWO_POW_120);
-        r *= Field::from(TWO_POW_120);
-        modulus_mod_n *= Field::from(TWO_POW_120);
+        l *= TWO_POW_120_FIELD;
+        r *= TWO_POW_120_FIELD;
+        modulus_mod_n *= TWO_POW_120_FIELD;
         l += Field::from(lhs[N - i - 1]);
         r += Field::from(rhs[N - i - 1]);
         modulus_mod_n += Field::from(params.modulus[N - i - 1]);
@@ -303,10 +302,10 @@ pub(crate) fn validate_in_field<let N: u32, let MOD_BITS: u32>(
         p_minus_self[i] = (Field::from(modulus[i]) - Field::from(val[i]));
     }
     let borrow_flags = unsafe { __validate_in_field_compute_borrow_flags(params, val) };
-    p_minus_self[0] += (borrow_flags[0] as Field * Field::from(TWO_POW_120));
+    p_minus_self[0] += (borrow_flags[0] as Field * TWO_POW_120_FIELD);
     for i in 1..N - 1 {
         p_minus_self[i] +=
-            (borrow_flags[i] as Field * Field::from(TWO_POW_120) - borrow_flags[i - 1] as Field);
+            (borrow_flags[i] as Field * TWO_POW_120_FIELD - borrow_flags[i - 1] as Field);
     }
     p_minus_self[N - 1] -= (borrow_flags[N - 2] as Field);
     validate_in_range::<_, _, MOD_BITS>(p_minus_self);
@@ -414,7 +413,7 @@ pub(crate) fn add<let N: u32, let MOD_BITS: u32>(
         let result_limb = Field::from(lhs[0]) + Field::from(rhs[0])
             - Field::from(subtrahend[0])
             - Field::from(result[0])
-            + borrow_sub_carry * Field::from(TWO_POW_120);
+            + borrow_sub_carry * TWO_POW_120_FIELD;
         assert(result_limb == 0);
         for i in 1..N - 1 {
             let prev_borrow_sub_carry = borrow_flags[i - 1] as Field - carry_flags[i - 1] as Field;
@@ -423,7 +422,7 @@ pub(crate) fn add<let N: u32, let MOD_BITS: u32>(
                 - Field::from(subtrahend[i])
                 - Field::from(result[i])
                 - prev_borrow_sub_carry
-                + borrow_sub_carry * Field::from(TWO_POW_120);
+                + borrow_sub_carry * TWO_POW_120_FIELD;
             assert(result_limb == 0);
         }
         let borrow_sub_carry = borrow_flags[N - 2] as Field - carry_flags[N - 2] as Field;
@@ -462,7 +461,7 @@ pub(crate) fn sub<let N: u32, let MOD_BITS: u32>(
         }
 
         let borrow_sub_carry = borrow_flags[0] as Field - carry_flags[0] as Field;
-        let result_limb = borrow_sub_carry * Field::from(TWO_POW_120)
+        let result_limb = borrow_sub_carry * TWO_POW_120_FIELD
             + Field::from(addend[0])
             + Field::from(lhs[0])
             - Field::from(rhs[0])
@@ -471,7 +470,7 @@ pub(crate) fn sub<let N: u32, let MOD_BITS: u32>(
         for i in 1..N - 1 {
             let prev_borrow_sub_carry = borrow_flags[i - 1] as Field - carry_flags[i - 1] as Field;
             let borrow_sub_carry = borrow_flags[i] as Field - carry_flags[i] as Field;
-            let result_limb = borrow_sub_carry * Field::from(TWO_POW_120)
+            let result_limb = borrow_sub_carry * TWO_POW_120_FIELD
                 + Field::from(addend[i])
                 + Field::from(lhs[i])
                 - Field::from(rhs[i])
@@ -623,7 +622,7 @@ pub(crate) fn check_gt_with_flags<let N: u32, let MOD_BITS: u32>(
 ) {
     let mut addend: [Field; N] = [0; N];
     let result_limb = Field::from(lhs[0]) - Field::from(rhs[0]) + addend[0] - Field::from(result[0])
-        + (borrow_flags[0] as Field - carry_flags[0] as Field) * Field::from(TWO_POW_120);
+        + (borrow_flags[0] as Field - carry_flags[0] as Field) * TWO_POW_120_FIELD;
     assert(result_limb == 0);
 
     for i in 1..N - 1 {
@@ -632,7 +631,7 @@ pub(crate) fn check_gt_with_flags<let N: u32, let MOD_BITS: u32>(
         let result_limb = Field::from(lhs[i]) - Field::from(rhs[i]) + addend[i] as Field
             - Field::from(result[i])
             - prev_borrow_sub_carry
-            + borrow_sub_carry * Field::from(TWO_POW_120);
+            + borrow_sub_carry * TWO_POW_120_FIELD;
         assert(result_limb == 0);
     }
 
