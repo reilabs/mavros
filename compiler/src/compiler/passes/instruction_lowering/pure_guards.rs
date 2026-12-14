@@ -245,13 +245,14 @@ impl LowerPureGuards {
         lhs: ValueId,
         rhs: ValueId,
     ) -> bool {
-        overflow_provably_impossible(
-            &context.range(lhs),
-            &context.range(rhs),
-            kind.group(),
-            bits,
-            kind.is_signed(),
-        )
+        kind.is_unchecked()
+            || overflow_provably_impossible(
+                &context.range(lhs),
+                &context.range(rhs),
+                kind.group(),
+                bits,
+                kind.is_signed(),
+            )
     }
 
     /// Lower a single Guard instruction.

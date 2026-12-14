@@ -632,8 +632,8 @@ pub(super) fn lowered_identity(
         ice_unreachable!("`multiplied` and `divided` match only a binary operation");
     };
     let shape: &'static dyn IdentityShape = match kind {
-        BinaryArithOpKind::UMul => &UnsignedProduct,
-        BinaryArithOpKind::SMul => &SignedProduct,
+        BinaryArithOpKind::UMul | BinaryArithOpKind::UMulUnchecked => &UnsignedProduct,
+        BinaryArithOpKind::SMul | BinaryArithOpKind::SMulUnchecked => &SignedProduct,
         BinaryArithOpKind::UDiv
         | BinaryArithOpKind::URem
         | BinaryArithOpKind::SDiv

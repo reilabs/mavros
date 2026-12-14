@@ -357,7 +357,8 @@ impl DCE {
     /// check is `LowerWitnessIntegerArithOps`' range check on the field result.
     ///
     /// `None` when [`Config::rewrite_dead_partial_ops`] is off (the ranges exist only when it is
-    /// on), an operand is a witness, the type cannot overflow, or the domain proves it does not.
+    /// on), the operation is unchecked, an operand is a witness, the type cannot overflow, or the
+    /// domain proves it does not.
     fn overflow_check_survives(
         &self,
         analyses: Option<(&TypeInfo, &ValueRanges)>,
@@ -367,6 +368,9 @@ impl DCE {
         lhs: ValueId,
         rhs: ValueId,
     ) -> Option<usize> {
+        if kind.is_unchecked() {
+            return None;
+        }
         let (types, ranges) = analyses?;
         let function_types = types.get_function(function_id);
         let lhs_type = function_types.get_value_type(lhs);
@@ -1421,7 +1425,7 @@ fn unguarded_overflow_operands(
         } if matches!(
             kind.group(),
             ArithGroup::Add | ArithGroup::Sub | ArithGroup::Mul
-        ) =>
+        ) && !kind.is_unchecked() =>
         {
             Some((*kind, *result, *lhs, *rhs))
         }
@@ -1497,7 +1501,10 @@ fn owes_witness_check(ssa: &HLSSA, instruction: &OpCode, types: &FunctionTypeInf
     let witnessed_int = matches!(lhs.strip_witness().expr, TypeExpr::Int(_))
         && (lhs.is_witness_of() || rhs.is_witness_of());
     match kind.group() {
-        ArithGroup::Add | ArithGroup::Sub | ArithGroup::Mul => witnessed_int,
+        ArithGroup::Add | ArithGroup::Sub | ArithGroup::Mul => {
+            // Only owes witness check if overflow is checked.
+            witnessed_int && !kind.is_unchecked()
+        }
         ArithGroup::Div | ArithGroup::Rem if guarded => witnessed_int,
         ArithGroup::Div | ArithGroup::Rem => {
             divisor_checked_by_its_lowering(*kind, rhs)

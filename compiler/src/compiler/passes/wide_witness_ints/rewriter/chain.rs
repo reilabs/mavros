@@ -10,7 +10,7 @@ use crate::compiler::{
     ssa::{
         ValueId,
         hlssa::{
-            BinaryArithOpKind, CastTarget, OpCode,
+            ArithGroup, BinaryArithOpKind, CastTarget, OpCode,
             builder::HLEmitter,
             {CmpKind, Constant},
         },
@@ -29,6 +29,9 @@ enum TopLimb {
     /// The caller, which cuts the limb's top bit out with [`Rewriter::sign_bit`] and so bounds it
     /// with the two range checks of the cut.
     CutByCaller,
+
+    /// The top limb is not checked for overflow.
+    Unchecked,
 }
 
 /// Where the carry out of a chain's top limb goes.
@@ -69,11 +72,17 @@ impl Rewriter<'_> {
 
         match inner {
             OpCode::BinaryArithOp { kind, result, .. } => match kind {
-                BinaryArithOpKind::UAdd | BinaryArithOpKind::USub => {
+                BinaryArithOpKind::UAdd
+                | BinaryArithOpKind::USub
+                | BinaryArithOpKind::UAddUnchecked
+                | BinaryArithOpKind::USubUnchecked => {
                     self.lower_add_sub(*kind, *result, lhs, rhs, bits, guard);
                 }
                 BinaryArithOpKind::SAdd | BinaryArithOpKind::SSub => {
                     self.lower_signed_add_sub(*kind, *result, lhs, rhs, bits, guard);
+                }
+                BinaryArithOpKind::SAddUnchecked | BinaryArithOpKind::SSubUnchecked => {
+                    self.lower_wrapping_add_sub(*kind, *result, lhs, rhs, bits, guard);
                 }
                 _ => ice_unreachable!("`chained` matches only a sum or a difference"),
             },
@@ -253,7 +262,7 @@ impl Rewriter<'_> {
         (self.relabel(flipped, width), true)
     }
 
-    /// A checked sum or difference, whose carry out of the top limb is its overflow.
+    /// An unsigned sum or difference, whose carry out of the top limb is its overflow.
     ///
     /// Under a guard the answer is zero where the guard is off: the chain's range checks are off
     /// there, so the limbs it would leave are unbounded.
@@ -266,8 +275,42 @@ impl Rewriter<'_> {
         bits: usize,
         guard: Option<ValueId>,
     ) {
-        let subtract = kind == BinaryArithOpKind::USub;
-        let chain = self.carry_chain(subtract, lhs, rhs, bits, CarryOut::Zero, guard);
+        let subtract = kind.group() == ArithGroup::Sub;
+        let top_limb = if kind.is_unchecked() {
+            TopLimb::Unchecked
+        } else {
+            TopLimb::Checked
+        };
+        let widths = limb_widths(bits, self.limb_bits());
+        let lhs = self.chain_limbs(lhs, bits, widths.len());
+        let rhs = self.chain_limbs(rhs, bits, widths.len());
+        let chain = self.carry_chain_bounded(
+            subtract,
+            &lhs,
+            &rhs,
+            widths,
+            CarryOut::Zero,
+            guard,
+            top_limb,
+        );
+        self.deliver(result, chain.answer, &chain.widths, bits, guard);
+    }
+
+    /// An unchecked signed sum or difference.
+    ///
+    /// This omits [`Self::lower_signed_add_sub`]'s sign cuts and check, which is
+    /// cheaper; that an overflow wraps here is incidental.
+    fn lower_wrapping_add_sub(
+        &mut self,
+        kind: BinaryArithOpKind,
+        result: ValueId,
+        lhs: ValueId,
+        rhs: ValueId,
+        bits: usize,
+        guard: Option<ValueId>,
+    ) {
+        let is_subtraction = kind.group() == ArithGroup::Sub;
+        let chain = self.carry_chain(is_subtraction, lhs, rhs, bits, CarryOut::Witnessed, guard);
         self.deliver(result, chain.answer, &chain.widths, bits, guard);
     }
 
@@ -585,7 +628,11 @@ pub(super) fn chained(
                 BinaryArithOpKind::UAdd
                 | BinaryArithOpKind::USub
                 | BinaryArithOpKind::SAdd
-                | BinaryArithOpKind::SSub,
+                | BinaryArithOpKind::SSub
+                | BinaryArithOpKind::UAddUnchecked
+                | BinaryArithOpKind::USubUnchecked
+                | BinaryArithOpKind::SAddUnchecked
+                | BinaryArithOpKind::SSubUnchecked,
             lhs,
             rhs,
             ..

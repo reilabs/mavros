@@ -493,10 +493,9 @@ impl CodeGen {
 
         // Two arm shapes appear below.
         //
-        // An operation whose two signed forms emit the **same** opcode lists both variants in the
-        // pattern — `UAdd | SAdd`, `UMul | SMul`, `UShl | SShl` — so that adding a
-        // `BinaryArithOpKind` is a compile error here rather than a silent fall-through to the
-        // catch-all panic.
+        // An operation whose forms emit the **same** opcode lists every variant in the pattern —
+        // `UAdd | SAdd | UAddUnchecked | SAddUnchecked`, `UShl | SShl` — so that each form is
+        // spelled out here. A form left out falls through to the catch-all ICE at runtime.
         //
         // One whose forms emit **different** opcodes binds the kind instead
         // (`kind @ (UDiv | SDiv)`) and matches on `kind.is_signed()` alongside the operand type,
@@ -516,7 +515,11 @@ impl CodeGen {
 
             match instruction {
                 hlssa::OpCode::BinaryArithOp {
-                    kind: BinaryArithOpKind::UAdd | BinaryArithOpKind::SAdd,
+                    kind:
+                        BinaryArithOpKind::UAdd
+                        | BinaryArithOpKind::SAdd
+                        | BinaryArithOpKind::UAddUnchecked
+                        | BinaryArithOpKind::SAddUnchecked,
                     result: val,
                     lhs: op1,
                     rhs: op2,
@@ -577,7 +580,11 @@ impl CodeGen {
                     t => ice!("Unsupported type for addition: {:?}", t),
                 },
                 hlssa::OpCode::BinaryArithOp {
-                    kind: BinaryArithOpKind::USub | BinaryArithOpKind::SSub,
+                    kind:
+                        BinaryArithOpKind::USub
+                        | BinaryArithOpKind::SSub
+                        | BinaryArithOpKind::USubUnchecked
+                        | BinaryArithOpKind::SSubUnchecked,
                     result: val,
                     lhs: op1,
                     rhs: op2,
@@ -769,7 +776,11 @@ impl CodeGen {
                     ),
                 },
                 hlssa::OpCode::BinaryArithOp {
-                    kind: BinaryArithOpKind::UMul | BinaryArithOpKind::SMul,
+                    kind:
+                        BinaryArithOpKind::UMul
+                        | BinaryArithOpKind::SMul
+                        | BinaryArithOpKind::UMulUnchecked
+                        | BinaryArithOpKind::SMulUnchecked,
                     result: val,
                     lhs: op1,
                     rhs: op2,
