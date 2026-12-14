@@ -98,11 +98,6 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
         TestExpectation::ReturnMismatch,
     ),
     (
-        "noir/test_programs/execution_success/regression_10180",
-        FieldId::Bls12381,
-        TestExpectation::ReturnMismatch,
-    ),
-    (
         "noir/test_programs/execution_success/regression_8755",
         FieldId::Goldilocks,
         TestExpectation::ReturnMismatch,
@@ -229,19 +224,12 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
         FieldId::Bls12381,
         TestExpectation::ExecutionFailure,
     ),
-    // This has a variant for bn254 and one off it written for Goldilocks, which R1CS generation
-    // proves unsatisfiable on BLS12-381.
+    // This has a variant for Goldilocks, and its other one assumes bn254's modulus, so R1CS
+    // generation proves it unsatisfiable on BLS12-381.
     (
         "noir/test_programs/execution_success/to_bytes_integration",
         FieldId::Bls12381,
         TestExpectation::ExecutionFailure,
-    ),
-    // This compares a power of 2 with its value on bn254 or on Goldilocks, so its assertion fails
-    // on BLS12-381.
-    (
-        "noir_tests/power",
-        FieldId::Bls12381,
-        TestExpectation::WitgenTrap,
     ),
 ];
 
