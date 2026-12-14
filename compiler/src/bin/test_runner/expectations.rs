@@ -36,6 +36,15 @@ pub(crate) const TEST_EXPECTATION_OVERRIDES: &[(&str, TestExpectation)] = &[
         "noir_failure_tests/return_wrong_value",
         TestExpectation::ReturnMismatch,
     ),
+    // Freiwire programs given a `return` other than the one they compute.
+    (
+        "freiwire_failure_tests/add_xor_wrong_return",
+        TestExpectation::ReturnMismatch,
+    ),
+    (
+        "freiwire_failure_tests/blake2s_32_wrong_digest",
+        TestExpectation::ReturnMismatch,
+    ),
 ];
 
 /// The fixtures using the data bus, which the frontend refuses on every function with
@@ -151,6 +160,74 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
     (
         "noir/test_programs/execution_success/regression_9303",
         FieldId::Goldilocks,
+        TestExpectation::WitgenTrap,
+    ),
+    // These return a value computed from a negative `Field`, and the fixture's `return` holds
+    // bn254's value.
+    (
+        "noir/test_programs/execution_success/cast_regression_7776",
+        FieldId::Bls12381,
+        TestExpectation::ReturnMismatch,
+    ),
+    (
+        "noir/test_programs/execution_success/regression_8755",
+        FieldId::Bls12381,
+        TestExpectation::ReturnMismatch,
+    ),
+    (
+        "noir/test_programs/execution_success/regression_9208",
+        FieldId::Bls12381,
+        TestExpectation::ReturnMismatch,
+    ),
+    (
+        "noir/test_programs/execution_success/regression_9303",
+        FieldId::Bls12381,
+        TestExpectation::ReturnMismatch,
+    ),
+    // This asserts that a negated `Field` cast to `u128` has bn254's value.
+    (
+        "noir/test_programs/execution_success/regression_8519",
+        FieldId::Bls12381,
+        TestExpectation::WitgenTrap,
+    ),
+    // The `#[field(bls12_381)]` variant of `foo` returns 3, which the input of 3 does not exceed.
+    (
+        "noir/test_programs/execution_success/field_attribute",
+        FieldId::Bls12381,
+        TestExpectation::WitgenTrap,
+    ),
+    // These assume bn254's modulus, so R1CS generation proves them unsatisfiable on every other
+    // field.
+    (
+        "noir/test_programs/execution_success/modulus",
+        FieldId::Goldilocks,
+        TestExpectation::ExecutionFailure,
+    ),
+    (
+        "noir/test_programs/execution_success/modulus",
+        FieldId::Bls12381,
+        TestExpectation::ExecutionFailure,
+    ),
+    (
+        "noir/test_programs/execution_success/to_bytes_integration",
+        FieldId::Goldilocks,
+        TestExpectation::ExecutionFailure,
+    ),
+    (
+        "noir/test_programs/execution_success/to_bytes_integration",
+        FieldId::Bls12381,
+        TestExpectation::ExecutionFailure,
+    ),
+    // This compares a power of 2 with its value in bn254, so its assertion fails on every other
+    // field.
+    (
+        "noir_tests/power",
+        FieldId::Goldilocks,
+        TestExpectation::WitgenTrap,
+    ),
+    (
+        "noir_tests/power",
+        FieldId::Bls12381,
         TestExpectation::WitgenTrap,
     ),
 ];

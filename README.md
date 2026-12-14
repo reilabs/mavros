@@ -37,9 +37,10 @@ The circuit digest covers the R1CS, which hashes its field tag, and the manifest
 digest covers the circuit digest, the bytecode and the ABI, and is checked whenever the file is
 read. The magic, format version and compiler version are not hashed.
 
-Pass `--field` to choose the prime field that the whole pipeline uses: `bn254` (the default) or
-`goldilocks`. The standard library's BN254-specific items (elliptic curves, ECDSA, Poseidon2 and the
-bignum library) are unavailable on Goldilocks, so a program that uses them fails to compile. See
+Pass `--field` to choose the prime field that the whole pipeline uses: `bn254` (the default),
+`goldilocks` or `bls12_381` (the BLS12-381 scalar field). The standard library's BN254-specific
+items (elliptic curves, ECDSA, Poseidon2 and the bignum library) are unavailable on the other
+fields, so a program that uses them fails to compile. See
 [Fields in Mavros](./docs/field-agnosticism.md) for how the fields differ.
 
 Pass `--include-debug-info` to additionally write `target/program.debug.json`. This standalone,
@@ -165,6 +166,24 @@ directory to compile just that package with the usual output-path behavior.
 The functional test runner reports each selected binary workspace member as a separate test, with
 its own checks, circuit size, and artifact sizes. Libraries are not separate executable tests.
 
+### Freiwire Programs
+
+Mavros also compiles freiwire programs: circuits written and certified in Lean with
+[Freigen](https://github.com/reilabs/freigen), in the S-expression form Freigen prints. Pass the
+program file instead of a Noir project:
+
+```bash
+mavros --freiwire path/to/program.sexp
+mavros compile --freiwire path/to/program.sexp --output program.mavros
+```
+
+The first reads `Prover.toml` from the program's directory, with the single parameter `input` and an
+optional `return`. `main` takes one private input and its return is public. The input is made of
+witness integers (`wint`) in tuples and vectors, as it must be a witness; the return may also hold
+pure integers and booleans. A `wire` or `field` at the entry point is refused for now, as a `Field`
+is in a Noir `main`, since the input format has no field encoding yet. Inside the program every
+construct is supported except local functions (`Lam`), which Freigen removes before printing.
+
 ### Usage Example
 
 ```bash
@@ -186,10 +205,11 @@ that Mavros supports integer widths 2 through 16384 for both signed and unsigned
 within programs.
 
 Integers of every width cross `main` as parameters and returns ([Inputs](#inputs)). An integer wider
-than the widest a field element holds injectively (253 bits on bn254, 63 on Goldilocks) crosses as
-its limbs, little-endian: 64-bit limbs on bn254 and 16-bit limbs on Goldilocks, one witness column
-each, each bounded to its width. `Prover.toml` states such a value, and an expected `return`, as one
-integer, quoted past `i64::MAX`, which the host splits into the same limbs.
+than the widest a field element holds injectively (253 bits on bn254, 254 on BLS12-381, 63 on
+Goldilocks) crosses as its limbs, little-endian: 64-bit limbs on bn254 and BLS12-381 and 16-bit
+limbs on Goldilocks, one witness column each, each bounded to its width. `Prover.toml` states such a
+value, and an expected `return`, as one integer, quoted past `i64::MAX`, which the host splits into
+the same limbs.
 
 A `Field` can be converted to a wider integer with
 [`unsafe_from`](./docs/field-agnosticism.md#field-semantics), including in constrained code; the

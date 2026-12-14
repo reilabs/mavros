@@ -9,6 +9,7 @@ pub mod error;
 pub mod flamegraph;
 #[cfg(test)]
 mod forgery;
+pub mod freiwire;
 pub mod panic_handler;
 pub mod plotting;
 pub mod project;

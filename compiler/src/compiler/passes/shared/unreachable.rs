@@ -8,9 +8,9 @@
 //! wherever it reaches one, so `LowerWitnessFieldOps::wider_than_the_field` lowers it to a false
 //! assertion.
 //!
-//! No caller can fire on bn254 or Goldilocks: an earlier lowering routes every operation past the
+//! No caller can fire on any supported field: an earlier lowering routes every operation past the
 //! single-cell ones, and `wide_witness_ints` narrows its limb until every product's and division's
-//! identity fits, which both fields allow at some limb. Every call site has a comment naming the
+//! identity fits, which every field allows at some limb. Every call site has a comment naming the
 //! earlier lowering or check that keeps its precondition true, so reaching one is a compiler bug.
 
 use std::fmt;

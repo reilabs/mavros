@@ -1,0 +1,1 @@
+../../freiwire_tests/blake2s_32/program.sexp

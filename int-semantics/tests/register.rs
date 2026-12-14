@@ -52,6 +52,16 @@ const NOT_INTEGER_SEMANTICS: &[(&str, &str, &str)] = &[
     ),
     (GOLDILOCKS, "MODULUS.wrapping_sub(value)", GOLDILOCKS_WHY),
     (
+        BLS12_381,
+        "(a as u128).wrapping_sub(b as u128 + borrow as u128)",
+        BLS12_381_WHY,
+    ),
+    (
+        BLS12_381,
+        "t0.wrapping_mul(NEG_MODULUS_INVERSE)",
+        BLS12_381_WHY,
+    ),
+    (
         "opcode-gen/src/lib.rs",
         "read_cycles().wrapping_sub(__prof_start)",
         "a cycle-counter delta, which wraps at the counter's width and not at any Noir type's",
@@ -70,6 +80,14 @@ const GOLDILOCKS: &str = "limb-arith/src/goldilocks.rs";
 const GOLDILOCKS_WHY: &str = "Goldilocks field arithmetic: host `u64` words reduced modulo the \
      field prime (Montgomery reduction, the special-form 128-bit reduction, and the carries and \
      borrows of addition, subtraction and negation), which no Noir integer type defines";
+
+/// The hand-written BLS12-381 scalar field.
+const BLS12_381: &str = "limb-arith/src/bls12_381.rs";
+
+/// Why its wrapping arithmetic is waived.
+const BLS12_381_WHY: &str = "BLS12-381 scalar field arithmetic: the borrow of a limb subtraction \
+     and the Montgomery reduction's per-limb multiplier, on host `u64` limbs reduced modulo the \
+     field prime, which no Noir integer type defines";
 
 /// The signature check 4 looks for.
 ///

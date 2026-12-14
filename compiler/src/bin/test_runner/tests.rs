@@ -60,39 +60,55 @@ fn separate_field_reports_merge_to_the_combined_report() {
         }
     }
     let expected = render_markdown(&results);
-    let (bn254, mut goldilocks): (Vec<_>, Vec<_>) = results
+    // One report per field. Every report after the first lists its rows reversed, which checks
+    // that the merge takes the row order of the first report.
+    let mut by_field: Vec<Vec<_>> = FieldId::ALL.map(|_| Vec::new()).into();
+    for result in results {
+        let index = FieldId::ALL
+            .iter()
+            .position(|&field| field == result.field)
+            .unwrap();
+        by_field[index].push(result);
+    }
+    let reports: Vec<String> = FieldId::ALL
         .into_iter()
-        .partition(|result| result.field == FieldId::Bn254);
-    goldilocks.reverse();
-    let bn254 = render_markdown(&bn254);
-    assert!(!bn254.contains("goldilocks success rate"));
-    let goldilocks = render_markdown(&goldilocks);
-    assert!(!goldilocks.contains("bn254 success rate"));
-    assert_eq!(
-        merge_status_reports(&[bn254, goldilocks]).unwrap(),
-        expected
-    );
+        .zip(by_field)
+        .enumerate()
+        .map(|(index, (field, mut rows))| {
+            if index > 0 {
+                rows.reverse();
+            }
+            let report = render_markdown(&rows);
+            for other in FieldId::ALL.into_iter().filter(|&other| other != field) {
+                assert!(!report.contains(&format!("{} success rate", other.name())));
+            }
+            report
+        })
+        .collect();
+    assert_eq!(merge_status_reports(&reports).unwrap(), expected);
 }
 
 #[test]
 fn merging_refuses_incomplete_or_ambiguous_field_reports() {
     let bn254 = single_row_status("suite/test", "✅");
     let goldilocks = bn254.replace("bn254", "goldilocks");
+    let bls12_381 = bn254.replace("bn254", "bls12_381");
+    // Every field's report, with the Goldilocks one replaced.
+    let with = |goldilocks: String| [bn254.clone(), goldilocks, bls12_381.clone()];
+    assert!(merge_status_reports(&with(goldilocks.clone())).is_ok());
     assert!(merge_status_reports(&[]).is_err());
     assert!(merge_status_reports(&[bn254.clone()]).is_err());
-    assert!(merge_status_reports(&[bn254.clone(), bn254.clone()]).is_err());
-    assert!(
-        merge_status_reports(&[bn254.clone(), goldilocks.replace("suite/test", "other")]).is_err()
-    );
-    assert!(merge_status_reports(&[bn254.clone(), goldilocks.replace("✅", "unknown")]).is_err());
+    assert!(merge_status_reports(&[bn254.clone(), goldilocks.clone()]).is_err());
+    assert!(merge_status_reports(&with(bn254.clone())).is_err());
+    assert!(merge_status_reports(&with(goldilocks.replace("suite/test", "other"))).is_err());
+    assert!(merge_status_reports(&with(goldilocks.replace("✅", "unknown"))).is_err());
     let unknown =
-        merge_status_reports(&[bn254.clone(), goldilocks.replace("goldilocks", "babybear")])
-            .unwrap_err();
+        merge_status_reports(&with(goldilocks.replace("goldilocks", "babybear"))).unwrap_err();
     assert!(unknown.contains("unsupported report field"), "{unknown}");
     let duplicate = format!("{goldilocks}{}\n", goldilocks.lines().nth(2).unwrap());
-    assert!(merge_status_reports(&[bn254.clone(), duplicate]).is_err());
+    assert!(merge_status_reports(&with(duplicate)).is_err());
     let mixed = format!("{goldilocks}{}\n", bn254.lines().nth(2).unwrap());
-    assert!(merge_status_reports(&[bn254, mixed]).is_err());
+    assert!(merge_status_reports(&with(mixed)).is_err());
 }
 
 #[test]
@@ -264,6 +280,9 @@ fn frontend_field_selection_reaches_the_noir_compiler() {
                 "21888242871839275222246405745257275088548364400416034343698204186575808495616"
             }
             FieldId::Goldilocks => "18446744069414584320",
+            FieldId::Bls12381 => {
+                "52435875175126190479447740508185965837690552500527637822603658699938581184512"
+            }
         };
         fs::write(
             tmp.path().join("src/main.nr"),
@@ -299,12 +318,11 @@ fn frontend_field_selection_reaches_the_noir_compiler() {
             &result.out_c
         ));
     }
-    run::<Bn254>();
-    run::<Goldilocks>();
+    mavros_artifacts::for_each_field!(|F| run::<F>());
 }
 
 #[test]
-#[should_panic(expected = "--run-single requires --field, one of bn254, goldilocks")]
+#[should_panic(expected = "--run-single requires --field, one of bn254, goldilocks, bls12_381")]
 fn a_child_without_a_field_is_refused() {
     ChildArgs::parse(&lines(&["runner", "--run-single", "suite/fixture"]));
 }
@@ -372,8 +390,10 @@ fn a_child_holds_a_refusal_to_its_expected_error() {
         [Some(DATA_BUS_REFUSAL), Some("another refusal")]
             .map(|expected| compile_outcome(F::ID, &result, expected))
     }
-    assert_eq!(outcomes::<Bn254>(), ["reject", "fail"]);
-    assert_eq!(outcomes::<Goldilocks>(), ["reject", "fail"]);
+    let outcomes = mavros_artifacts::for_each_field!(|F| (F::ID, outcomes::<F>()));
+    for (field, outcome) in outcomes {
+        assert_eq!(outcome, ["reject", "fail"], "{field}");
+    }
 }
 
 fn write_discovery_workspace(base: &Path, name: &str) -> PathBuf {

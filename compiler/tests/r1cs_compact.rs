@@ -1,4 +1,4 @@
-use mavros_artifacts::{Bn254, FieldConfig, Goldilocks, MavrosField};
+use mavros_artifacts::{Bn254, FieldConfig, MavrosField};
 use mavros_compiler::{
     api,
     compiler::{
@@ -102,6 +102,5 @@ fn protected_columns_of_hand_built_entry_points_survive_compaction() {
             );
         }
     }
-    check::<Bn254>();
-    check::<Goldilocks>();
+    mavros_artifacts::for_each_field!(|F| check::<F>());
 }

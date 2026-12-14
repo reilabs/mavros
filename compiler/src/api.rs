@@ -71,6 +71,23 @@ pub fn compile_to_r1cs_with<F: MavrosField>(
     Ok((driver, r1cs))
 }
 
+/// Compile the freiwire program at `program` to R1CS over `F` with `options`, lowering it over the
+/// same field.
+pub fn compile_freiwire_to_r1cs_with<F: MavrosField>(
+    program: &Path,
+    options: R1csOptions,
+) -> Result<(Driver, SealedR1CS<F>), Error> {
+    let mut driver = Driver::from_freiwire(program, F::CONFIG, options.draw_graphs)?;
+    driver.set_logup_soundness(options.logup_soundness);
+    if options.profile {
+        driver.enable_r1cs_profile();
+    }
+    driver.lower_freiwire()?;
+    driver.spill_witness()?;
+    let r1cs = driver.generate_r1cs::<F>()?;
+    Ok((driver, r1cs))
+}
+
 /// Runs every stage after the Noir frontend on `driver`, which holds the frontend's SSA or a
 /// hand-built one, and generates its R1CS over `F`.
 pub fn compile_driver_to_r1cs<F: MavrosField>(driver: &mut Driver) -> Result<SealedR1CS<F>, Error> {

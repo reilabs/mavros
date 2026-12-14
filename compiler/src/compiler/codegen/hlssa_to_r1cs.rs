@@ -353,6 +353,14 @@ impl<F: MavrosField> Value<F> {
         }
     }
 
+    /// As for [`Self::expect_array`], taking the array instead of a reference.
+    fn into_array(self) -> Rc<RefCell<ArrayData<F>>> {
+        match self {
+            Value::Array(array) => array,
+            _ => ice!("expected array"),
+        }
+    }
+
     pub fn expect_blob(&self) -> Vec<Value<F>> {
         match self {
             Value::Blob(elements) => elements.clone(),
@@ -823,23 +831,26 @@ impl<F: MavrosField> symbolic_executor::Value<R1CGen<F>> for Value<F> {
             .ok_or_else(|| past_the_end(index, data.len()))
     }
 
-    /// As [`Self::array_get`], for a write.
+    /// As [`Self::array_get`] but a write, performed in place if nothing else references the array.
+    ///
+    /// Clears `table_id`, as the cached lookup table has the old array contents.
     fn array_set(
-        &self,
+        self,
         index: &Self,
         value: &Self,
         _out_type: &Type,
         _ctx: &mut R1CGen<F>,
     ) -> Result<Self, AssertionFailure> {
-        let array = self.expect_array();
+        let mut array = self.into_array();
         let index = index.expect_u32() as usize;
-        let mut new_array = array.borrow().data.clone();
-        let length = new_array.len();
-        let slot = new_array
+        let contents = Rc::make_mut(&mut array).get_mut();
+        let length = contents.data.len();
+        *contents
+            .data
             .get_mut(index)
-            .ok_or_else(|| past_the_end(index, length))?;
-        *slot = value.clone();
-        Ok(Value::mk_array(new_array))
+            .ok_or_else(|| past_the_end(index, length))? = value.clone();
+        contents.table_id = None;
+        Ok(Value::Array(array))
     }
 
     /// The `width` bits starting at `offset`, as an element again where one holds them.
@@ -1794,8 +1805,9 @@ pub fn logup_soundness_report(
 /// A challenge that zeroes the denominator of a row whose numerator is zero (a table entry of
 /// multiplicity zero, a lookup with a zero flag) leaves that row's inverse free, which adds at most
 /// another `D/|F|`. Flooring `log2 p` absorbs that factor of two on Goldilocks to within `10^-9`
-/// bits, and bn254 over-reports by at most 0.41 bits per repetition, far inside its margin. Under
-/// Fiat-Shamir these are bits per hash query: a prover grinding `2^t` transcripts gains `t` bits.
+/// bits, and bn254 and BLS12-381 over-report by at most 0.41 and 0.15 bits per repetition
+/// respectively, far inside their margins. Under Fiat-Shamir these are bits per hash query: a
+/// prover grinding `2^t` transcripts gains `t` bits.
 fn compute_logup_soundness(
     requested_bits: u32,
     field_bits: u32,
@@ -1875,6 +1887,15 @@ mod logup_soundness_tests {
         // BN254 at the 128-bit default must be a genuine no-op.
         let r = logup_soundness_report(FieldConfig::bn254(), 128, 1 << 20).unwrap();
         assert_eq!(r.field_bits, 253);
+        assert_eq!(r.repetitions, 1);
+    }
+
+    /// BLS12-381 (`floor(log2 p) = 254`) at the 128-bit default needs one repetition, as bn254
+    /// does.
+    #[test]
+    fn bls12_381_yields_a_single_repetition_at_the_default() {
+        let r = logup_soundness_report(FieldConfig::bls12_381(), 128, 1 << 20).unwrap();
+        assert_eq!(r.field_bits, 254);
         assert_eq!(r.repetitions, 1);
     }
 
@@ -2179,6 +2200,50 @@ mod tests {
         let field = FieldConfig::bn254();
         let product = Value::LC(vec![(1, field.one().to_ark())]).mul(&Value::Const(field.zero()));
         assert!(matches!(product, Value::Const(c) if c == field.zero()));
+    }
+
+    /// A write to an unshared array happens in place and clears its cached lookup table. A write to
+    /// a shared array copies it first, so the other holders see no change.
+    #[test]
+    fn an_array_write_copies_only_shared_elements() {
+        let mut generator = R1CGen::new(bn254());
+        let array_type = Type::field().array_of(2);
+        let cell = |array: &Value| match array {
+            Value::Array(cell) => Rc::clone(cell),
+            _ => panic!("not an array: {array:?}"),
+        };
+        let at = |array: &Value, slot: usize| cell(array).borrow().data[slot].expect_constant();
+
+        let array = Value::mk_array(vec![bn254_value(1), bn254_value(2)]);
+        cell(&array).borrow_mut().table_id = Some(0);
+        let unshared = Rc::as_ptr(&cell(&array));
+        let written = array
+            .array_set(
+                &bn254_value(1),
+                &bn254_value(7),
+                &array_type,
+                &mut generator,
+            )
+            .unwrap();
+        assert_eq!(Rc::as_ptr(&cell(&written)), unshared);
+        assert_eq!(at(&written, 1), bn254().constant(7u64));
+        assert_eq!(cell(&written).borrow().table_id, None);
+
+        let shared = written.clone();
+        let rewritten = written
+            .array_set(
+                &bn254_value(0),
+                &bn254_value(9),
+                &array_type,
+                &mut generator,
+            )
+            .unwrap();
+        assert_eq!(at(&rewritten, 0), bn254().constant(9u64));
+        assert_eq!(
+            at(&shared, 0),
+            bn254().constant(1u64),
+            "a write reached another holder of the array"
+        );
     }
 
     /// A select by a constant condition is the arm it names, over elements and wide patterns alike.
@@ -2603,7 +2668,7 @@ mod tests {
 mod int_semantics_conformance {
     use mavros_int_semantics::{IntBits, IntOp, Sign, corners, residue};
 
-    use mavros_artifacts::{Bn254, Goldilocks};
+    use mavros_artifacts::Bn254;
 
     use super::{BinaryArithOpKind, FieldConfig, Type, field_constant, symbolic_executor};
 
@@ -2935,15 +3000,15 @@ mod int_semantics_conformance {
         assert_eq!(even.expect_pattern(64), want_even);
     }
 
-    /// Both field casts of a constant answer the model at every corner on both fields. The fold
+    /// Both field casts of a constant answer the model at every corner on every field. The fold
     /// may not decline, so a pattern past the modulus answers its residue.
     #[test]
-    fn the_field_casts_agree_with_the_model_on_both_fields() {
-        check_field_casts::<Bn254>(FieldConfig::bn254());
-        check_field_casts::<Goldilocks>(FieldConfig::goldilocks());
+    fn the_field_casts_agree_with_the_model_on_every_field() {
+        mavros_artifacts::for_each_field!(|F| check_field_casts::<F>());
     }
 
-    fn check_field_casts<F: mavros_artifacts::MavrosField>(field: FieldConfig) {
+    fn check_field_casts<F: mavros_artifacts::MavrosField>() {
+        let field = F::CONFIG;
         use crate::compiler::{
             ssa::hlssa::CastTarget,
             util::test::{element_of, model_field_to_int, model_int_to_field, modulus_of},
@@ -2984,15 +3049,15 @@ mod int_semantics_conformance {
     }
 
     /// Every fold that reads a constant element as its integer agrees with the model at every
-    /// corner on both fields: its bits and bytes, a bit window, an ordering, a division, and an
+    /// corner on every field: its bits and bytes, a bit window, an ordering, a division, and an
     /// unsigned comparison with a pattern past the modulus, which only the magnitudes answer.
     #[test]
-    fn the_element_folds_read_the_canonical_integer_on_both_fields() {
-        check_element_folds::<Bn254>(FieldConfig::bn254());
-        check_element_folds::<Goldilocks>(FieldConfig::goldilocks());
+    fn the_element_folds_read_the_canonical_integer_on_every_field() {
+        mavros_artifacts::for_each_field!(|F| check_element_folds::<F>());
     }
 
-    fn check_element_folds<F: mavros_artifacts::MavrosField>(field: FieldConfig) {
+    fn check_element_folds<F: mavros_artifacts::MavrosField>() {
+        let field = F::CONFIG;
         use num_bigint::BigUint;
         use symbolic_executor::Value as _;
 

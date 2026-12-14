@@ -1,0 +1,6 @@
+[package]
+name = "specialized_twice"
+type = "bin"
+authors = [""]
+
+[dependencies]

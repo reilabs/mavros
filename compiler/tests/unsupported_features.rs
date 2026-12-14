@@ -1,6 +1,6 @@
 mod common;
 
-use mavros_artifacts::{Bn254, FieldConfig};
+use mavros_artifacts::{Bn254, FieldConfig, FieldId};
 use mavros_compiler::{
     Project,
     driver::{Driver, Error},
@@ -20,7 +20,7 @@ fn main_takes_and_returns_no_field_element() {
         "struct Pair { a: u8, b: Field }
          fn main(x: Pair) { assert(x.a == x.a); }",
     ] {
-        for field in [FieldConfig::bn254(), FieldConfig::goldilocks()] {
+        for field in FieldId::ALL.map(FieldConfig::of) {
             common::assert_frontend_refused(field, source, "Field is not a valid");
         }
     }

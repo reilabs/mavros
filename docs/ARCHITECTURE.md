@@ -229,6 +229,16 @@ live. Synthetic source origins let the R1CS generator recover the surviving colu
 artifact's witness manifest. Return columns are constrained to the computation; an expected `return`
 in `Prover.toml` is checked by the host after witness generation.
 
+#### Freiwire programs
+
+A freiwire program ([`compiler/freiwire`](../compiler/src/freiwire/)) states its witness types
+itself, so it skips Noir compilation and witness type inference: the frontend lowers it straight to
+HLSSA with `WitnessOf` in place, and `Driver::lower_freiwire` runs only the entry-point wrapper (in
+a mode that keeps those types), tuple elision and unreachable-function removal before joining the
+Noir path at witness spilling, where the optimization and witness lowering above happen. Hints
+become unconstrained functions, and Lean's total `BitVec` operations are lowered to checked ones
+with their corner cases made explicit.
+
 ### Stage 6: R1CS Generation and Further Optimization
 
 **R1CS generation** (`codegen/hlssa_to_r1cs.rs`) executes the SSA symbolically and extracts the

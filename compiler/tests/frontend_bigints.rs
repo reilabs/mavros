@@ -616,7 +616,7 @@ fn field_from_takes_only_the_types_with_an_impl_on_the_field() {
 
     // Each integer type's largest value, which a conversion that drops or sign-extends a bit
     // changes, and both values of a `bool`.
-    common::check_both_fields(
+    common::check_every_field(
         "fn main(a: u8, b: u16, c: u32, d: bool, e: bool) -> pub [bool; 5] {
             [Field::from(a) == 255, Field::from(b) == 65535, Field::from(c) == 4294967295,
              Field::from(d) == 1, Field::from(e) == 0]
@@ -696,14 +696,15 @@ fn try_from_is_none_only_where_the_value_does_not_fit() {
         }";
     // `x` is past the modulus of either field.
     let inputs = format!("x = '{FIVE_PAST_BN254}'\ny = 300\nreturn = [true, true, true, true]");
-    common::check_both_fields(SOURCE, &inputs);
+    common::check::<Bn254>(SOURCE, &inputs);
+    common::check::<Goldilocks>(SOURCE, &inputs);
 }
 
 /// A signed `try_from` is `None` for a negative integer into the field, and out of it for an
 /// element past the type's largest value: 128 for an `i8`, where 127 is `Some`.
 #[test]
 fn signed_try_from_is_none_below_zero_and_past_the_types_largest_value() {
-    common::check_both_fields(
+    common::check_every_field(
         "use std::convert::TryFrom;
         fn main(n: i8, m: i8, y: u8) -> pub [bool; 4] {
             let element = Field::from(y);

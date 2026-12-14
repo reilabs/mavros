@@ -206,6 +206,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d036a3c4ab069c7b410a2ce876bd74808d2d0888a82667669f8e783a898bf1"
 
 [[package]]
+name = "ark-bls12-381"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be2ede2c0c96fa37d5d3484e8a59fec566c4a52b8c84bf993eaa6c67d7225a4c"
+dependencies = [
+ "ark-ec",
+ "ark-ff",
+ "ark-serialize",
+ "ark-std",
+]
+
+[[package]]
 name = "ark-bn254"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1562,6 +1574,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "freigen-ast"
+version = "0.1.0"
+source = "git+https://github.com/reilabs/freigen.git?rev=a4b0665b06f4307b5e4409a33176e9804775c7cc#a4b0665b06f4307b5e4409a33176e9804775c7cc"
+dependencies = [
+ "num-bigint 0.4.6",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "freiwire"
+version = "0.1.0"
+source = "git+https://github.com/reilabs/freigen.git?rev=a4b0665b06f4307b5e4409a33176e9804775c7cc#a4b0665b06f4307b5e4409a33176e9804775c7cc"
+dependencies = [
+ "freigen-ast",
+]
+
+[[package]]
 name = "fs2"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2308,6 +2337,7 @@ dependencies = [
 name = "mavros-artifacts"
 version = "0.1.0"
 dependencies = [
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ff",
  "ark-std",
@@ -2336,6 +2366,8 @@ dependencies = [
  "codespan-reporting",
  "fixedbitset 0.4.2",
  "fm",
+ "freigen-ast",
+ "freiwire",
  "inkwell",
  "itertools 0.14.0",
  "mavros-artifacts",
@@ -2414,6 +2446,7 @@ version = "0.1.0"
 name = "mavros-wasm-runtime"
 version = "0.1.0"
 dependencies = [
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ff",
  "mavros-int-semantics",

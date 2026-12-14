@@ -53,9 +53,9 @@ pub fn g(a: u32, b: u32, c: u32, d: u32, mx: u32, my: u32) -> (u32, u32, u32, u3
     (a, b, c, d)
 }
 
-// std's u32::wrapping_add converts through Field. Keep these sums in integers on
-// small fields so the carry is truncated without a native-field bit decomposition.
-// At most three u32 words are added, so u34 holds the sum without Goldilocks multi-limb adds.
+// std's u32::wrapping_add converts through Field. Keep these sums in integers on every
+// field other than bn254, so the carry is truncated without a native-field bit decomposition.
+// At most three u32 words are added, so u34 holds the sum in one element on every field.
 #[field(not(bn254))]
 pub fn g(a: u32, b: u32, c: u32, d: u32, mx: u32, my: u32) -> (u32, u32, u32, u32) {
     let a = (a as u34 + b as u34 + mx as u34) as u32;

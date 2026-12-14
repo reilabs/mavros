@@ -1,10 +1,11 @@
 //! Wrapping arithmetic, shifts and orderings, and the spread and unspread bit rearrangements, on
-//! buffers of little-endian `u64` limbs, and the Goldilocks field's arithmetic ([`goldilocks`]).
+//! buffers of little-endian `u64` limbs, and the arithmetic of the Goldilocks ([`goldilocks`]) and
+//! BLS12-381 scalar ([`bls12_381`]) fields.
 //!
 //! Shared by the evaluators that compute wide integers in limbs, the VM and the WASM runtime's
 //! helpers, by the compiler, whose R1CS spread table uses [`spread_u32_to_u64`], and, for the
-//! field, by `mavros_artifacts::Goldilocks` and the WASM runtime's entry points. This crate is
-//! `no_std` and does not allocate.
+//! fields, by `mavros_artifacts::Goldilocks`, `mavros_artifacts::Bls12_381` and the WASM runtime's
+//! entry points. This crate is `no_std` and does not allocate.
 
 #![no_std]
 
@@ -509,6 +510,7 @@ pub fn slt(a: &[u64], b: &[u64], bits: usize) -> bool {
     }
 }
 
+pub mod bls12_381;
 pub mod goldilocks;
 
 #[cfg(test)]
