@@ -25,6 +25,7 @@ pub(super) fn entry_abi(program: &freiwire::Program) -> Result<Abi, String> {
         }),
     };
     Ok(Abi {
+        abi_version: noirc_abi::ABI_VERSION,
         parameters,
         return_type,
         error_types: Default::default(),
