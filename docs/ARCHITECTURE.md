@@ -223,9 +223,10 @@ R1CS/AD path, while witgen acquires additional opportunities for common-subexpre
 
 The [`entry-point wrapper`](../compiler/src/compiler/passes/prepare_entry_point.rs) takes one blob
 of `u64` cells holding the parameters in ABI order, reads each parameter's value from it, and writes
-the constant one, public parameters, surviving private parameters, internal witnesses and computed
-returns in that order. Each of the constant, a parameter and the return is one `WriteWitnesses`
-group naming its `EntrySlot`; the constant, public parameters and the return are pinned. A private
+the constant one, public parameters, private parameters and the computed return in that
+order, ahead of `main`'s internal witnesses. Each of the constant, a parameter and the return is
+one `WriteWitnesses` group naming its `EntrySlot`; the constant, public parameters and the return
+are pinned. A private
 parameter may be elided only as a whole, and only when it holds no integer: integer range checks
 keep it live. Once the groups are final,
 [`lay_out_entry_columns`](../compiler/src/compiler/passes/entry_columns.rs) reserves their columns

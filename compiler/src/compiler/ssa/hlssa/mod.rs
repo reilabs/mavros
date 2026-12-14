@@ -248,9 +248,11 @@ pub enum OpCode {
         /// Columns are fixed for entrypoint assigned witnesses.
         column: Option<ValueId>,
     },
+    /// Writes one entry slot's values to its columns of the entry region.
     WriteWitnesses {
         results: Vec<ValueId>,
         values: Vec<ValueId>,
+        /// The slot's types.
         layout: Vec<Type>,
         pinned: bool,
         slot: EntrySlot,
@@ -261,8 +263,10 @@ pub enum OpCode {
         /// As [`OpCode::WriteWitness`]'s.
         column: Option<ValueId>,
     },
+    /// Sets aside witness columns `0..count` for the entry region.
     ReserveEntryColumns {
         count: usize,
+        /// Whether the program counts witness indices instead of writing values
         fresh: bool,
     },
     NextDCoeff {

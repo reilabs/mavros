@@ -56,8 +56,8 @@ pub struct BlobSlot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntryBlobLayout {
     pub params: Vec<BlobSlot>,
-    /// `main`'s return types
-    /// `Some` only  when the ABI declares a return. `Some` of empty types is a zero-width return.
+    /// `main`'s return types, `Some` only when the ABI declares a return. `Some` of empty types is
+    /// a zero-width return.
     pub returns: Option<Vec<Type>>,
     pub total: usize,
     pub field: FieldConfig,

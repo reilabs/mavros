@@ -27,9 +27,10 @@
 //! to `k·c + c − 1`, where `c = challenges_size / logup_repetitions` is 2 when a table has a value
 //! column and 1 otherwise. The prover draws every challenge independently.
 //!
-//! The entry blob is  a buffer of `u64` cells holding the parameters only, in ABI order. Witness columns follow the wrapper's write order instead: column 0
-//! is the constant one, then the public parameters in ABI order, then the private parameters in
-//! ABI order, and the computed return after `main`'s internal columns.
+//! The entry blob is a buffer of `u64` cells holding the parameters only, in ABI order. Witness
+//! columns follow the wrapper's write order instead: column 0 is the constant one, then the public
+//! parameters in ABI order, then the private parameters in ABI order, then the computed return.
+//! `main`'s internal columns follow the return.
 //!
 //! [`PROGRAM_FORMAT_VERSION`]: crate::program_header::PROGRAM_FORMAT_VERSION
 
@@ -96,7 +97,7 @@ pub struct WitnessManifest {
 }
 
 impl WitnessManifest {
-    /// The number of entry blob's `u64` cells, or `None` on overflow.
+    /// The number of `u64` cells in the entry blob, or `None` on overflow.
     pub fn entry_blob_cells(&self) -> Option<usize> {
         self.parameters
             .iter()
@@ -221,7 +222,7 @@ impl WitnessManifest {
     }
 }
 
-/// The witness columns `value` is written to.
+/// The witness column values `value` is written as.
 pub fn column_values<F: MavrosField>(
     value: &InputValueOrdered<F>,
     limb_bits: Option<usize>,
