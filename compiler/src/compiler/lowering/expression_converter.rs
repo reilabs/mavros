@@ -2264,11 +2264,6 @@ impl<'a> ExpressionConverter<'a> {
                 Some(result)
             }
             "unsafe_add" | "unsafe_sub" | "unsafe_mul" => {
-                let group = match name {
-                    "unsafe_add" => ArithGroup::Add,
-                    "unsafe_sub" => ArithGroup::Sub,
-                    _ => ArithGroup::Mul,
-                };
                 if !matches!(call.return_type, AstType::Integer(..)) {
                     self.reject_unsupported(
                         format!("`{name}` takes an integer type, not `{}`", call.return_type),
@@ -2277,11 +2272,14 @@ impl<'a> ExpressionConverter<'a> {
                     let typ = self.type_converter.convert_type(&call.return_type);
                     return Some(self.placeholder(b, Some(call.location), &typ));
                 }
-                let op = BinaryArithOpKind::unchecked_with_sign(
-                    group,
-                    ast_type_is_signed(&call.return_type),
-                )
-                .unwrap_or_else(|| ice!("`{name}` has no unchecked form"));
+                let op = match (name, ast_type_is_signed(&call.return_type)) {
+                    ("unsafe_add", false) => BinaryArithOpKind::UAddUnchecked,
+                    ("unsafe_add", true) => BinaryArithOpKind::SAddUnchecked,
+                    ("unsafe_sub", false) => BinaryArithOpKind::USubUnchecked,
+                    ("unsafe_sub", true) => BinaryArithOpKind::SSubUnchecked,
+                    (_, false) => BinaryArithOpKind::UMulUnchecked,
+                    (_, true) => BinaryArithOpKind::SMulUnchecked,
+                };
                 let lhs = self.convert_value(&call.arguments[0], b);
                 let rhs = self.convert_value(&call.arguments[1], b);
                 let result = self.emit_located(b, Some(call.location), |e| e.bin(op, lhs, rhs));

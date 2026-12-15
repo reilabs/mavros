@@ -357,8 +357,8 @@ impl DCE {
     /// check is `LowerWitnessIntegerArithOps`' range check on the field result.
     ///
     /// `None` when [`Config::rewrite_dead_partial_ops`] is off (the ranges exist only when it is
-    /// on), the operation is unchecked, an operand is a witness, the type cannot overflow, or the
-    /// domain proves it does not.
+    /// on), an operand is a witness, the type cannot overflow, or the domain proves it does not.
+    /// binary operation kinds fed into this function are always checked.
     fn overflow_check_survives(
         &self,
         analyses: Option<(&TypeInfo, &ValueRanges)>,
@@ -368,9 +368,6 @@ impl DCE {
         lhs: ValueId,
         rhs: ValueId,
     ) -> Option<usize> {
-        if kind.is_unchecked() {
-            return None;
-        }
         let (types, ranges) = analyses?;
         let function_types = types.get_function(function_id);
         let lhs_type = function_types.get_value_type(lhs);
@@ -1405,6 +1402,9 @@ fn unguarded_shift_operands(instruction: &OpCode) -> Option<(BinaryArithOpKind, 
 
 /// The operands of an unguarded `Add`/`Sub`/`Mul`, which Noir rejects on overflow whether or not
 /// anything reads the result.
+///
+/// An unchecked one is not matched as it doesn't owe a rejection, even if final lowering for a
+/// paritcular operation may reject on overflow.
 ///
 /// Matches only at the top level: a guarded operation must _not_ fail in an inactive branch, which
 /// `lower_overflow_guard` handles.
