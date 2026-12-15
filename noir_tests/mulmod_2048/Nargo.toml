@@ -1,0 +1,4 @@
+[package]
+name = "mulmod_2048"
+type = "bin"
+authors = []

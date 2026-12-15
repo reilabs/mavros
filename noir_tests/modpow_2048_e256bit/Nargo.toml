@@ -1,0 +1,4 @@
+[package]
+name = "modpow_2048"
+type = "bin"
+authors = []
