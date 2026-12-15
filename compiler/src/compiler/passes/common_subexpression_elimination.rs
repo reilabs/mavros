@@ -677,7 +677,8 @@ impl CSE {
                     | OpCode::InitGlobal { .. }
                     | OpCode::DropGlobal { .. }
                     | OpCode::Spread { .. }
-                    | OpCode::Unspread { .. } => {}
+                    | OpCode::Unspread { .. }
+                    | OpCode::MulMod { .. } => {}
                     OpCode::AssertConstant { .. } => ice_unvalidated_assert_constant(),
                     OpCode::Not { result: r, value } => {
                         let value_expr = get_expr(&exprs, &mut interner, value);

@@ -8,10 +8,7 @@ use crate::compiler::{
         shared::{
             limbs::widest_injective_int_bits_for_modulus, unreachable::unreachable_on_this_field,
         },
-        wide_witness_ints::{
-            rewriter::{IdentityShape, lowered_identity},
-            types::limb_widths,
-        },
+        wide_witness_ints::rewriter::{IdentityShape, lowered_identity},
     },
     ssa::hlssa::HLSSA,
 };
@@ -110,7 +107,7 @@ fn choose_limb_bits_for_modulus(
     let mut refused = None;
     for limb_bits in limb_candidates(modulus, max_limb_bits) {
         let is_unsound =
-            |(bits, shape): &&Identity| !shape.admits(&limb_widths(*bits, limb_bits), injective);
+            |(bits, shape): &&Identity| !shape.does_identity_hold(*bits, limb_bits, injective);
         match required.iter().find(is_unsound) {
             None => return Ok(limb_bits),
             Some(identity) => refused = Some((limb_bits, *identity)),

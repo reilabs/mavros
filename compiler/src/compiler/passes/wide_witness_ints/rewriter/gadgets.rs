@@ -8,7 +8,7 @@ use crate::compiler::{
 };
 use mavros_int_semantics::IntBits;
 
-impl Rewriter<'_> {
+impl Rewriter<'_, '_> {
     /// A single witnessed `bits`-wide value, split into range-checked limbs constrained to
     /// recombine to it.
     ///
