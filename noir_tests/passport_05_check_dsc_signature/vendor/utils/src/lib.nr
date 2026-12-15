@@ -1,6 +1,7 @@
 use std::convert::UnsafeFrom;
 
-// Packs each limb in a `Field`, which holds one of up to 16 bytes on bn254 only.
+// Packs each limb of up to 16 bytes in a `Field`, which requires a field of at least 128 bits.
+// Enabled on bn254 only: every other field takes the integer version below.
 #[field(bn254)]
 pub fn pack_be_bytes_into_u128s<let NBytes: u32, let N: u32, let MAX_FIELD_SIZE: u32>(
     x: [u8; NBytes],

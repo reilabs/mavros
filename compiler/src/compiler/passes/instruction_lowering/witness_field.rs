@@ -299,8 +299,8 @@ impl LowerWitnessFieldOps {
     }
 
     /// Lower the bit-decomposition builtin. The builtin is designed to provide a raw decomposition,
-    /// so this intentionally adds no canonicity check. That check is provided in unconstrained Noir
-    /// code by the user-facing `to_le_bits`/`to_be_bits` wrappers.
+    /// so this intentionally adds no canonicity check. That check is provided in Noir code by the
+    /// user-facing `to_le_bits`/`to_be_bits` wrappers.
     ///
     /// A `count` past the bits of a field element decomposes the element into its own bits and
     /// zero-extends them, as the pure decomposition does.
@@ -376,7 +376,7 @@ impl LowerWitnessFieldOps {
     }
 
     /// Lower the radix-decomposition builtin. Like `lower_to_bits`, this is designed to provide a
-    /// raw decomposition with no canonicity check; unconstrained Noir code in the user-facing
+    /// raw decomposition with no canonicity check; Noir code in the user-facing
     /// `to_le_bytes`/`to_be_bytes` wrappers provides that check. A `count` past the bytes of a
     /// field element zero-extends its own bytes too.
     fn lower_to_radix(
@@ -528,8 +528,8 @@ impl LowerWitnessFieldOps {
             };
             (results[0], binding)
         } else {
-            // Padding takes as many bytes as the element occupies, and every field's element
-            // occupies at least `MIN_LOOPED_RUN`, so a padded decomposition is looped.
+            // No padding: a decomposition shorter than `MIN_LOOPED_RUN` bytes fits in an element
+            // of every field.
             assert_eq!(
                 padding, 0,
                 "A byte decomposition padded past the element is too short to loop"
