@@ -37,7 +37,8 @@ enum TopLimb {
 /// Where the carry out of a chain's top limb goes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum CarryOut {
-    /// Nowhere: the operation is checked, and a carry past the top limb is its overflow.
+    /// Nowhere: a carry past the top limb is an overflow, which a checked operation's range check
+    /// on that limb rejects, and which an unchecked one ([`TopLimb::Unchecked`]) leaves in it.
     Zero,
 
     /// Out, always: an asserted ordering, whose subtraction has to borrow.
@@ -50,7 +51,8 @@ pub(super) enum CarryOut {
 /// What a carry chain leaves behind.
 pub(super) struct Chain {
     /// Each limb of the answer as a field element, range-checked at its width, the top one
-    /// unless [`TopLimb::CutByCaller`] says the caller bounds it.
+    /// unless [`TopLimb::CutByCaller`] says the caller bounds it or [`TopLimb::Unchecked`] leaves
+    /// it unbounded.
     pub(super) answer: Vec<ValueId>,
 
     /// The width of each limb, little-endian.
@@ -262,7 +264,8 @@ impl Rewriter<'_> {
         (self.relabel(flipped, width), true)
     }
 
-    /// An unsigned sum or difference, whose carry out of the top limb is its overflow.
+    /// An unsigned sum or difference, whose carry out of the top limb is its overflow. A checked
+    /// operation rejects it; an unchecked one leaves the top limb unbounded instead.
     ///
     /// Under a guard the answer is zero where the guard is off: the chain's range checks are off
     /// there, so the limbs it would leave are unbounded.
@@ -314,8 +317,8 @@ impl Rewriter<'_> {
         self.deliver(result, chain.answer, &chain.widths, bits, guard);
     }
 
-    /// Hand the limbs of an answer to `result`, each a field element range-checked at its width,
-    /// and zero where `guard` is off.
+    /// Hand the limbs of an answer to `result`, each a field element range-checked at its width
+    /// (bar an unchecked chain's top limb), and zero where `guard` is off.
     ///
     /// A gadget whose answer limbs are range-checked unguarded doesn't pass in a guard.
     /// Where its own guard is off its answer will be in range (but doesn't need to be zero).

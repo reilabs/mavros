@@ -191,6 +191,8 @@ impl LowerWitnessIntegerArithOps {
     // width certifies and so asks `two_limb_product_packing_fits`. A product one cell cannot hold
     // takes the limb-wise product in `WideWitnessInts` first (`single_cell_product_fits`, asserted at
     // entry). So the two refusals below are a backstop that cannot fire.
+    //
+    // An unchecked product skips all of that for one field product, the packing included.
     #[allow(clippy::too_many_arguments)]
     fn lower_unsigned_mul(
         &self,
@@ -208,7 +210,8 @@ impl LowerWitnessIntegerArithOps {
             "ICE: an int{bits} multiplication reached the single-cell lowering, whose product the field cannot hold"
         );
         if kind.is_unchecked() {
-            // The product is promised to fit `bits`, which the field holds, so one field product is sufficient.
+            // The product is promised to fit `bits`, which the field holds, so one field product
+            // is exact.
             let lhs_field = b.cast_to_field(lhs);
             let rhs_field = b.cast_to_field(rhs);
             let value = b.umul(lhs_field, rhs_field);

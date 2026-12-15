@@ -3774,8 +3774,9 @@ mod tests {
 /// analysis owes nothing there. That is the license `wrap_or_trap` relies on when it returns the
 /// non-wrapping interval for an operation that would overflow, and the sweep checks it.
 ///
-/// An unchecked operation never rejects, so for it `eval` is replaced by
-/// [`residue`](semantics::residue) and every wrapped value must be contained.
+/// An unchecked operation never rejects in the VM, which this analysis has to agree with, so for
+/// it `eval` is replaced by [`residue`](semantics::residue) and every wrapped value must be
+/// contained.
 ///
 /// γ is over **both** readings, as a `ValueRange` denotes the patterns both its intervals admit;
 /// checking one would pass a range unsound in the other.

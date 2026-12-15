@@ -118,8 +118,8 @@ fn foldable_widths(s1: usize, s2: usize) -> bool {
 /// Fold a pair of raw patterns under one reading.
 ///
 /// The arithmetic is [`mavros_int_semantics::eval`]'s. Everything this analysis adds is the refusal
-/// to fold what the model _rejects_: an overflowing `Add`, a zero divisor, `INT_MIN / -1`, an
-/// out-of-range shift amount. These are runtime errors in Noir, and folding one would delete the
+/// to fold what the model _rejects_: an overflowing checked `Add`, a zero divisor, `INT_MIN / -1`,
+/// an out-of-range shift amount. These are runtime errors in Noir, and folding one would delete the
 /// rejection along with the operation.
 ///
 /// `Shl` is not an exception though it may look like one. A left shift that pushes bits off the top

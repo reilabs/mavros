@@ -15,11 +15,13 @@
 //! The verdicts encode the engines' actual semantics:
 //!
 //! - **U/I `Add`/`Sub`/`Mul` are Never Speculated** Even though the executable backends wrap
-//!   (`vm/src/bytecode.rs` `cell_add`/`add_int128` mask to width): overflow is Noir-semantically an
-//!   error — the constant lattice refuses overflow folds as "an erroneous evaluation with a
-//!   backend-specific residue" — and a _witness-typed_ op's gadget lowering emits a rejecting
-//!   overflow `Rangecheck` when the value-range analysis cannot prove fit. Field arithmetic has no
-//!   such predicate and is total.
+//!   (`vm/src/bytecode.rs` `cell_add`/`add_int128` mask to width): overflow of a checked op is
+//!   Noir-semantically an error — the constant lattice refuses overflow folds as "an erroneous
+//!   evaluation with a backend-specific residue" — and a _witness-typed_ op's gadget lowering emits
+//!   a rejecting overflow `Rangecheck` when the value-range analysis cannot prove fit. An unchecked
+//!   op owes no rejection, but some of its lowerings still reject on overflow (narrow signed, wide
+//!   `Mul`; see `BinaryArithOpKind`'s unchecked operations), so it is gated the same way. Field
+//!   arithmetic has no such predicate and is total.
 //! - **`Div`/`Mod` are Undefined on a Zero Divisor**: LLVM's `udiv`/`sdiv` make it poison and the
 //!   VM's `cell_udiv` and friends answer zero — an arbitrary choice made so the interpreter stays
 //!   total, not an actual answer. `mavros-int-semantics` records that disagreement by having
