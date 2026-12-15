@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
 
 use num_bigint::BigUint;
 use tracing::{instrument, warn};
@@ -155,11 +155,11 @@ impl<F: MavrosField> Value<F> {
         match (self, other) {
             (Value::Const(lhs), Value::Const(rhs)) => Value::Const(lhs + rhs),
             (_, _) => {
-                let lhs = self.expect_linear_combination();
-                let rhs = other.expect_linear_combination();
+                let lhs = self.linear_terms();
+                let rhs = other.linear_terms();
                 let mut lhs_i = 0;
                 let mut rhs_i = 0;
-                let mut result = Vec::new();
+                let mut result = Vec::with_capacity(lhs.len() + rhs.len());
                 while lhs_i < lhs.len() && rhs_i < rhs.len() {
                     if lhs[lhs_i].0 == rhs[rhs_i].0 {
                         let r = lhs[lhs_i].1 + rhs[rhs_i].1;
@@ -329,11 +329,7 @@ impl<F: MavrosField> Value<F> {
                     return Value::Const(*c);
                 }
                 let c = F::from_element(*c);
-                let mut result = Vec::new();
-                for (i, cl) in lc.iter() {
-                    result.push((*i, c * *cl));
-                }
-                Value::LC(result)
+                Value::LC(lc.iter().map(|(i, cl)| (*i, c * *cl)).collect())
             }
             (_, _) => ice!("expected constant or linear combination and constant"),
         }
@@ -367,6 +363,15 @@ impl<F: MavrosField> Value<F> {
             _ => ice!("expected blob"),
         }
     }
+
+    /// The terms of a constant or linear combination, borrowed where the value stores them.
+    fn linear_terms(&self) -> Cow<'_, [(usize, F)]> {
+        match self {
+            Value::LC(lc) => Cow::Borrowed(lc),
+            _ => Cow::Owned(self.expect_linear_combination()),
+        }
+    }
+
     pub fn expect_linear_combination(&self) -> LC<F> {
         match self {
             Value::Const(c) => vec![(0, F::from_element(*c))],
