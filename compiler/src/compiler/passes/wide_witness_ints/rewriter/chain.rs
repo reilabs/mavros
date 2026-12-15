@@ -438,7 +438,10 @@ impl Rewriter<'_, '_> {
                 && (!top || out == CarryOut::Zero)
                 && let Some(limb) = self.passed_through(subtract, lhs[index], rhs[index])
             {
-                answer.push(self.cast(limb, CastTarget::Field));
+                answer.push(match self.known(limb) {
+                    Some(pattern) => self.limb_const(&pattern),
+                    None => self.cast(limb, CastTarget::Field),
+                });
                 continue;
             }
             let a = self.cast(lhs[index].0, CastTarget::Field);
