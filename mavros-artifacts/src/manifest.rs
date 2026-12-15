@@ -138,13 +138,9 @@ impl WitnessManifest {
                     check(param.column_start.is_none(), "zero-width parameter column")?;
                     continue;
                 }
-                match param.column_start {
-                    None => check(!public, "public parameter without columns")?,
-                    Some(start) => {
-                        check(start == column, "parameter column")?;
-                        column = add(column, param.columns, "parameter columns")?;
-                    }
-                }
+                check(param.num_cells > 0, "parameter columns without blob cells")?;
+                check(param.column_start == Some(column), "parameter column")?;
+                column = add(column, param.columns, "parameter columns")?;
             }
         }
         check(
@@ -157,7 +153,7 @@ impl WitnessManifest {
                 "zero-width return column",
             )?;
             if let Some(start) = ret.column_start {
-                check(start >= column, "return column")?;
+                check(start == column, "return column")?;
                 check(
                     add(start, ret.len, "return columns")? <= layout.algebraic_size,
                     "return columns outside the algebraic section",
@@ -282,7 +278,10 @@ fn check_columns<F: MavrosField>(
 ) -> Result<(), String> {
     // An elided or zero-width value is not in the witness, so there is nothing to check.
     let Some(column_start) = column_start else {
-        return Ok(());
+        return match len {
+            0 => Ok(()),
+            _ => Err(format!("{what} has {len} columns but no column start")),
+        };
     };
     let expected = column_values(value, limb_bits).map_err(|error| format!("{what}: {error}"))?;
     if expected.len() != len {
@@ -692,7 +691,7 @@ mod tests {
     };
 
     /// `fn main(x: Field, y: pub Field) -> pub Field { x * y }`: columns are
-    /// `[1, y, x, t3, t4, ret]`, with one constraint `y * x = ret`.
+    /// `[1, y, x, ret, t4, t5]`, with one constraint `y * x = ret`.
     fn r1cs() -> R1CS<Bn254> {
         R1CS {
             witness_layout: WitnessLayout {
@@ -711,7 +710,7 @@ mod tests {
             constraints: vec![R1C {
                 a: vec![(1, Bn254::from(1u64))],
                 b: vec![(2, Bn254::from(1u64))],
-                c: vec![(5, Bn254::from(1u64))],
+                c: vec![(3, Bn254::from(1u64))],
             }],
         }
     }
@@ -735,7 +734,7 @@ mod tests {
                 },
             ],
             returns: Some(ReturnSlot {
-                column_start: Some(5),
+                column_start: Some(3),
                 len: 1,
                 visibility: ParamVisibility::Public,
             }),
@@ -823,7 +822,7 @@ mod tests {
 
     #[test]
     fn artifact_round_trips() {
-        let cases: [fn(&mut WitnessManifest, &mut R1CS<Bn254>); 5] = [
+        let cases: [fn(&mut WitnessManifest, &mut R1CS<Bn254>); 4] = [
             |_, _| {},
             |m, _| m.returns = None,
             // A zero-width return has no columns.
@@ -832,12 +831,11 @@ mod tests {
                 ret.len = 0;
                 ret.column_start = None;
             },
-            // An unused private parameter has no columns.
-            |m, _| m.parameters[0].column_start = None,
-            // A zero-width parameter has none either.
+            // An elided or zero-width private parameter has none either, and the return moves up.
             |m, _| {
                 m.parameters[0].columns = 0;
                 m.parameters[0].column_start = None;
+                m.returns.as_mut().unwrap().column_start = Some(2);
             },
         ];
         for mutate in cases {
@@ -959,20 +957,39 @@ mod tests {
 
     #[test]
     fn artifact_rejects_inconsistent_entry_slots() {
-        let cases: [fn(&mut WitnessManifest, &mut R1CS<Bn254>); 8] = [
-            // A public parameter always has columns, and they come first.
+        let mutations: [fn(&mut WitnessManifest, &mut R1CS<Bn254>); 12] = [
+            // A public parameter should always have a column.
             |m, _| m.parameters[1].column_start = None,
+            // A public parameter should come first.
             |m, _| m.parameters[1].column_start = Some(2),
+            // A private parameter should not occupy the [1] position
             |m, _| m.parameters[0].column_start = Some(1),
+            // Parameters must be contiguous in the entry block.
             |m, _| m.parameters[0].column_start = Some(3),
-            // The return follows the parameters and stays inside the algebraic section.
+            // A private parameter with columns should have a start unless its `columns` hs been set to zero.
+            |m, _| {
+                m.parameters[0].column_start = None;
+                m.returns.as_mut().unwrap().column_start = Some(2);
+            },
+            // Parameters must have blob cells to fill.
+            |m, _| {
+                m.parameters[0].num_cells = 0;
+                m.parameters[1].num_cells = 8;
+            },
+            // The return should directly follow the parameters and stay inside the algebraic section.
             |m, _| m.returns.as_mut().unwrap().column_start = None,
             |m, _| m.returns.as_mut().unwrap().column_start = Some(2),
-            |m, _| m.returns.as_mut().unwrap().len = 2,
+            |m, _| m.returns.as_mut().unwrap().column_start = Some(4),
+            |m, _| m.returns.as_mut().unwrap().len = 4,
+            // A zero-width parameter should have no starting index.
+            |m, _| {
+                m.parameters[0].columns = 0;
+                m.returns.as_mut().unwrap().column_start = Some(2);
+            },
             // Parameter columns past the algebraic section.
             |_, r| r.witness_layout.algebraic_size = 2,
         ];
-        for (case, mutate) in cases.into_iter().enumerate() {
+        for (case, mutate) in mutations.into_iter().enumerate() {
             let (mut m, mut r) = (manifest(), r1cs());
             mutate(&mut m, &mut r);
             assert!(
@@ -1277,10 +1294,18 @@ mod tests {
         );
 
         let variants: [fn(&mut WitnessManifest); 6] = [
-            |m| m.returns.as_mut().unwrap().column_start = Some(3),
+            |m| {
+                let ret = m.returns.as_mut().unwrap();
+                ret.len = 0;
+                ret.column_start = None;
+            },
             |m| m.returns.as_mut().unwrap().visibility = ParamVisibility::Private,
             |m| m.returns = None,
-            |m| m.parameters[0].column_start = None,
+            |m| {
+                m.parameters[0].columns = 0;
+                m.parameters[0].column_start = None;
+                m.returns.as_mut().unwrap().column_start = Some(2);
+            },
             |m| m.parameters[0].name = "another_input".into(),
             |m| {
                 m.parameters[0].visibility = ParamVisibility::Public;
@@ -1305,8 +1330,8 @@ mod tests {
     fn non_canonical_coefficient_is_a_body_error() {
         let honest = bytes_of(manifest(), r1cs());
         let one = Bn254::from(1u64);
-        let limbs = bincode::serialize(&(5usize, [u64::MAX; 4])).unwrap();
-        let honest_limbs = bincode::serialize(&(5usize, {
+        let limbs = bincode::serialize(&(3usize, [u64::MAX; 4])).unwrap();
+        let honest_limbs = bincode::serialize(&(3usize, {
             use ark_ff::PrimeField as _;
             one.into_bigint().0
         }))

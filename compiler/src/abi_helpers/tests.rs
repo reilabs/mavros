@@ -284,7 +284,7 @@ fn the_return_is_not_an_input() {
     );
 }
 
-/// `fn main(x: str<2>, pub_y: pub str<2>) -> pub str<2>`: columns `[1, y, x, ..., ret]`.
+/// `fn main(x: str<2>, pub_y: pub str<2>) -> pub str<2>`: columns `[1, y, x, ret, ...]`.
 fn string_manifest(abi: &Abi) -> WitnessManifest {
     use mavros_artifacts::{ManifestParam, ParamVisibility, ReturnSlot};
     let parameters = abi
@@ -309,7 +309,7 @@ fn string_manifest(abi: &Abi) -> WitnessManifest {
     WitnessManifest {
         parameters,
         returns: Some(ReturnSlot {
-            column_start: Some(6),
+            column_start: Some(5),
             len: 2,
             visibility: ParamVisibility::Public,
         }),
@@ -324,11 +324,10 @@ fn witness_manifest_check_compares_every_named_column() {
     let declared = declared_return(&abi, Some(&str_value("ef"))).unwrap();
     let manifest = string_manifest(&abi);
     let field = |byte: u8| Bn254::from(byte as u64);
-    // witness[0] = 1, then the public y, the private x, an internal column, the return.
+    // witness[0] = 1, then the public y, the private x, the return, an internal column.
     let mut witness = vec![Bn254::from(1u64)];
-    witness.extend(b"cdab".iter().map(|b| field(*b)));
+    witness.extend(b"cdabef".iter().map(|b| field(*b)));
     witness.push(Bn254::from(99u64));
-    witness.extend(b"ef".iter().map(|b| field(*b)));
     let check = |declared: Option<&InputValueOrdered<Bn254>>, witness: &[Bn254]| {
         manifest.check_witness(&params, declared, witness)
     };
@@ -342,7 +341,7 @@ fn witness_manifest_check_compares_every_named_column() {
     );
 
     let mut wrong = witness.clone();
-    wrong.swap(6, 7);
+    wrong.swap(5, 6);
     let error = check(declared.as_ref(), &wrong).unwrap_err();
     assert!(error.contains("declared return"), "{error}");
     assert_eq!(check(None, &wrong), Ok(()));
@@ -354,6 +353,11 @@ fn witness_manifest_check_compares_every_named_column() {
         .check_witness(&params[..1], None, &witness)
         .unwrap_err();
     assert!(error.contains("inputs supplied"), "{error}");
+
+    let mut unplaced = manifest.clone();
+    unplaced.parameters[0].column_start = None;
+    let error = unplaced.check_witness(&params, None, &witness).unwrap_err();
+    assert!(error.contains("no column start"), "{error}");
 }
 
 #[test]
