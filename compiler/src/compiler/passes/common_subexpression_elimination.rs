@@ -20,10 +20,7 @@ use crate::{
                 OpCode, Radix,
             },
         },
-        util::{
-            ice_int_from_limbs_after_wide_witness_ints, ice_non_elided_tuple,
-            ice_unvalidated_assert_constant,
-        },
+        util::{ice_non_elided_tuple, ice_unvalidated_assert_constant},
     },
 };
 
@@ -608,9 +605,9 @@ impl CSE {
                     OpCode::WriteWitness {
                         result: Some(r),
                         value,
-                        pinned: false,
+                        column: None,
                     } => {
-                        // Two non-pinned writes with the same hint can share a slot.
+                        // Two writes with the same hint can share a slot.
                         let hint_expr = get_expr(&exprs, &mut interner, value);
                         let result_expr = interner.witness(hint_expr);
                         record_expr(
@@ -622,15 +619,15 @@ impl CSE {
                             result_expr,
                         );
                     }
-                    // Pinned WriteWitness and FreshWitness must not merge with anything;
-                    // skipping the Expr insert leaves `get_expr` to fall back to a
-                    // unique-per-ValueId `Expr::Variable`.
-                    OpCode::WriteWitness {
-                        result: Some(_),
-                        pinned: true,
-                        ..
-                    } => {}
-                    OpCode::FreshWitness { .. } => {}
+                    // Entry writes and FreshWitness must not merge with anything; skipping the
+                    // Expr insert leaves `get_expr` to fall back to a unique-per-ValueId
+                    // `Expr::Variable`.
+                    OpCode::WriteWitnesses { .. }
+                    | OpCode::WriteWitness {
+                        column: Some(_), ..
+                    }
+                    | OpCode::ReserveEntryColumns { .. } => {}
+                    OpCode::FreshWitness { .. } | OpCode::BlobRead { .. } => {}
                     OpCode::Rangecheck { value, max_bits } => {
                         let value_expr = get_expr(&exprs, &mut interner, value);
                         record_assertion(
@@ -697,7 +694,6 @@ impl CSE {
                     OpCode::TupleProj { .. }
                     | OpCode::TupleRefProj { .. }
                     | OpCode::MkTuple { .. } => ice_non_elided_tuple(),
-                    OpCode::IntFromLimbs { .. } => ice_int_from_limbs_after_wide_witness_ints(),
                     OpCode::Guard { .. } => {
                         // Guards are opaque to CSE
                     }

@@ -21,10 +21,7 @@ use crate::{
             Instruction, Located, SourceLocation, Terminator, ValueId,
             hlssa::{CastTarget, HLFunction, HLSSA, OpCode, RefCountOp, Type, TypeExpr},
         },
-        util::{
-            ice_int_from_limbs_after_wide_witness_ints, ice_non_elided_tuple,
-            ice_unvalidated_assert_constant,
-        },
+        util::{ice_non_elided_tuple, ice_unvalidated_assert_constant},
     },
 };
 
@@ -269,8 +266,10 @@ impl RCInsertion {
                     | OpCode::WriteWitness {
                         result: _,
                         value: _,
-                        pinned: _,
+                        column: _,
                     }
+                    | OpCode::WriteWitnesses { .. }
+                    | OpCode::ReserveEntryColumns { .. }
                     | OpCode::NextDCoeff { result: _ }
                     | OpCode::Lookup {
                         target: _,
@@ -286,6 +285,7 @@ impl RCInsertion {
                         result: _,
                         value: _,
                     }
+                    | OpCode::BlobRead { .. }
                     | OpCode::Spread { .. }
                     | OpCode::Unspread { .. }
                     | OpCode::Todo { .. } => {
@@ -308,9 +308,11 @@ impl RCInsertion {
                         currently_live.extend(rcd_inputs);
                         new_instructions.push(instruction)
                     }
+                    // An entry witness's column is a `u32`, which is not counted.
                     OpCode::FreshWitness {
                         result: r,
                         result_type: _,
+                        column: _,
                     } => {
                         // it is possible that fresh_witness is only used for the side effect,
                         // but the actual value is not used.
@@ -825,7 +827,6 @@ impl RCInsertion {
                         ice!("Guard should be lowered before RC insertion");
                     }
                     OpCode::MkTuple { .. } => ice_non_elided_tuple(),
-                    OpCode::IntFromLimbs { .. } => ice_int_from_limbs_after_wide_witness_ints(),
                 }
             }
             for param in block.get_parameter_values() {

@@ -1,7 +1,7 @@
 mod common;
 
 use mavros_artifacts::Bn254;
-use mavros_compiler::{abi_helpers, api, compiler::codegen::CodeGenOptions};
+use mavros_compiler::{api, compiler::codegen::CodeGenOptions};
 
 /// Check actual execution and the declared return, not just successful SSA construction.
 fn check(source: &str, inputs: &[&str]) {
@@ -21,13 +21,11 @@ fn check(source: &str, inputs: &[&str]) {
         let (params, declared_return) = api::read_prover_inputs(dir.path(), driver.abi()).unwrap();
         let result = api::run_witgen_from_binary(&mut binary, &r1cs, &params, None).unwrap();
         assert!(api::check_witgen(&r1cs, &result), "{input}");
-        abi_helpers::check_witness_manifest(
-            &driver.witness_manifest(&r1cs).unwrap(),
-            &params,
-            declared_return.as_ref(),
-            &result.out_wit_pre_comm,
-        )
-        .unwrap();
+        driver
+            .witness_manifest(&r1cs)
+            .unwrap()
+            .check_witness(&params, declared_return.as_ref(), &result.out_wit_pre_comm)
+            .unwrap();
     }
 }
 

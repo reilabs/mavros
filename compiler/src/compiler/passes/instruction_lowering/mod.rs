@@ -9,6 +9,7 @@ mod side_effect_free_guards;
 mod slice_insert_remove;
 mod slice_pop;
 mod slice_select;
+mod split_witness_writes;
 mod vacuous_rangechecks;
 mod witness_array;
 mod witness_assert;
@@ -29,6 +30,7 @@ use crate::compiler::{
         },
     },
     pass_manager::{AnalysisId, AnalysisStore, Pass, PassResult},
+    passes::entry_columns::EntryColumnLayout,
     ssa::{
         BlockId, ValueId,
         hlssa::{
@@ -49,6 +51,7 @@ use self::{
     slice_insert_remove::{LowerSliceInsert, LowerSliceRemove},
     slice_pop::LowerSlicePop,
     slice_select::LowerSliceSelect,
+    split_witness_writes::SplitWitnessWrites,
     vacuous_rangechecks::VacuousRangechecks,
     witness_array::LowerWitnessArrayOps,
     witness_assert::LowerWitnessAssertOps,
@@ -235,6 +238,15 @@ impl InstructionLowering {
         Self::with_lowerers(
             "instruction_lowering_slice_select",
             vec![Box::new(LowerSliceSelect::default())],
+            false,
+        )
+    }
+
+    /// Splits each witness write group into single writes to its columns of `layout`.
+    pub(crate) fn split_witness_writes(layout: EntryColumnLayout) -> Self {
+        Self::with_lowerers(
+            "instruction_lowering_split_witness_writes",
+            vec![Box::new(SplitWitnessWrites { layout })],
             false,
         )
     }

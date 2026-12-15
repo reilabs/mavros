@@ -105,6 +105,9 @@ pub struct SSA<Op: Instruction, Ty: SSAType, C: Clone + Debug + Eq + Hash> {
 
     /// Whether HLSSA slice lengths may represent physical capacity after purification.
     witness_slices_purified: bool,
+
+    /// The width `WideWitnessInts` cut witnessed wide integers' limbs at.
+    witness_limb_bits: Option<usize>,
 }
 
 impl<Op: Instruction, Ty: SSAType, C: Clone + Debug + Eq + Hash> Clone for SSA<Op, Ty, C> {
@@ -122,6 +125,7 @@ impl<Op: Instruction, Ty: SSAType, C: Clone + Debug + Eq + Hash> Clone for SSA<O
             constants: RwLock::new(self.constants.read().unwrap().clone()),
             field: self.field,
             witness_slices_purified: self.witness_slices_purified,
+            witness_limb_bits: self.witness_limb_bits,
         }
     }
 }
@@ -142,6 +146,7 @@ impl<Op: Instruction, Ty: SSAType, C: Clone + Debug + Eq + Hash> SSA<Op, Ty, C> 
             constants: RwLock::new(BiHashMap::default()),
             field,
             witness_slices_purified: false,
+            witness_limb_bits: None,
         }
     }
 
@@ -183,6 +188,7 @@ impl<Op: Instruction, Ty: SSAType, C: Clone + Debug + Eq + Hash> SSA<Op, Ty, C> 
                 constants: self.constants,
                 field: self.field,
                 witness_slices_purified: self.witness_slices_purified,
+                witness_limb_bits: self.witness_limb_bits,
             },
             self.functions,
             self.global_types,

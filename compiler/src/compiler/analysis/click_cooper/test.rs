@@ -1365,32 +1365,33 @@ fn disequality_from_false_edge() {
     assert!(!cc.known_unequal(fid, entry_id, x, y));
 }
 
-/// An unpinned witness write forwards `r → v`; distinct witnesses get distinct forwards and are
-/// never congruent; a _pinned_ write (a real constraint) forwards nothing.
+/// A witness write forwards `r → v`; distinct witnesses get distinct forwards and are never
+/// congruent; an entry write (a prover's input) forwards nothing.
 #[test]
-fn unpinned_witness_forwards_distinct_not_merged() {
+fn witness_writes_forward_distinct_not_merged() {
     let mut ssa = HLSSA::with_main(FieldConfig::bn254(), "main".to_string());
-    let (v1, v2) = (ssa.fresh_value(), ssa.fresh_value());
-    let (r1, r2, rp) = (ssa.fresh_value(), ssa.fresh_value(), ssa.fresh_value());
+    let (v1, v2, column) = (ssa.fresh_value(), ssa.fresh_value(), ssa.fresh_value());
+    let (r1, r2, re) = (ssa.fresh_value(), ssa.fresh_value(), ssa.fresh_value());
 
     let f = ssa.get_unique_entrypoint_mut();
     f.get_entry_mut().push_parameter(v1, Type::int(32));
     f.get_entry_mut().push_parameter(v2, Type::int(32));
+    f.get_entry_mut().push_parameter(column, Type::int(32));
     let entry = f.get_entry_mut();
     entry.push_test_instruction(OpCode::WriteWitness {
         result: Some(r1),
         value: v1,
-        pinned: false,
+        column: None,
     });
     entry.push_test_instruction(OpCode::WriteWitness {
         result: Some(r2),
         value: v2,
-        pinned: false,
+        column: None,
     });
     entry.push_test_instruction(OpCode::WriteWitness {
-        result: Some(rp),
+        result: Some(re),
         value: v1,
-        pinned: true,
+        column: Some(column),
     });
     entry.set_terminator(Terminator::Return(vec![]));
 
@@ -1398,8 +1399,8 @@ fn unpinned_witness_forwards_distinct_not_merged() {
     let cc = run_in_test(&ssa);
     assert_eq!(cc.witness_forward(fid, r1), [v1].as_slice());
     assert_eq!(cc.witness_forward(fid, r2), [v2].as_slice());
-    // A pinned write carries a real `r == v` constraint — it is not a free witness, no forward.
-    assert!(cc.witness_forward(fid, rp).is_empty());
+    // An entry write is the prover's input, not a free witness tied to its hint: no forward.
+    assert!(cc.witness_forward(fid, re).is_empty());
     // Two distinct free witnesses are never unified (the hard non-merge prohibition).
     assert!(!cc.known_equal(fid, r1, r2));
 }
@@ -1421,7 +1422,7 @@ fn witness_forward_unions_hint_and_value_of_reads() {
     entry.push_test_instruction(OpCode::WriteWitness {
         result: Some(r),
         value: v,
-        pinned: false,
+        column: None,
     });
     // `value_of(r)` strips r's witness wrapper: w1, w2 are honestly equal to r. Two separate
     // reads stay distinct (ValueOf is excluded from value-numbering), so both join r's set.
@@ -1438,7 +1439,7 @@ fn witness_forward_unions_hint_and_value_of_reads() {
     entry.push_test_instruction(OpCode::WriteWitness {
         result: Some(r2),
         value: v2,
-        pinned: false,
+        column: None,
     });
     entry.set_terminator(Terminator::Return(vec![]));
 
@@ -1928,6 +1929,7 @@ fn anticipated_gains_from_dead_back_edge() {
             .push_test_instruction(OpCode::FreshWitness {
                 result: wit,
                 result_type: Type::int(32),
+                column: None,
             });
         hf.get_entry_mut()
             .push_test_instruction(OpCode::BinaryArithOp {
@@ -2023,6 +2025,7 @@ fn live_back_edge_keeps_call_result_unstable() {
             .push_test_instruction(OpCode::FreshWitness {
                 result: wit,
                 result_type: Type::int(32),
+                column: None,
             });
         hf.get_entry_mut()
             .push_test_instruction(OpCode::BinaryArithOp {
@@ -3392,6 +3395,7 @@ fn anticipated_det_call_multi_return_per_index_bits() {
         entry.push_test_instruction(OpCode::FreshWitness {
             result: wit,
             result_type: Type::int(32),
+            column: None,
         });
         entry.set_terminator(Terminator::Return(vec![q, wit]));
     }
@@ -4407,7 +4411,7 @@ fn witness_forward_in_prunes_context_dead_forward() {
             .push_test_instruction(OpCode::WriteWitness {
                 result: Some(r),
                 value: w,
-                pinned: false,
+                column: None,
             });
         hf.get_block_mut(else_b)
             .set_terminator(Terminator::Jmp(after, vec![]));
@@ -4470,7 +4474,7 @@ fn conditional_queries_parity_under_empty_context() {
         .push_test_instruction(OpCode::WriteWitness {
             result: Some(r),
             value: x,
-            pinned: false,
+            column: None,
         });
     f.get_entry_mut().push_test_instruction(OpCode::Cmp {
         kind: CmpKind::Eq,
@@ -4893,7 +4897,7 @@ fn context_constant_can_split_congruence() {
             .push_test_instruction(OpCode::WriteWitness {
                 result: Some(r),
                 value: w,
-                pinned: false,
+                column: None,
             });
         hf.get_block_mut(else_b)
             .set_terminator(Terminator::Jmp(after, vec![]));
@@ -5123,6 +5127,7 @@ fn cross_call_no_congruence_for_nondeterministic_callee() {
             .push_test_instruction(OpCode::FreshWitness {
                 result: w,
                 result_type: Type::field(),
+                column: None,
             });
         hf.get_entry_mut()
             .set_terminator(Terminator::Return(vec![w]));
@@ -5482,10 +5487,12 @@ fn free_witnesses_are_not_congruent_so_comparison_not_folded() {
     entry.push_test_instruction(OpCode::FreshWitness {
         result: w1,
         result_type: Type::field(),
+        column: None,
     });
     entry.push_test_instruction(OpCode::FreshWitness {
         result: w2,
         result_type: Type::field(),
+        column: None,
     });
     entry.push_test_instruction(OpCode::Cmp {
         kind: CmpKind::Eq,
@@ -6801,6 +6808,7 @@ fn symbolic_jump_witness_operand_is_not_grafted() {
             .push_test_instruction(OpCode::FreshWitness {
                 result: wit,
                 result_type: Type::field(),
+                column: None,
             });
         hf.get_entry_mut()
             .push_test_instruction(OpCode::BinaryArithOp {

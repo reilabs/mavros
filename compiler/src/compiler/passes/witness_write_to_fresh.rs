@@ -6,10 +6,7 @@ use crate::compiler::{
     analysis::{flow_analysis::FlowAnalysis, types::TypeInfo},
     pass_manager::{Analysis, AnalysisId, AnalysisStore, Pass, PassResult},
     ssa::hlssa::{HLSSA, OpCode},
-    util::{
-        ice_int_from_limbs_after_wide_witness_ints, ice_non_elided_tuple,
-        ice_unvalidated_assert_constant,
-    },
+    util::{ice_non_elided_tuple, ice_unvalidated_assert_constant},
 };
 
 pub struct WitnessWriteToFresh {}
@@ -46,19 +43,28 @@ impl WitnessWriteToFresh {
                         OpCode::WriteWitness {
                             result: r,
                             value: v,
-                            pinned: _,
+                            column,
                         } => {
                             let tp = type_info.get_function(*function_id).get_value_type(*v);
-                            if tp.is_witness_of() {
-                                ice!("WriteWitness input has WitnessOf type: {:?}", tp);
-                            }
-                            if !tp.is_numeric() {
-                                ice!("Expected numeric type, got {:?}", tp);
+                            if tp.is_witness_of() || !tp.is_numeric() {
+                                ice!("a witness is written from a {:?}", tp);
                             }
                             OpCode::FreshWitness {
-                                result: r.unwrap(),
+                                result: r
+                                    .unwrap_or_else(|| ice!("a witness write without a result")),
                                 result_type: tp.clone(),
+                                column: *column,
                             }
+                        }
+                        OpCode::ReserveEntryColumns {
+                            count,
+                            fresh: false,
+                        } => OpCode::ReserveEntryColumns {
+                            count: *count,
+                            fresh: true,
+                        },
+                        OpCode::WriteWitnesses { .. } => {
+                            ice!("WriteWitnesses should be split before R1CS generation")
                         }
                         OpCode::Cmp { .. }
                         | OpCode::Cast { .. }
@@ -77,6 +83,7 @@ impl WitnessWriteToFresh {
                         | OpCode::AssertR1C { .. }
                         | OpCode::Call { .. }
                         | OpCode::ArrayGet { .. }
+                        | OpCode::BlobRead { .. }
                         | OpCode::ArraySet { .. }
                         | OpCode::SlicePush { .. }
                         | OpCode::SlicePop { .. }
@@ -88,6 +95,7 @@ impl WitnessWriteToFresh {
                         | OpCode::ToRadix { .. }
                         | OpCode::MemOp { .. }
                         | OpCode::FreshWitness { .. }
+                        | OpCode::ReserveEntryColumns { fresh: true, .. }
                         | OpCode::Constrain { .. }
                         | OpCode::NextDCoeff { .. }
                         | OpCode::MulConst { .. }
@@ -106,7 +114,6 @@ impl WitnessWriteToFresh {
                         OpCode::TupleProj { .. }
                         | OpCode::TupleRefProj { .. }
                         | OpCode::MkTuple { .. } => ice_non_elided_tuple(),
-                        OpCode::IntFromLimbs { .. } => ice_int_from_limbs_after_wide_witness_ints(),
                     };
                     *instruction = new_instruction;
                 }

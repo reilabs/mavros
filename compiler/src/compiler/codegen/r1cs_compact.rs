@@ -11,7 +11,7 @@
 //!
 //! A *satisfying assignment* is a witness vector with `w_0 = 1` satisfying every row
 //! `(A·w)(B·w) − C·w = 0`. `w_0 = 1` is a system-wide convention: rows are homogeneous, so no row
-//! can express it; it is established by the entry-point wrapper's pinned write and by the
+//! can express it; it is established by the entry-point wrapper's write of column 0 and by the
 //! proof system pinning the constant wire. The analysis models a hypothetical pass that applies
 //! its final substitution — merged columns read from their surviving representative, pinned columns
 //! become constants folded into column 0, and generally-eliminated columns become affine

@@ -4,6 +4,7 @@ pub mod program_header;
 
 use std::{cell::OnceCell, collections::BTreeMap, fmt::Display, ops::Deref};
 
+use mavros_int_semantics::IntBits;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest as _, Sha256};
 use tracing::error;
@@ -888,8 +889,40 @@ impl<F: MavrosField> R1CS<F> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputValueOrdered<F> {
     Field(F),
+    Int(IntBits),
     Vec(Vec<InputValueOrdered<F>>),
     Struct(Vec<(String, InputValueOrdered<F>)>),
+}
+
+impl<F: MavrosField> InputValueOrdered<F> {
+    pub fn as_cells(values: &[Self]) -> Vec<u64> {
+        let mut cells = Vec::new();
+        for value in values {
+            value.push_cells(&mut cells);
+        }
+        cells
+    }
+
+    fn push_cells(&self, cells: &mut Vec<u64>) {
+        match self {
+            InputValueOrdered::Field(element) => {
+                let start = cells.len();
+                cells.resize(start + F::STORAGE_CELLS, 0);
+                element.to_frame_cells(&mut cells[start..]);
+            }
+            InputValueOrdered::Int(pattern) => cells.extend_from_slice(pattern.limbs()),
+            InputValueOrdered::Vec(elements) => {
+                for element in elements {
+                    element.push_cells(cells);
+                }
+            }
+            InputValueOrdered::Struct(fields) => {
+                for (_, value) in fields {
+                    value.push_cells(cells);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

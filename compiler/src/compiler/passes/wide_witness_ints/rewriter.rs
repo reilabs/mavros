@@ -11,8 +11,6 @@ use crate::compiler::{
         types::{FunctionTypeInfo, TypeInfo},
         value_range_analysis::field_modulus,
     },
-    located::synthetic_file,
-    passes::prepare_entry_point::ENTRY_RETURN_ORIGIN,
     ssa::{
         BlockId, FunctionId, Located, Terminator, ValueId,
         hlssa::{
@@ -84,11 +82,6 @@ struct Rewriter<'a> {
     /// Where each global's slots moved to.
     globals: &'a Globals,
 
-    /// Whether the instruction being rewritten binds the entry point's return, the one place a
-    /// pinned wide write is sound: `bind_return_deep` follows it with the equality that bounds
-    /// its limbs.
-    at_entry_return: bool,
-
     out: Vec<OpCode>,
 }
 
@@ -135,7 +128,6 @@ pub(super) fn rewrite_function(
         let mut read_limbs = HashMap::default();
         for instr in &old_instructions {
             let location = instr.location().clone();
-            let at_entry_return = *location.file == *synthetic_file(ENTRY_RETURN_ORIGIN);
             let mut rewriter = Rewriter {
                 ssa,
                 value_map,
@@ -147,7 +139,6 @@ pub(super) fn rewrite_function(
                 read_limbs: &mut read_limbs,
                 known: &mut known,
                 globals,
-                at_entry_return,
                 out: Vec::new(),
             };
             rewriter.lower(instr.as_ref());
@@ -426,9 +417,19 @@ impl<'a> Rewriter<'a> {
 
     /// Limb `index` of a pure `bits`-wide `value`, at `width`, as a pure field element.
     fn limb_hint(&mut self, value: ValueId, bits: usize, index: usize, width: usize) -> ValueId {
-        let hint = self.shifted_down(value, bits, index * self.limb_bits());
-        let narrowed = self.cast(hint, CastTarget::Int(width));
+        let narrowed = self.limb_hint_int(value, bits, index, width);
         self.cast(narrowed, CastTarget::Field)
+    }
+
+    fn limb_hint_int(
+        &mut self,
+        value: ValueId,
+        bits: usize,
+        index: usize,
+        width: usize,
+    ) -> ValueId {
+        let hint = self.shifted_down(value, bits, index * self.limb_bits());
+        self.cast(hint, CastTarget::Int(width))
     }
 
     /// Limb `index` of a pure `bits`-wide `value`, at `width`, written to a witness column and
