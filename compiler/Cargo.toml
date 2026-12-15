@@ -8,7 +8,7 @@ edition = "2024"
 mavros-artifacts.workspace = true
 mavros-int-semantics.workspace = true
 mavros-limb-arith.workspace = true
-mavros-vm.workspace = true
+mavros-vm = { workspace = true, features = ["allocation-events"] }
 mavros-wasm-layout.workspace = true
 
 # The Noir crates that the compiler depends on (worldfnd/noir provekit-v2).

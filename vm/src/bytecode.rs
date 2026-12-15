@@ -851,45 +851,48 @@ pub enum AlocationEvent {
 
 #[derive(Clone)]
 pub struct AllocationInstrumenter {
+    /// Every allocation and free of the run, in order.
+    #[cfg(feature = "allocation-events")]
     pub events: Vec<AlocationEvent>,
+    /// The cells currently allocated on the stack.
+    stack: usize,
+    /// The cells currently allocated on the heap.
+    heap: usize,
 }
 
 impl AllocationInstrumenter {
     pub fn new() -> Self {
-        Self { events: vec![] }
+        Self {
+            #[cfg(feature = "allocation-events")]
+            events: vec![],
+            stack: 0,
+            heap: 0,
+        }
     }
 
     pub fn alloc(&mut self, ty: AllocationType, size: usize) {
+        *self.usage(&ty) += size;
+        #[cfg(feature = "allocation-events")]
         self.events.push(AlocationEvent::Alloc(ty, size));
     }
 
     pub fn free(&mut self, ty: AllocationType, size: usize) {
+        let usage = self.usage(&ty);
+        *usage = usage.saturating_sub(size);
+        #[cfg(feature = "allocation-events")]
         self.events.push(AlocationEvent::Free(ty, size));
+    }
+
+    fn usage(&mut self, ty: &AllocationType) -> &mut usize {
+        match ty {
+            AllocationType::Stack => &mut self.stack,
+            AllocationType::Heap => &mut self.heap,
+        }
     }
 
     /// Returns the final memory usage in bytes (0 means no leak).
     pub fn final_memory_usage(&self) -> usize {
-        let mut current_stack = 0usize;
-        let mut current_heap = 0usize;
-
-        for event in &self.events {
-            match event {
-                AlocationEvent::Alloc(AllocationType::Stack, size) => {
-                    current_stack += size * 8;
-                }
-                AlocationEvent::Alloc(AllocationType::Heap, size) => {
-                    current_heap += size * 8;
-                }
-                AlocationEvent::Free(AllocationType::Stack, size) => {
-                    current_stack = current_stack.saturating_sub(*size * 8);
-                }
-                AlocationEvent::Free(AllocationType::Heap, size) => {
-                    current_heap = current_heap.saturating_sub(*size * 8);
-                }
-            }
-        }
-
-        current_stack + current_heap
+        (self.stack + self.heap) * 8
     }
 }
 

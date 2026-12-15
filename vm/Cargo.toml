@@ -13,6 +13,11 @@ branching-interpreter = []
 # interpreter prints a sorted per-opcode report after each VM dispatch run.
 # Purely for profiling; adds two timer reads and two counter updates per opcode.
 vm-profile = []
+# When enabled, the allocation instrumenter keeps every allocation and free of a run, which the
+# memory charts are drawn from. The list grows with the run: tens of millions of entries on a large
+# circuit.
+allocation-events = []
+
 [dependencies]
 # Dependencies within the Mavros project
 mavros-artifacts.workspace = true
