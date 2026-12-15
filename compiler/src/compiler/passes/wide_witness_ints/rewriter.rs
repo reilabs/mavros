@@ -49,7 +49,6 @@ pub(super) use identity::IdentityShape;
 pub(super) use product::division_carries;
 pub(super) use product::multiplied;
 /// One instruction's worth of rewriting, plus the minting the gadgets need.
-///
 struct Rewriter<'a, 'e> {
     emitter: &'a mut HLBlockEmitter<'e>,
     value_map: &'a HashMap<ValueId, Vec<ValueId>>,
