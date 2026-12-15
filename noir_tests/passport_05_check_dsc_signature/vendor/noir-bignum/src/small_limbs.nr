@@ -222,8 +222,9 @@ fn assert_is_product<let L: u32>(
     high_carries: [Field; L],
 ) {
     std::static_assert(L >= 2, "The product check needs two limbs");
-    // A coefficient of `P` is below `2 * L * 2^48`, and a carry below `L * 2^24`.
-    std::static_assert(L <= 171, "A carry may not fit 33 bits");
+    // A coefficient of `P` is below `L * 2^48` in magnitude, so a carry is at most
+    // `L * (2^24 - 1) + 1`: below 2^32 up to `L = 256`. 171 limbs hold a modulus of 4096 bits.
+    std::static_assert(L <= 171, "The product check takes at most 171 limbs");
     std::static_assert(
         std::field::modulus_num_bits() as u32 >= 61,
         "The field is too narrow for limbs of 24 bits",
