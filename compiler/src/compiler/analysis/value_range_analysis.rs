@@ -690,7 +690,16 @@ impl ValueRangeAnalysis {
                     Sub => (l.unsigned().sub(r.unsigned()), l.signed().sub(r.signed())),
                     _ => (l.unsigned().mul(r.unsigned()), l.signed().mul(r.signed())),
                 };
-                Self::wrap_or_trap(width, signed, raw_u, raw_s)
+                match width {
+                    // An unchecked operation wraps rather than trapping, so neither reading may be
+                    // intersected away.
+                    Width::Bits(n) if kind.is_unchecked() => ValueRange::new(
+                        width,
+                        raw_u.wrap_to_unsigned_bits(n),
+                        raw_s.wrap_to_signed_bits(n),
+                    ),
+                    _ => Self::wrap_or_trap(width, signed, raw_u, raw_s),
+                }
             }
 
             Div | Rem => {
@@ -844,7 +853,7 @@ impl ValueRangeAnalysis {
 
     /// Combine the two readings of an `Add`, `Sub` or `Mul` result.
     ///
-    /// Both were computed by the same formula, but only one of them is _exact_: the declared type
+    /// Both were computed by the same formula, but only one of them is _exact_: a checked operation
     /// traps on overflow in its own reading, so an out-of-range result there is a program failure
     /// and may be intersected away. The other reading is merely congruent modulo the width, and is
     /// wrapped into its window instead.
@@ -3765,11 +3774,14 @@ mod tests {
 /// analysis owes nothing there. That is the license `wrap_or_trap` relies on when it returns the
 /// non-wrapping interval for an operation that would overflow, and the sweep checks it.
 ///
+/// An unchecked operation never rejects, so for it `eval` is replaced by
+/// [`residue`](semantics::residue) and every wrapped value must be contained.
+///
 /// γ is over **both** readings, as a `ValueRange` denotes the patterns both its intervals admit;
 /// checking one would pass a range unsound in the other.
 #[cfg(test)]
 mod int_semantics_conformance {
-    use mavros_int_semantics::{self as semantics, IntBits, IntOp, Outcome, corners};
+    use mavros_int_semantics::{self as semantics, IntBits, IntOp, corners};
 
     use super::*;
 
@@ -3829,6 +3841,12 @@ mod int_semantics_conformance {
             (K::SSub, IntOp::SSub),
             (K::UMul, IntOp::UMul),
             (K::SMul, IntOp::SMul),
+            (K::UAddUnchecked, IntOp::UAdd),
+            (K::SAddUnchecked, IntOp::SAdd),
+            (K::USubUnchecked, IntOp::USub),
+            (K::SSubUnchecked, IntOp::SSub),
+            (K::UMulUnchecked, IntOp::UMul),
+            (K::SMulUnchecked, IntOp::SMul),
             (K::UDiv, IntOp::UDiv),
             (K::SDiv, IntOp::SDiv),
             (K::URem, IntOp::URem),
@@ -3867,11 +3885,14 @@ mod int_semantics_conformance {
 
                         for a in gamma(l, bits) {
                             for b in gamma(r, bits) {
-                                let Outcome::Value(v) = semantics::eval(
-                                    op,
-                                    &IntBits::from_u128(bits, a),
-                                    &IntBits::from_u128(bits, b),
-                                ) else {
+                                let (a_bits, b_bits) =
+                                    (IntBits::from_u128(bits, a), IntBits::from_u128(bits, b));
+                                let value = if kind.is_unchecked() {
+                                    semantics::residue(op, &a_bits, &b_bits)
+                                } else {
+                                    semantics::eval(op, &a_bits, &b_bits).value()
+                                };
+                                let Some(v) = value else {
                                     // A rejected execution produces no value, so there is nothing
                                     // for the range to have contained.
                                     continue;
