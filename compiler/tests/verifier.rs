@@ -304,10 +304,10 @@ fn algebraic_constraints_and_shared_linear_combinations() {
     let (verifier_heap, ad_heap) = check(
         r#"
         fn main(x: u8, y: pub u8) -> pub u8 {
-            let (a, b) = (x as Field, y as Field);
+            let (a, b) = (Field::from(x), Field::from(y));
             let z = 3 * a - b + 7;
             let mut result = z * z;
-            for i in 0..4 { result = result * z + i as Field; }
+            for i in 0..4 { result = result * z + Field::from(i); }
             assert(result != 0);
             x
         }
@@ -405,8 +405,7 @@ fn check_wasm_at(source: &str, logup_soundness: u32, prover_toml: &str) -> usize
     let module = wasm_host::LoadedModule::load(&path).unwrap();
 
     let wasm =
-        wasm_host::run_witgen_loaded(&module, &r1cs, &inputs, driver.entry_blob_field_count())
-            .unwrap();
+        wasm_host::run_witgen_loaded(&module, &r1cs, &inputs, driver.entry_blob_cells()).unwrap();
     assert_eq!(wasm.out_wit_pre_comm, vm.out_wit_pre_comm);
     assert_eq!(wasm.out_wit_post_comm, vm.out_wit_post_comm);
     assert!(r1cs.check_witgen_output(
@@ -688,7 +687,7 @@ fn prover_artifacts_are_rejected_by_the_verifier() {
             })
             .collect(),
         entry_points: vec![0, 1],
-        entry_blob_field_count: 0,
+        entry_blob_cell_count: 0,
         global_frame_size: 0,
         constant_pool: vec![],
     }

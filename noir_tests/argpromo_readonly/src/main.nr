@@ -6,8 +6,8 @@ fn get(p: &mut Field) -> Field {
 }
 
 fn main(x: u8, expected: pub u8) {
-    let x = x as Field;
-    let expected = expected as Field;
+    let x = Field::from(x);
+    let expected = Field::from(expected);
 
     let mut v = x + 1;
     let r = get(&mut v);

@@ -82,12 +82,13 @@ fn on_both_lanes(
 }
 
 /// Asserts that both lanes accept `inputs` with `expected` as the declared return, and that both
-/// refuse a return one larger at the return check. This shows the return is constrained.
+/// refuse `wrong` at the return check. This shows the return is constrained.
 fn assert_returns(
     what: &str,
     compiled: &Compiled<Bls12_381>,
     inputs: &[InputValueOrdered<Bls12_381>],
     expected: Bls12_381,
+    wrong: Bls12_381,
 ) {
     let mut block = inputs.to_vec();
     block.push(input(expected));
@@ -95,7 +96,7 @@ fn assert_returns(
         assert!(verdict.is_accepted(), "{what}: {verdict:?}");
     }
 
-    *block.last_mut().unwrap() = input(expected + Bls12_381::ONE);
+    *block.last_mut().unwrap() = input(wrong);
     for verdict in on_both_lanes(compiled, &block) {
         assert!(
             matches!(verdict, Verdict::ReturnMismatch { .. }),
@@ -187,6 +188,7 @@ fn field_arithmetic_agrees_with_the_field() {
                         &compiled,
                         &[input(a), input(b)],
                         expected,
+                        expected + Bls12_381::ONE,
                     ),
                     None => {
                         // The VM refuses with a trap. The WASM lane produces a witness that the
@@ -222,7 +224,13 @@ fn field_constants_fold_modulo_the_bls12_381_prime() {
     let wrapped = (BigUint::from(1u8) << 255u32) - &r;
     let expected = (Bls12_381::ONE + Bls12_381::of_biguint(&wrapped))
         * Bls12_381::from(3u64).inverse().unwrap();
-    assert_returns("((r - 1)^2 + 2^255) / 3", &compiled, &[], expected);
+    assert_returns(
+        "((r - 1)^2 + 2^255) / 3",
+        &compiled,
+        &[],
+        expected,
+        expected + Bls12_381::ONE,
+    );
 }
 
 // INTEGER ARITHMETIC
@@ -307,6 +315,7 @@ fn integer_comparisons_agree_with_the_model_on_bls12_381() {
                         &compiled,
                         &input_block::<Bls12_381>(&[lhs, rhs]),
                         Bls12_381::from(holds),
+                        Bls12_381::from(!holds),
                     );
                 }
             }
@@ -403,10 +412,10 @@ fn a_field_element_decomposes_into_its_32_bytes() {
                     Endianness::Little => index,
                     Endianness::Big => 31 - index,
                 };
-                Bls12_381::from((a.value()[position / 8] >> (8 * (position % 8))) & 0xFF)
+                (a.value()[position / 8] >> (8 * (position % 8))) & 0xFF
             };
             let mut block = vec![input(a)];
-            block.extend((0..32).map(|index| input(byte(index))));
+            block.extend((0..32).map(|index| input(Bls12_381::from(byte(index)))));
             for verdict in on_both_lanes(&compiled, &block) {
                 assert!(
                     verdict.is_accepted(),
@@ -415,7 +424,7 @@ fn a_field_element_decomposes_into_its_32_bytes() {
             }
 
             let mut wrong = block.clone();
-            wrong[1] = input(byte(0) + Bls12_381::ONE);
+            wrong[1] = input(Bls12_381::from(byte(0) ^ 1));
             for verdict in on_both_lanes(&compiled, &wrong) {
                 assert!(
                     !verdict.is_accepted(),

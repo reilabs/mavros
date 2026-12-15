@@ -17,6 +17,7 @@ pub mod types;
 // The structure of the MRZ is slightly different between passports
 // and ID cards so we need to define indices for both types
 
+use std::convert::UnsafeFrom;
 use types::{
     DG1Data, MRZData, MRZName, MRZDOB, MRZYOB, MRZDocumentNumber, MRZNationality, MRZIssuingCountry,
 };
@@ -266,7 +267,7 @@ pub fn pack_be_bytes_into_field<let NBytes: u32, let MAX_FIELD_SIZE: u32>(
     let mut result: Field = 0;
     for i in 0..MAX_FIELD_SIZE {
         result *= 256;
-        result += x[i] as Field;
+        result += Field::from(x[i]);
     }
     std::as_witness(result);
     result
@@ -281,22 +282,22 @@ pub fn pack_be_bytes_into_u128s<let NBytes: u32, let N: u32, let MAX_FIELD_SIZE:
     let mut k = 0;
     for _j in 0..(MAX_FIELD_SIZE - (N * MAX_FIELD_SIZE - NBytes)) {
         limb *= 256;
-        limb += x[k] as Field;
+        limb += Field::from(x[k]);
         k += 1;
     }
     std::as_witness(limb);
 
-    result[N - 1] = limb as u128;
+    result[N - 1] = u128::unsafe_from(limb);
 
     for i in 1..N {
         let mut limb: Field = 0;
         for _j in 0..MAX_FIELD_SIZE {
             limb *= 256;
-            limb += x[k] as Field;
+            limb += Field::from(x[k]);
             k += 1;
         }
         std::as_witness(limb);
-        result[N - i - 1] = limb as u128;
+        result[N - i - 1] = u128::unsafe_from(limb);
     }
 
     result
@@ -311,7 +312,7 @@ pub fn pack_be_bytes_into_fields<let NBytes: u32, let N: u32, let MAX_FIELD_SIZE
     let mut k = 0;
     for _j in 0..(MAX_FIELD_SIZE - (N * MAX_FIELD_SIZE - NBytes)) {
         limb *= 256;
-        limb += x[k] as Field;
+        limb += Field::from(x[k]);
         k += 1;
     }
     std::as_witness(limb);
@@ -322,7 +323,7 @@ pub fn pack_be_bytes_into_fields<let NBytes: u32, let N: u32, let MAX_FIELD_SIZE
         let mut limb: Field = 0;
         for _j in 0..MAX_FIELD_SIZE {
             limb *= 256;
-            limb += x[k] as Field;
+            limb += Field::from(x[k]);
             k += 1;
         }
         std::as_witness(limb);
@@ -368,10 +369,10 @@ pub fn array_concat_as_field<let N: u32, let M: u32>(
 ) -> [Field; N + M] {
     let mut result = [0 as Field; N + M];
     for i in 0..N {
-        result[i] = array1[i] as Field;
+        result[i] = Field::from(array1[i]);
     }
     for i in 0..M {
-        result[N + i] = array2[i] as Field;
+        result[N + i] = Field::from(array2[i]);
     }
     result
 }

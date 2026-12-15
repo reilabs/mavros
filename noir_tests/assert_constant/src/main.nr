@@ -24,7 +24,7 @@ fn dynamic_vector(value: Field) -> [Field] {
 }
 
 fn main(x: u8) {
-    let x = x as Field;
+    let x = Field::from(x);
 
     forwards_constant(11);
     forwards_constant(12);

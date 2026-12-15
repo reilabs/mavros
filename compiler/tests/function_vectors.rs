@@ -1,21 +1,22 @@
 mod common;
 
 use mavros_artifacts::Bn254;
-use mavros_compiler::{abi_helpers, api, compiler::codegen::CodeGenOptions};
+use mavros_compiler::{api, compiler::codegen::CodeGenOptions};
 
 fn check(body: &str, expected: &[u64]) {
     for mode in ["", "unconstrained "] {
         let source = format!(
-            "fn inc(x: Field) -> Field {{ x + 1 }}
+            "use std::convert::UnsafeFrom;
+            fn inc(x: Field) -> Field {{ x + 1 }}
             fn dbl(x: Field) -> Field {{ x * 2 }}
             fn square(x: Field) -> Field {{ x * x }}
             type Callback = fn(Field) -> Field;
             fn replace(refs: [&mut Callback; 1]) {{ *refs[0] = dbl; }}
             fn get_ref(refs: [&mut Callback; 1]) -> &mut Callback {{ refs[0] }}
             {mode}fn main(i: u32, x: u8) -> pub u32 {{
-                let x = x as Field;
+                let x = Field::from(x);
                 let result: Field = {{ {body} }};
-                result as u32
+                u32::unsafe_from(result)
             }}"
         );
         let dir = common::noir_project(&source);
@@ -40,13 +41,11 @@ fn check(body: &str, expected: &[u64]) {
             let result = api::run_witgen_from_binary(&mut binary, &r1cs, &params, None)
                 .unwrap_or_else(|error| panic!("{source}, index {index}: {error}"));
             assert!(api::check_witgen(&r1cs, &result));
-            abi_helpers::check_witness_manifest(
-                &driver.witness_manifest(&r1cs).unwrap(),
-                &params,
-                declared_return.as_ref(),
-                &result.out_wit_pre_comm,
-            )
-            .unwrap();
+            driver
+                .witness_manifest(&r1cs)
+                .unwrap()
+                .check_witness(&params, declared_return.as_ref(), &result.out_wit_pre_comm)
+                .unwrap();
         }
     }
 }

@@ -24,7 +24,7 @@ fn check(index: u32, x: Field) {
 }
 
 fn main(index: u32, x: u8) {
-    let x = x as Field;
+    let x = Field::from(x);
 
     check(index, x);
     // Safety: the same checks are enforced by the constrained call above.

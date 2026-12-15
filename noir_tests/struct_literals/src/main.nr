@@ -12,14 +12,14 @@ fn sum_points(points: [Point; 3]) -> Point {
 }
 
 fn main(x1: u8, y1: u8, x2: u8, y2: u8, x3: u8, y3: u8, sum_x: pub u8, sum_y: pub u8) {
-    let x1 = x1 as Field;
-    let y1 = y1 as Field;
-    let x2 = x2 as Field;
-    let y2 = y2 as Field;
-    let x3 = x3 as Field;
-    let y3 = y3 as Field;
-    let sum_x = sum_x as Field;
-    let sum_y = sum_y as Field;
+    let x1 = Field::from(x1);
+    let y1 = Field::from(y1);
+    let x2 = Field::from(x2);
+    let y2 = Field::from(y2);
+    let x3 = Field::from(x3);
+    let y3 = Field::from(y3);
+    let sum_x = Field::from(sum_x);
+    let sum_y = Field::from(sum_y);
 
     let points = [
         Point { x: x1, y: y1 },

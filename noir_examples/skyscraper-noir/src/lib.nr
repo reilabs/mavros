@@ -59,12 +59,12 @@ fn bar(x: Field) -> Field {
     let mut pow: Field = 1;
     // First half: bytes[16..32]
     for i in 0..16 {
-        acc += pow * SBOX[(bytes[16 + i] as u32)] as Field;
+        acc += pow * Field::from(SBOX[(bytes[16 + i] as u32)]);
         pow *= 256;
     }
     // Second half: bytes[0..16]
     for i in 0..16 {
-        acc += pow * SBOX[(bytes[i] as u32)] as Field;
+        acc += pow * Field::from(SBOX[(bytes[i] as u32)]);
         pow *= 256;
     }
     acc

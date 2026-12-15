@@ -466,10 +466,10 @@ fn a_field_element_decomposes_into_its_8_bytes() {
                     Endianness::Little => index,
                     Endianness::Big => 7 - index,
                 };
-                Goldilocks::from((a.value() >> (8 * position)) & 0xFF)
+                (a.value() >> (8 * position)) & 0xFF
             };
             let mut block = vec![input(a)];
-            block.extend((0..8).map(|index| input(byte(index))));
+            block.extend((0..8).map(|index| input(Goldilocks::from(byte(index)))));
             for verdict in on_both_lanes(&compiled, &block) {
                 assert!(
                     verdict.is_accepted(),
@@ -478,7 +478,7 @@ fn a_field_element_decomposes_into_its_8_bytes() {
             }
 
             let mut wrong = block.clone();
-            wrong[1] = input(byte(0) + Goldilocks::ONE);
+            wrong[1] = input(Goldilocks::from(byte(0) ^ 1));
             for verdict in on_both_lanes(&compiled, &wrong) {
                 assert!(
                     !verdict.is_accepted(),

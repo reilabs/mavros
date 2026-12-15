@@ -69,7 +69,7 @@ impl LowerDegreeSpillingOps {
                 b.emit(OpCode::WriteWitness {
                     result: Some(result),
                     value: mul_hint,
-                    pinned: false,
+                    column: None,
                 });
                 b.constrain(lhs, rhs, result);
                 true

@@ -1,7 +1,7 @@
 struct P {}
 
 fn main(w: u8, expected: u32) {
-    let w = w as Field;
+    let w = Field::from(w);
 
     let s: [P] = @[];
     let mut l = 5;

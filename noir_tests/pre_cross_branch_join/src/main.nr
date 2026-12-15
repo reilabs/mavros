@@ -13,7 +13,7 @@ fn mix(i: u32, x: Field) -> Field {
 }
 
 fn main(x: u8, a: u32, b: u32) {
-    let x = x as Field;
+    let x = Field::from(x);
 
     let mut acc: Field = 0;
     for i in 0..4 {

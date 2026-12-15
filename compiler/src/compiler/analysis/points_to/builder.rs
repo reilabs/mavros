@@ -599,12 +599,14 @@ impl FnBuilder<'_> {
             // --- No pointer flow. ---
             OpCode::Cmp { .. }
             | OpCode::BinaryArithOp { .. }
-            | OpCode::IntFromLimbs { .. }
+            | OpCode::BlobRead { .. }
             | OpCode::ToBits { .. }
             | OpCode::ToRadix { .. }
             | OpCode::SliceLen { .. }
             | OpCode::MkSeqOfBlob { .. }
             | OpCode::WriteWitness { .. }
+            | OpCode::WriteWitnesses { .. }
+            | OpCode::ReserveEntryColumns { .. }
             | OpCode::DropGlobal { .. }
             | OpCode::Assert { .. }
             // Handled rather than ICE-d, unlike the downstream passes: points-to runs inside the

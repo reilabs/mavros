@@ -25,7 +25,7 @@ fn add_and_ignore(a: u8, b: u8) -> u8 {
 }
 
 fn main(w: u8) {
-    let w = w as Field;
+    let w = Field::from(w);
 
     // Keeps `main` from folding away entirely; the add inside the call is what is under test.
     assert(w != 0);

@@ -271,14 +271,21 @@ fn build_instr(builder: &mut GraphBuilder, instr: &OpCode, branch_conditions: &[
                 builder.value_position(*rhs),
             );
         }
-        OpCode::IntFromLimbs { result, limbs, .. } => {
-            // scalar result ≥ each limb's top
-            for limb in limbs {
-                builder.graph.add_ge(
-                    builder.value_position(*result),
-                    builder.value_position(*limb),
-                );
-            }
+        OpCode::BlobRead {
+            result,
+            blob,
+            offset,
+            ..
+        } => {
+            // scalar result ≥ the blob's and the offset's tops
+            builder.graph.add_ge(
+                builder.value_position(*result),
+                builder.value_position(*blob),
+            );
+            builder.graph.add_ge(
+                builder.value_position(*result),
+                builder.value_position(*offset),
+            );
         }
         OpCode::Cast {
             result,
@@ -571,6 +578,13 @@ fn build_instr(builder: &mut GraphBuilder, instr: &OpCode, branch_conditions: &[
                     .add_ge(builder.value_position(*r), Position::top());
             }
         }
+        OpCode::ReserveEntryColumns { .. } => {}
+        OpCode::WriteWitnesses { results, .. } => {
+            for r in results {
+                let ty = builder.value_type(*r);
+                builder.add_taint_to_leaves(builder.value_position(*r), Position::top(), ty);
+            }
+        }
         OpCode::Call {
             results,
             function: CallTarget::Static(callee),
@@ -735,7 +749,7 @@ fn writes_under_witness_cf(op: &OpCode) -> bool {
         OpCode::Guard { inner, .. } => writes_under_witness_cf(inner),
         OpCode::Cmp { .. }
         | OpCode::BinaryArithOp { .. }
-        | OpCode::IntFromLimbs { .. }
+        | OpCode::BlobRead { .. }
         | OpCode::Not { .. }
         | OpCode::Cast { .. }
         | OpCode::SExt { .. }
@@ -757,6 +771,8 @@ fn writes_under_witness_cf(op: &OpCode) -> bool {
         | OpCode::ToRadix { .. }
         | OpCode::Load { .. }
         | OpCode::WriteWitness { .. }
+        | OpCode::WriteWitnesses { .. }
+        | OpCode::ReserveEntryColumns { .. }
         | OpCode::Call { .. }
         | OpCode::ReadGlobal { .. }
         | OpCode::DropGlobal { .. }

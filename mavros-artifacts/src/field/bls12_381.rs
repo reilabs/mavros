@@ -306,6 +306,11 @@ unsafe impl MavrosField for Bls12_381 {
         Bls12_381([cells[0], cells[1], cells[2], cells[3]])
     }
 
+    fn from_frame_cells_checked(cells: &[u64]) -> Option<Self> {
+        let cells = [cells[0], cells[1], cells[2], cells[3]];
+        arith::is_canonical(cells).then_some(Bls12_381(cells))
+    }
+
     fn to_frame_cells(self, out: &mut [u64]) {
         out[..Self::STORAGE_CELLS].copy_from_slice(&self.0);
     }

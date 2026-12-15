@@ -1,6 +1,6 @@
 fn main(x: u8, expected: pub u8) {
-    let x = x as Field;
-    let expected = expected as Field;
+    let x = Field::from(x);
+    let expected = Field::from(expected);
 
     let fns: [fn(Field) -> Field; 4] = [
         |a: Field| -> Field { a + 1 },

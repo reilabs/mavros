@@ -9,7 +9,6 @@ use crate::{
     compiler::{
         analysis::flow_analysis::{CFG, FlowAnalysis},
         pass_manager::{Analysis, AnalysisId, AnalysisStore},
-        passes::shared::limbs::{int_limb_widths, multi_cell_int_bits},
         ssa::{
             FunctionId, SSAConstantsSnapshot, ValueId,
             hlssa::{
@@ -454,6 +453,38 @@ impl Types {
                 function_info.values.insert(*result, result_type);
                 Ok(())
             }
+            OpCode::BlobRead {
+                result,
+                blob,
+                offset,
+                result_type,
+            } => {
+                let blob_type = function_info
+                    .values
+                    .get(blob)
+                    .ok_or_else(|| format!("Blob value {blob:?} not found in type assignments"))?;
+                if !matches!(&blob_type.expr, TypeExpr::Blob(cell, _) if cell.expr == TypeExpr::Int(64))
+                {
+                    return Err(format!(
+                        "a blob read takes a blob of 64-bit cells but got a {blob_type}"
+                    ));
+                }
+                let offset_type = function_info.values.get(offset).ok_or_else(|| {
+                    format!("Offset value {offset:?} not found in type assignments")
+                })?;
+                if offset_type.expr != TypeExpr::Int(INDEX_BITS) {
+                    return Err(format!(
+                        "a blob offset must be a pure int{INDEX_BITS}, but read a {offset_type}"
+                    ));
+                }
+                if !matches!(result_type.expr, TypeExpr::Field | TypeExpr::Int(_)) {
+                    return Err(format!(
+                        "a blob should hold field and integer leaves, but read a {result_type}"
+                    ));
+                }
+                function_info.values.insert(*result, result_type.clone());
+                Ok(())
+            }
             OpCode::ArraySet {
                 result,
                 array,
@@ -640,10 +671,11 @@ impl Types {
                 function_info.values.insert(*result, result_type);
                 Ok(())
             }
-            OpCode::WriteWitness { result, value, .. } => {
-                let Some(result) = result else {
-                    return Ok(());
-                };
+            OpCode::WriteWitness {
+                result: Some(result),
+                value,
+                ..
+            } => {
                 let witness_type = function_info.values.get(value).ok_or_else(|| {
                     format!("Witness value {:?} not found in type assignments", value)
                 })?;
@@ -653,15 +685,31 @@ impl Types {
                     .insert(*result, Type::witness_of_collapsed(witness_type.clone()));
                 Ok(())
             }
+            OpCode::WriteWitness { result: None, .. } => Ok(()),
+            OpCode::WriteWitnesses {
+                results, values, ..
+            } => {
+                for (result, value) in results.iter().zip(values) {
+                    let witness_type = function_info.values.get(value).ok_or_else(|| {
+                        format!("Witness value {:?} not found in type assignments", value)
+                    })?;
+                    function_info
+                        .values
+                        .insert(*result, push_witness_of_to_leaves(witness_type.clone()));
+                }
+                Ok(())
+            }
             OpCode::FreshWitness {
                 result: r,
                 result_type: tp,
+                column: _,
             } => {
                 function_info
                     .values
                     .insert(*r, Type::witness_of(tp.clone()));
                 Ok(())
             }
+            OpCode::ReserveEntryColumns { .. } => Ok(()),
             OpCode::Constrain { a: _, b: _, c: _ } => Ok(()),
             OpCode::NextDCoeff { result: v } => {
                 function_info.values.insert(*v, Type::field());
@@ -912,43 +960,6 @@ impl Types {
                 function_info
                     .values
                     .insert(*result, Type::tuple_of(element_types.clone()));
-                Ok(())
-            }
-            OpCode::IntFromLimbs {
-                result,
-                limbs,
-                bits,
-            } => {
-                if *bits <= multi_cell_int_bits(field) {
-                    return Err(format!("an int{bits} is not held as limbs"));
-                }
-                let widths = int_limb_widths(*bits, field);
-                if widths.len() != limbs.len() {
-                    return Err(format!(
-                        "an int{bits} is {} limbs, not {}",
-                        widths.len(),
-                        limbs.len()
-                    ));
-                }
-                let mut witnessed = false;
-                for (limb, width) in limbs.iter().zip(widths) {
-                    let limb_type = function_info
-                        .values
-                        .get(limb)
-                        .ok_or_else(|| format!("Value {limb:?} not found in type assignments"))?;
-                    if limb_type.strip_witness().expr != TypeExpr::Int(width) {
-                        return Err(format!(
-                            "a limb of width {width} of an int{bits} has type {limb_type}"
-                        ));
-                    }
-                    witnessed |= limb_type.is_witness_of();
-                }
-                let result_type = if witnessed {
-                    Type::witness_of(Type::int(*bits))
-                } else {
-                    Type::int(*bits)
-                };
-                function_info.values.insert(*result, result_type);
                 Ok(())
             }
             OpCode::Todo {

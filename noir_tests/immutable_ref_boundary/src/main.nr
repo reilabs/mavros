@@ -26,7 +26,7 @@ unconstrained fn ordinary_calls(x: Field) -> Field {
 }
 
 fn main(x: u8, xs: [u8; 3]) {
-    let x = x as Field;
+    let x = Field::from(x);
 
     // Safety: each unconstrained result is checked against the constrained input.
     assert_eq(unsafe { read_ref(&x) }, x);

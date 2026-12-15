@@ -5,6 +5,7 @@ pub mod bls12_381;
 mod config;
 mod element;
 pub mod goldilocks;
+pub mod limbs;
 mod mavros_field;
 
 /// The BN254 scalar field, implemented by arkworks' `Fr`.

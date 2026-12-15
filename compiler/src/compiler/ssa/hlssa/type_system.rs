@@ -1,6 +1,7 @@
 use std::fmt::{Debug, Display, Formatter};
 
 use mavros_artifacts::FieldConfig;
+use mavros_int_semantics::IntBits;
 
 use crate::compiler::ssa::SSAType;
 
@@ -312,6 +313,64 @@ impl Type {
             TypeExpr::Field => field.field_bit_size() as usize,
             TypeExpr::WitnessOf(inner) => inner.get_bit_size(field),
             _ => ice!("Type is not numeric: {}", self),
+        }
+    }
+
+    /// How many blob cells a value of this type occupies in `field`.
+    pub fn blob_cells(&self, field: FieldConfig) -> usize {
+        match &self.expr {
+            TypeExpr::Field => field.storage_cells(),
+            TypeExpr::Int(bits) => IntBits::limbs_for_bits(*bits),
+            TypeExpr::Array(inner, size) => inner.blob_cells(field) * size,
+            TypeExpr::Tuple(element_types) => {
+                element_types.iter().map(|typ| typ.blob_cells(field)).sum()
+            }
+            TypeExpr::WitnessOf(inner) => inner.blob_cells(field),
+            _ => ice!("a blob holds no {}", self),
+        }
+    }
+
+    /// How many witness columns a value of this type takes.
+    pub fn column_count(&self) -> usize {
+        match &self.expr {
+            TypeExpr::Field | TypeExpr::Int(_) => 1,
+            TypeExpr::Array(inner, size) => inner.column_count() * size,
+            TypeExpr::Tuple(fields) => fields.iter().map(Type::column_count).sum(),
+            TypeExpr::WitnessOf(inner) => inner.column_count(),
+            _ => ice!("a witness column holds no {}", self),
+        }
+    }
+
+    /// The number of values in the type after flattening.
+    pub fn leaf_count(&self) -> usize {
+        match &self.expr {
+            TypeExpr::Tuple(fields) => fields.iter().map(Type::leaf_count).sum(),
+            TypeExpr::Array(inner, _) | TypeExpr::WitnessOf(inner) => inner.leaf_count(),
+            _ => 1,
+        }
+    }
+
+    /// The witness types of the values in the type after flattening, one per leaf.
+    pub fn witness_leaf_types(&self) -> Vec<Type> {
+        match &self.expr {
+            TypeExpr::Tuple(fields) => fields.iter().flat_map(Type::witness_leaf_types).collect(),
+            TypeExpr::Array(inner, size) => inner
+                .witness_leaf_types()
+                .into_iter()
+                .map(|element| element.array_of(*size))
+                .collect(),
+            TypeExpr::WitnessOf(inner) => inner.witness_leaf_types(),
+            _ => vec![Type::witness_of(self.clone())],
+        }
+    }
+
+    /// Whether the type holds an integer.
+    pub fn has_int_leaf(&self) -> bool {
+        match &self.expr {
+            TypeExpr::Tuple(fields) => fields.iter().any(Type::has_int_leaf),
+            TypeExpr::Array(inner, _) | TypeExpr::WitnessOf(inner) => inner.has_int_leaf(),
+            TypeExpr::Int(_) => true,
+            _ => false,
         }
     }
 

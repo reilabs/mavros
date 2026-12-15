@@ -209,7 +209,9 @@ than the widest a field element holds injectively (253 bits on bn254, 254 on BLS
 Goldilocks) crosses as its limbs, little-endian: 64-bit limbs on bn254 and BLS12-381 and 16-bit
 limbs on Goldilocks, one witness column each, each bounded to its width. `Prover.toml` states such a
 value, and an expected `return`, as one integer, quoted past `i64::MAX`, which the host splits into
-the same limbs.
+the same limbs. The host passes a parameter in as its little-endian 64-bit words and the circuit
+cuts it into limbs.
 
-A `Field` can be cast to a wider integer, including in constrained code; the compiler decomposes the
-canonical field value into limbs.
+A `Field` can be converted to a wider integer with
+[`unsafe_from`](./docs/field-agnosticism.md#field-semantics), including in constrained code; the
+compiler decomposes the canonical field value into limbs.

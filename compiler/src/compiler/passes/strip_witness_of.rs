@@ -10,10 +10,7 @@ use crate::compiler::{
     pass_manager::{AnalysisId, AnalysisStore, Pass, PassResult},
     passes::shared::value_replacements::ValueReplacements,
     ssa::hlssa::{HLSSA, OpCode, Type},
-    util::{
-        ice_int_from_limbs_after_wide_witness_ints, ice_non_elided_tuple,
-        ice_unvalidated_assert_constant,
-    },
+    util::{ice_non_elided_tuple, ice_unvalidated_assert_constant},
 };
 
 pub struct StripWitnessOf {}
@@ -111,8 +108,7 @@ impl StripWitnessOf {
             OpCode::MkTuple { .. } | OpCode::TupleProj { .. } | OpCode::TupleRefProj { .. } => {
                 ice_non_elided_tuple()
             }
-            OpCode::IntFromLimbs { .. } => ice_int_from_limbs_after_wide_witness_ints(),
-            OpCode::ReadGlobal { result_type, .. } => {
+            OpCode::ReadGlobal { result_type, .. } | OpCode::BlobRead { result_type, .. } => {
                 *result_type = result_type.strip_all_witness();
             }
             OpCode::Todo { result_types, .. } => {
@@ -143,6 +139,7 @@ impl StripWitnessOf {
             | OpCode::ToRadix { .. }
             | OpCode::MemOp { .. }
             | OpCode::WriteWitness { .. }
+            | OpCode::ReserveEntryColumns { .. }
             | OpCode::NextDCoeff { .. }
             | OpCode::BumpD { .. }
             | OpCode::Constrain { .. }
@@ -157,6 +154,9 @@ impl StripWitnessOf {
             OpCode::AssertConstant { .. } => ice_unvalidated_assert_constant(),
             OpCode::Guard { .. } => {
                 ice!("Found Guard but `LowerGuards` should have removed them")
+            }
+            OpCode::WriteWitnesses { .. } => {
+                ice!("Found WriteWitnesses but `lay_out_entry_columns` should have split them")
             }
         }
     }
