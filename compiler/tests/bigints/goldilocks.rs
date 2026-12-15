@@ -315,6 +315,9 @@ fn check_limbed_matrix(bits: usize) {
             Limbed::Product,
             Limbed::Quotient,
             Limbed::Remainder,
+            Limbed::UncheckedSum,
+            Limbed::UncheckedDifference,
+            Limbed::UncheckedProduct,
         ] {
             check_limbed_matrix_pairs(limbed, bits, &values, &values, rhs);
         }
@@ -325,6 +328,9 @@ fn check_limbed_matrix(bits: usize) {
             Limbed::SignedProduct,
             Limbed::SignedQuotient,
             Limbed::SignedRemainder,
+            Limbed::SignedUncheckedSum,
+            Limbed::SignedUncheckedDifference,
+            Limbed::SignedUncheckedProduct,
         ] {
             check_limbed_matrix_pairs(limbed, bits, &signed_values, &signed_values, rhs);
         }
@@ -770,7 +776,9 @@ fn every_limbed_operation_runs_on_wasm_at_128_bits() {
     use Limbed::{
         Difference, Ordering, Product, Quotient, Remainder, ShiftLeft, ShiftRight,
         SignedDifference, SignedOrdering, SignedProduct, SignedQuotient, SignedRemainder,
-        SignedShiftLeft, SignedShiftRight, SignedSum, Sum,
+        SignedShiftLeft, SignedShiftRight, SignedSum, SignedUncheckedDifference,
+        SignedUncheckedProduct, SignedUncheckedSum, Sum, UncheckedDifference, UncheckedProduct,
+        UncheckedSum,
     };
     let bits = 128;
     let int = |value: u128| IntBits::from_u128(bits, value);
@@ -795,8 +803,20 @@ fn every_limbed_operation_runs_on_wasm_at_128_bits() {
             .chain(rejected)
             .collect::<Vec<_>>()
     };
+    // An unchecked operation's overflowing pair is dropped rather than refused, so it runs the
+    // accepted pair alone.
     for limbed in [
-        Sum, Difference, Ordering, Product, Quotient, Remainder, ShiftLeft, ShiftRight,
+        Sum,
+        Difference,
+        Ordering,
+        Product,
+        Quotient,
+        Remainder,
+        ShiftLeft,
+        ShiftRight,
+        UncheckedSum,
+        UncheckedDifference,
+        UncheckedProduct,
     ] {
         check_limbed_pairs_on::<Goldilocks>(
             limbed,
@@ -815,6 +835,9 @@ fn every_limbed_operation_runs_on_wasm_at_128_bits() {
         SignedRemainder,
         SignedShiftLeft,
         SignedShiftRight,
+        SignedUncheckedSum,
+        SignedUncheckedDifference,
+        SignedUncheckedProduct,
     ] {
         for pairs in [
             with_a_rejection(limbed, (wide.clone(), seven.clone())),

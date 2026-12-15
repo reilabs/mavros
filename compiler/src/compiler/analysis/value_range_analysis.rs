@@ -2906,6 +2906,40 @@ mod tests {
     }
 
     #[test]
+    fn unchecked_arithmetic_wraps_in_both_readings() {
+        use crate::compiler::passes::shared::overflow_guard::overflow_provably_impossible;
+        use BinaryArithOpKind::*;
+        let w = Width::Bits(8);
+
+        // `c = unsafe_add(a, 1)` over any `u8` leaves the full range
+        let c = arith(UAddUnchecked, w, &u8r(0, 255), &u8r(1, 1));
+        assert_eq!(c.unsigned(), &iv(0, 255));
+
+        // A later checked `d = c - 1` cannot be proven to fit, and keeps its overflow check.
+        assert!(!overflow_provably_impossible(
+            &c,
+            &u8r(1, 1),
+            ArithGroup::Sub,
+            8,
+            false
+        ));
+
+        // A pinned overflow is the VM's wrapped value.
+        let c = arith(UAddUnchecked, w, &u8r(255, 255), &u8r(1, 1));
+        assert_eq!(c.unsigned(), &iv(0, 0));
+        let diff = arith(USubUnchecked, w, &u8r(0, 0), &u8r(1, 1));
+        assert_eq!(diff.unsigned(), &iv(255, 255));
+        let product = arith(UMulUnchecked, w, &u8r(16, 16), &u8r(16, 16));
+        assert_eq!(product.unsigned(), &iv(0, 0));
+        let sum = arith(SAddUnchecked, w, &i8r(127, 127), &i8r(1, 1));
+        assert_eq!(sum.signed(), &iv(-128, -128));
+        let diff = arith(SSubUnchecked, w, &i8r(-128, -128), &i8r(1, 1));
+        assert_eq!(diff.signed(), &iv(127, 127));
+        let product = arith(SMulUnchecked, w, &i8r(-128, -128), &i8r(-1, -1));
+        assert_eq!(product.signed(), &iv(-128, -128));
+    }
+
+    #[test]
     fn bitwise_operations_bound_negative_operands() {
         use BinaryArithOpKind::*;
         let w = Width::Bits(8);

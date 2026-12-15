@@ -253,6 +253,35 @@ fn arithmetic_agrees_at_the_top_of_the_two_cell_lane() {
     }
 }
 
+/// An unchecked `int128` product is one field product, which the promise keeps below `2^128`.
+#[test]
+fn an_unchecked_int128_product_is_one_field_product() {
+    sweep(BinaryArithOpKind::UMulUnchecked, 128);
+
+    let witness_len = |kind: BinaryArithOpKind| {
+        let oracle = BinaryOpOracle::<Bn254>::compile(kind, 128)
+            .unwrap_or_else(|e| panic!("{kind:?} at 128 bits failed to compile: {e}"));
+        let (a, b) = (IntBits::from_u128(128, 3), IntBits::from_u128(128, 5));
+        let verdict = oracle.compiled().run(&input_block::<Bn254>(&[
+            &a,
+            &b,
+            &IntBits::from_u128(128, 15),
+        ]));
+        verdict
+            .witness()
+            .unwrap_or_else(|| panic!("{kind:?}: 3 * 5 == 15 is refused: {verdict:?}"))
+            .len()
+    };
+    let (unchecked, checked) = (
+        witness_len(BinaryArithOpKind::UMulUnchecked),
+        witness_len(BinaryArithOpKind::UMul),
+    );
+    assert!(
+        unchecked < checked,
+        "the unchecked product has {unchecked} columns, the checked one {checked}"
+    );
+}
+
 /// A witnessed division and remainder past the host word and below the double lane, which the
 /// single cell checks with one field product: 65 is the first width past the host word, and 126 the
 /// widest whose `q·d` one bn254 element still holds.
@@ -388,7 +417,7 @@ fn every_witness_column_of_an_unsigned_ordering_is_pinned() {
 ///
 /// Each pair runs the chain its whole length: `(2^256 - 1) + 3` carries out of every limb below the
 /// top, `2^300 - 3` borrows out of each, and `3 < 2^300` is decided only in the top limb, so every
-/// lower carry is read as zero.
+/// lower carry is read as zero. The unchecked sum and difference run the same chains.
 #[test]
 fn every_witness_column_of_a_limbed_sum_difference_or_ordering_is_pinned() {
     let bits = 320usize;
@@ -396,30 +425,34 @@ fn every_witness_column_of_a_limbed_sum_difference_or_ordering_is_pinned() {
     let low_limbs_full = (BigUint::from(1u8) << (4 * 64usize)) - 1u8;
     let parameter = IntBits::from_u128(64, 3);
 
-    let sum = main_program(
-        FieldConfig::bn254(),
-        &[Type::int(64)],
-        &[Type::int(64)],
-        |e, params| {
-            let addend = e.cast_to(CastTarget::Int(bits), params[0]);
-            let augend = e.int_const(IntBits::from_biguint(bits, &low_limbs_full));
-            let sum = e.bin(BinaryArithOpKind::UAdd, augend, addend);
-            vec![e.cast_to(CastTarget::Int(64), sum)]
-        },
-    );
+    let sum = |kind: BinaryArithOpKind| {
+        main_program(
+            FieldConfig::bn254(),
+            &[Type::int(64)],
+            &[Type::int(64)],
+            |e, params| {
+                let addend = e.cast_to(CastTarget::Int(bits), params[0]);
+                let augend = e.int_const(IntBits::from_biguint(bits, &low_limbs_full));
+                let sum = e.bin(kind, augend, addend);
+                vec![e.cast_to(CastTarget::Int(64), sum)]
+            },
+        )
+    };
     let sum_low_limb = IntBits::from_u128(64, 2);
 
-    let difference = main_program(
-        FieldConfig::bn254(),
-        &[Type::int(64)],
-        &[Type::int(64)],
-        |e, params| {
-            let subtrahend = e.cast_to(CastTarget::Int(bits), params[0]);
-            let minuend = e.int_const(IntBits::from_biguint(bits, &high));
-            let difference = e.bin(BinaryArithOpKind::USub, minuend, subtrahend);
-            vec![e.cast_to(CastTarget::Int(64), difference)]
-        },
-    );
+    let difference = |kind: BinaryArithOpKind| {
+        main_program(
+            FieldConfig::bn254(),
+            &[Type::int(64)],
+            &[Type::int(64)],
+            |e, params| {
+                let subtrahend = e.cast_to(CastTarget::Int(bits), params[0]);
+                let minuend = e.int_const(IntBits::from_biguint(bits, &high));
+                let difference = e.bin(kind, minuend, subtrahend);
+                vec![e.cast_to(CastTarget::Int(64), difference)]
+            },
+        )
+    };
     let low_limb = IntBits::from_u128(64, u128::from(u64::MAX - 2));
 
     let ordering = main_program(
@@ -434,10 +467,26 @@ fn every_witness_column_of_a_limbed_sum_difference_or_ordering_is_pinned() {
     );
     let less = IntBits::from_u128(1, 1);
 
+    // The unchecked chain leaves its top limb unbounded, but on a run that does not overflow every
+    // column is still pinned by the limbs' identities.
     for (operation, ssa, answer) in [
-        ("UAdd", sum, sum_low_limb),
-        ("USub", difference, low_limb),
+        ("UAdd", sum(BinaryArithOpKind::UAdd), sum_low_limb.clone()),
+        (
+            "USub",
+            difference(BinaryArithOpKind::USub),
+            low_limb.clone(),
+        ),
         ("ULt", ordering, less),
+        (
+            "UAddUnchecked",
+            sum(BinaryArithOpKind::UAddUnchecked),
+            sum_low_limb,
+        ),
+        (
+            "USubUnchecked",
+            difference(BinaryArithOpKind::USubUnchecked),
+            low_limb,
+        ),
     ] {
         let compiled = Compiled::<Bn254>::compile(ssa)
             .unwrap_or_else(|error| panic!("{operation} at {bits} bits does not compile: {error}"));
@@ -760,7 +809,8 @@ fn an_unsigned_ordering_agrees_with_the_model_at_the_limb_corners() {
 }
 
 /// The operations the representation computes on limbs: the carry chain's three, the product's
-/// identity, the division built from it, and the shifts, each under either reading.
+/// identity, the division built from it, and the shifts, each under either reading, and the
+/// unchecked sum, difference and product.
 #[derive(Clone, Copy, Debug)]
 enum Limbed {
     Sum,
@@ -779,9 +829,29 @@ enum Limbed {
     SignedRemainder,
     SignedShiftLeft,
     SignedShiftRight,
+    UncheckedSum,
+    UncheckedDifference,
+    UncheckedProduct,
+    SignedUncheckedSum,
+    SignedUncheckedDifference,
+    SignedUncheckedProduct,
 }
 
 impl Limbed {
+    /// Whether the caller promises this operation does not overflow. Its lowering may answer
+    /// anything on a pair that does, so [`check_limbed_pairs_on`] checks only pairs that do not.
+    fn is_unchecked(self) -> bool {
+        matches!(
+            self,
+            Limbed::UncheckedSum
+                | Limbed::UncheckedDifference
+                | Limbed::UncheckedProduct
+                | Limbed::SignedUncheckedSum
+                | Limbed::SignedUncheckedDifference
+                | Limbed::SignedUncheckedProduct
+        )
+    }
+
     fn emit(self, e: &mut HLBlockEmitter<'_>, lhs: ValueId, rhs: ValueId) -> ValueId {
         match self {
             Limbed::Sum => e.bin(BinaryArithOpKind::UAdd, lhs, rhs),
@@ -800,6 +870,12 @@ impl Limbed {
             Limbed::SignedRemainder => e.bin(BinaryArithOpKind::SRem, lhs, rhs),
             Limbed::SignedShiftLeft => e.bin(BinaryArithOpKind::SShl, lhs, rhs),
             Limbed::SignedShiftRight => e.bin(BinaryArithOpKind::SShr, lhs, rhs),
+            Limbed::UncheckedSum => e.bin(BinaryArithOpKind::UAddUnchecked, lhs, rhs),
+            Limbed::UncheckedDifference => e.bin(BinaryArithOpKind::USubUnchecked, lhs, rhs),
+            Limbed::UncheckedProduct => e.bin(BinaryArithOpKind::UMulUnchecked, lhs, rhs),
+            Limbed::SignedUncheckedSum => e.bin(BinaryArithOpKind::SAddUnchecked, lhs, rhs),
+            Limbed::SignedUncheckedDifference => e.bin(BinaryArithOpKind::SSubUnchecked, lhs, rhs),
+            Limbed::SignedUncheckedProduct => e.bin(BinaryArithOpKind::SMulUnchecked, lhs, rhs),
         }
     }
 
@@ -822,25 +898,44 @@ impl Limbed {
             | Limbed::SignedOrdering
             | Limbed::SignedProduct
             | Limbed::SignedShiftLeft
-            | Limbed::SignedShiftRight => IntBits::zero(bits),
+            | Limbed::SignedShiftRight
+            | Limbed::UncheckedSum
+            | Limbed::UncheckedDifference
+            | Limbed::UncheckedProduct
+            | Limbed::SignedUncheckedSum
+            | Limbed::SignedUncheckedDifference
+            | Limbed::SignedUncheckedProduct => IntBits::zero(bits),
         }
     }
 
-    /// The model's answer, or [`None`] where it rejects the operands.
+    /// The model's answer, or [`None`] where it rejects the operands. An unchecked operation is
+    /// its checked twin, so [`None`] there is an overflow it was promised not to have.
     fn model(self, lhs: &IntBits, rhs: &IntBits) -> Option<IntBits> {
         match self {
-            Limbed::Sum => mavros_int_semantics::eval(IntOp::UAdd, lhs, rhs).value(),
-            Limbed::Difference => mavros_int_semantics::eval(IntOp::USub, lhs, rhs).value(),
-            Limbed::Product => mavros_int_semantics::eval(IntOp::UMul, lhs, rhs).value(),
+            Limbed::Sum | Limbed::UncheckedSum => {
+                mavros_int_semantics::eval(IntOp::UAdd, lhs, rhs).value()
+            }
+            Limbed::Difference | Limbed::UncheckedDifference => {
+                mavros_int_semantics::eval(IntOp::USub, lhs, rhs).value()
+            }
+            Limbed::Product | Limbed::UncheckedProduct => {
+                mavros_int_semantics::eval(IntOp::UMul, lhs, rhs).value()
+            }
             Limbed::Quotient => mavros_int_semantics::eval(IntOp::UDiv, lhs, rhs).value(),
             Limbed::Remainder => mavros_int_semantics::eval(IntOp::URem, lhs, rhs).value(),
             Limbed::ShiftLeft | Limbed::SignedShiftLeft => {
                 mavros_int_semantics::eval(IntOp::Shl, lhs, rhs).value()
             }
             Limbed::ShiftRight => mavros_int_semantics::eval(IntOp::UShr, lhs, rhs).value(),
-            Limbed::SignedSum => mavros_int_semantics::eval(IntOp::SAdd, lhs, rhs).value(),
-            Limbed::SignedDifference => mavros_int_semantics::eval(IntOp::SSub, lhs, rhs).value(),
-            Limbed::SignedProduct => mavros_int_semantics::eval(IntOp::SMul, lhs, rhs).value(),
+            Limbed::SignedSum | Limbed::SignedUncheckedSum => {
+                mavros_int_semantics::eval(IntOp::SAdd, lhs, rhs).value()
+            }
+            Limbed::SignedDifference | Limbed::SignedUncheckedDifference => {
+                mavros_int_semantics::eval(IntOp::SSub, lhs, rhs).value()
+            }
+            Limbed::SignedProduct | Limbed::SignedUncheckedProduct => {
+                mavros_int_semantics::eval(IntOp::SMul, lhs, rhs).value()
+            }
             Limbed::SignedQuotient => mavros_int_semantics::eval(IntOp::SDiv, lhs, rhs).value(),
             Limbed::SignedRemainder => mavros_int_semantics::eval(IntOp::SRem, lhs, rhs).value(),
             Limbed::SignedShiftRight => mavros_int_semantics::eval(IntOp::SShr, lhs, rhs).value(),
@@ -886,7 +981,7 @@ fn limbed_sums_differences_and_orderings_agree_with_the_model() {
 
 /// [`limbed_sums_differences_and_orderings_agree_with_the_model`] over every limb corner.
 #[test]
-#[ignore = "every limb corner of eight operations; well over an hour in a debug build"]
+#[ignore = "every limb corner of eleven operations; well over an hour in a debug build"]
 fn the_limbed_corner_matrix_agrees_with_the_model() {
     assert_eq!(
         witness_limb_bits(FieldConfig::bn254()),
@@ -895,13 +990,24 @@ fn the_limbed_corner_matrix_agrees_with_the_model() {
     );
     for bits in [254usize, 320] {
         let values = corners::wide_values(bits);
-        for limbed in [Limbed::Sum, Limbed::Difference, Limbed::Ordering] {
+        for limbed in [
+            Limbed::Sum,
+            Limbed::Difference,
+            Limbed::Ordering,
+            Limbed::UncheckedSum,
+            Limbed::UncheckedDifference,
+        ] {
             check_limbed_corners(limbed, bits, &values, Rhs::Witnessed);
         }
         let mut values = values;
         values.extend(half_width_corners(bits));
         let values = dedup(values);
-        for limbed in [Limbed::Product, Limbed::Quotient, Limbed::Remainder] {
+        for limbed in [
+            Limbed::Product,
+            Limbed::Quotient,
+            Limbed::Remainder,
+            Limbed::UncheckedProduct,
+        ] {
             check_limbed_corners(limbed, bits, &values, Rhs::Witnessed);
         }
         let amounts = limb_shift_amounts(bits, HOST_LIMB_BITS);
@@ -1046,6 +1152,48 @@ fn limbed_products_agree_with_the_model() {
         let values = dedup(values);
         for rhs in [Rhs::Witnessed, Rhs::Constant] {
             check_limbed_corners(Limbed::Product, bits, &values, rhs);
+        }
+    }
+}
+
+/// The unchecked sum, difference and product on limbs agree with the model wherever they do not
+/// overflow, under either reading.
+///
+/// The unsigned sum and difference leave their top limb unbounded and the signed ones wrap through
+/// the chain without their sign cuts, so these are lowerings the checked tests never build. The
+/// product's identity is the checked one's. 254 has a narrow top limb, 320 a full one.
+#[test]
+fn limbed_unchecked_operations_agree_with_the_model_where_they_do_not_overflow() {
+    let limb = witness_limb_bits(FieldConfig::bn254());
+    for bits in [254usize, 320] {
+        let one = IntBits::from_u128(bits, 1);
+        let top_limb = (bits - 1) / limb * limb;
+        let mut values = vec![
+            IntBits::zero(bits),
+            one.clone(),
+            IntBits::all_ones(limb).cast(bits),
+            one.shifted_left(limb),
+            one.shifted_left(top_limb),
+            IntBits::all_ones(bits),
+        ];
+        for limbed in [Limbed::UncheckedSum, Limbed::UncheckedDifference] {
+            check_limbed_corners(limbed, bits, &values, Rhs::Witnessed);
+        }
+        values.extend(half_width_corners(bits));
+        check_limbed_corners(
+            Limbed::UncheckedProduct,
+            bits,
+            &dedup(values),
+            Rhs::Witnessed,
+        );
+
+        let signed = signed_limb_corners(FieldConfig::bn254(), bits);
+        for limbed in [
+            Limbed::SignedUncheckedSum,
+            Limbed::SignedUncheckedDifference,
+            Limbed::SignedUncheckedProduct,
+        ] {
+            check_limbed_corners(limbed, bits, &signed, Rhs::Witnessed);
         }
     }
 }
@@ -1870,8 +2018,12 @@ fn check_limbed_corners(limbed: Limbed, bits: usize, values: &[IntBits], rhs: Rh
     // answer, and twenty of them at 320 bits make a WASM function past the reach of an aarch64
     // branch, which Cranelift refuses.
     let per_program = match limbed {
-        Limbed::SignedProduct | Limbed::SignedQuotient | Limbed::SignedRemainder => 8,
+        Limbed::SignedProduct
+        | Limbed::SignedQuotient
+        | Limbed::SignedRemainder
+        | Limbed::SignedUncheckedProduct => 8,
         Limbed::Product
+        | Limbed::UncheckedProduct
         | Limbed::Quotient
         | Limbed::Remainder
         | Limbed::ShiftLeft
@@ -1883,7 +2035,11 @@ fn check_limbed_corners(limbed: Limbed, bits: usize, values: &[IntBits], rhs: Rh
         | Limbed::Ordering
         | Limbed::SignedSum
         | Limbed::SignedDifference
-        | Limbed::SignedOrdering => 50,
+        | Limbed::SignedOrdering
+        | Limbed::UncheckedSum
+        | Limbed::UncheckedDifference
+        | Limbed::SignedUncheckedSum
+        | Limbed::SignedUncheckedDifference => 50,
     };
     for pairs in pairs.chunks(per_program) {
         check_limbed_pairs::<Bn254>(limbed, bits, pairs.to_vec(), rhs);
@@ -1935,6 +2091,9 @@ fn check_limbed_pairs<F: HarnessField>(
 /// ([`Limbed::idle_rhs`]). The pipeline must refuse on that run only. A constant right operand is
 /// not selected, so only the left goes idle, to zero or to all ones where zero is rejected (as
 /// `0 - INT_MIN` is); a pure left operand likewise leaves only the right to go idle.
+///
+/// An unchecked operation owes no refusal, and its lowering may answer anything on a pair that
+/// overflows, so only the pairs that do not are checked.
 fn check_limbed_pairs_on<F: HarnessField>(
     limbed: Limbed,
     bits: usize,
@@ -1942,6 +2101,13 @@ fn check_limbed_pairs_on<F: HarnessField>(
     rhs: Rhs,
     wasm_lane: bool,
 ) {
+    let pairs: Vec<(IntBits, IntBits)> = pairs
+        .into_iter()
+        .filter(|(a, b)| !limbed.is_unchecked() || limbed.model(a, b).is_some())
+        .collect();
+    if pairs.is_empty() {
+        return;
+    }
     let answers: Vec<Option<IntBits>> = pairs.iter().map(|(a, b)| limbed.model(a, b)).collect();
     let zero = IntBits::zero(bits);
     let idle_rhs: Vec<IntBits> = pairs.iter().map(|_| limbed.idle_rhs(bits)).collect();

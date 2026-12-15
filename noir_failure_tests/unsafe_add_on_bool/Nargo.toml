@@ -1,0 +1,6 @@
+[package]
+name = "unsafe_add_on_bool"
+type = "bin"
+authors = [""]
+
+[dependencies]

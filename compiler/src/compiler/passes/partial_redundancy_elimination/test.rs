@@ -235,7 +235,17 @@ fn integer_wrap_arithmetic_is_not_total() {
     let entry = ssa.get_unique_entrypoint().get_entry_id();
 
     use BinaryArithOpKind::*;
-    for kind in [UAdd, USub, UMul] {
+    for kind in [
+        UAdd,
+        USub,
+        UMul,
+        UAddUnchecked,
+        USubUnchecked,
+        UMulUnchecked,
+        SAddUnchecked,
+        SSubUnchecked,
+        SMulUnchecked,
+    ] {
         assert!(!oracle.is_total_at(&bin(kind, r, a, b), entry));
         assert!(!oracle.is_total_at(&bin(kind, r, wa, wa), entry));
     }
@@ -819,6 +829,27 @@ fn same_block_duplicate_is_redirected() {
     eliminate(&mut ssa);
 
     assert_eq!(return_values(&ssa), vec![r1]);
+}
+
+#[test]
+fn operations_merge_exactly_when_their_kinds_are_equal() {
+    for op1 in BinaryArithOpKind::ALL {
+        for op2 in BinaryArithOpKind::ALL {
+            let (mut ssa, vals) = main_with_params(&[Type::int(64), Type::int(64)]);
+            let (x, y) = (vals[0], vals[1]);
+            let (r1, r2) = (ssa.fresh_value(), ssa.fresh_value());
+            let f = ssa.get_unique_entrypoint_mut();
+            let entry = f.get_entry_mut();
+            entry.push_test_instruction(bin(op1, r1, x, y));
+            entry.push_test_instruction(bin(op2, r2, x, y));
+            entry.set_terminator(Terminator::Return(vec![r1, r2]));
+
+            eliminate(&mut ssa);
+
+            let merged = return_values(&ssa) == vec![r1, r1];
+            assert_eq!(merged, op1 == op2, "{op1:?} and {op2:?}");
+        }
+    }
 }
 
 #[test]
