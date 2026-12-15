@@ -207,6 +207,19 @@ impl LowerWitnessIntegerArithOps {
             single_cell_product_fits(b.field(), bits),
             "ICE: an int{bits} multiplication reached the single-cell lowering, whose product the field cannot hold"
         );
+        if kind.is_unchecked() {
+            // The product is promised to fit `bits`, which the field holds, so one field product is sufficient.
+            let lhs_field = b.cast_to_field(lhs);
+            let rhs_field = b.cast_to_field(rhs);
+            let value = b.umul(lhs_field, rhs_field);
+            let value = guarded_or_zero_field(b, value, guard);
+            b.emit(OpCode::Cast {
+                result,
+                value,
+                target: CastTarget::Int(bits),
+            });
+            return;
+        }
         let product_range = context.urange(lhs).mul(&context.urange(rhs));
         if bits == 128 && !range_fits_field_injectively(&product_range, b.field()) {
             // The limb width says a single `a·b` fits; this packing scales a two-product column by
@@ -232,22 +245,18 @@ impl LowerWitnessIntegerArithOps {
             let lo_product = b.umul(lhs_lo, rhs_lo);
             let lhs_cross = b.umul(lhs_lo, rhs_hi);
             let rhs_cross = b.umul(lhs_hi, rhs_lo);
-            if !kind.is_unchecked() {
-                let high_product = b.umul(lhs_hi, rhs_hi);
-                let zero = b.field_const(b.field().zero());
-                let flag = guard
-                    .map(|condition| b.cast_to_field(condition))
-                    .unwrap_or_else(|| b.field_const(b.field().one()));
-                b.constrain(flag, high_product, zero);
-            }
+            let high_product = b.umul(lhs_hi, rhs_hi);
+            let zero = b.field_const(b.field().zero());
+            let flag = guard
+                .map(|condition| b.cast_to_field(condition))
+                .unwrap_or_else(|| b.field_const(b.field().one()));
+            b.constrain(flag, high_product, zero);
 
             let cross = b.uadd(lhs_cross, rhs_cross);
             let shift = b.field_const(b.field().two_pow(witness_limb_bits(b.field())));
             let shifted_cross = b.umul(cross, shift);
             let value = b.uadd(lo_product, shifted_cross);
-            if !kind.is_unchecked() {
-                guarded_rangecheck(b, value, bits, guard);
-            }
+            guarded_rangecheck(b, value, bits, guard);
             let value = guarded_or_zero_field(b, value, guard);
             b.emit(OpCode::Cast {
                 result,
@@ -269,7 +278,7 @@ impl LowerWitnessIntegerArithOps {
         let lhs_field = b.cast_to_field(lhs);
         let rhs_field = b.cast_to_field(rhs);
         let value = b.umul(lhs_field, rhs_field);
-        if !kind.is_unchecked() && !product_range.proves_fits_in_unsigned_bits(bits) {
+        if !product_range.proves_fits_in_unsigned_bits(bits) {
             let rc_bits = narrow_rangecheck_width(&product_range, bits);
             guarded_rangecheck(b, value, rc_bits, guard);
         }
