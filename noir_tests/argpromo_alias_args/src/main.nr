@@ -10,8 +10,8 @@ fn add_into(dst: &mut Field, src: &mut Field) {
 }
 
 fn main(x: u8, expected: pub u8) {
-    let x = x as Field;
-    let expected = expected as Field;
+    let x = Field::from(x);
+    let expected = Field::from(expected);
 
     let mut v = x;
     add_into(&mut v, &mut v);

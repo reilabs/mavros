@@ -9,7 +9,7 @@ fn mid() -> &mut Field {
 }
 
 fn main(x: u8) {
-    let x = x as Field;
+    let x = Field::from(x);
 
     let z = mid();
     *z = x;

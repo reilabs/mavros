@@ -6,7 +6,7 @@ fn factorial(n: u32, acc: Field) -> Field {
     if n == 0 {
         acc
     } else {
-        factorial(n - 1, acc * (n as Field))
+        factorial(n - 1, acc * Field::from(n))
     }
 }
 
@@ -83,14 +83,14 @@ fn main(
     expected_even: pub u8,
     expected_odd: pub u8,
 ) {
-    let x = x as Field;
-    let a = a as Field;
-    let b = b as Field;
-    let expected_fact = expected_fact as Field;
-    let expected_sum = expected_sum as Field;
-    let expected_ping = expected_ping as Field;
-    let expected_even = expected_even as Field;
-    let expected_odd = expected_odd as Field;
+    let x = Field::from(x);
+    let a = Field::from(a);
+    let b = Field::from(b);
+    let expected_fact = Field::from(expected_fact);
+    let expected_sum = Field::from(expected_sum);
+    let expected_ping = Field::from(expected_ping);
+    let expected_even = Field::from(expected_even);
+    let expected_odd = Field::from(expected_odd);
 
     // --- Direct recursion ---
     // factorial(5, x) = 120 * x

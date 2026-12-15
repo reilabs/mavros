@@ -5,7 +5,7 @@ unconstrained fn read(value: Field, index: u32) -> Field {
 }
 
 fn main(value: u8, index: u32) {
-    let value = value as Field;
+    let value = Field::from(value);
 
     // Safety: exercise an invalid unconstrained read; execution must trap.
     let result = unsafe { read(value, index) };

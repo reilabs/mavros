@@ -4,8 +4,8 @@
 // must track it across the loop (the array group stays collapsed, not peeled);
 // mem2reg promotes the scalar `sum` accumulator. End-to-end correctness guard.
 fn main(seed: u8, expected: pub u8) {
-    let seed = seed as Field;
-    let expected = expected as Field;
+    let seed = Field::from(seed);
+    let expected = Field::from(expected);
 
     let mut acc = [seed, seed + 1, seed + 2, seed + 3];
     for i in 0..4 {

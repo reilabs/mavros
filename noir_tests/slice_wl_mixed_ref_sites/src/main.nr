@@ -16,9 +16,9 @@ fn grow(r: &mut [Field], v: Field) {
 }
 
 fn main(w: u8, elen_a: pub u8, elen_b: pub u8) {
-    let w = w as Field;
-    let elen_a = elen_a as Field;
-    let elen_b = elen_b as Field;
+    let w = Field::from(w);
+    let elen_a = Field::from(elen_a);
+    let elen_b = Field::from(elen_b);
 
     // Pure-length site: `a`'s own shapes never make this cell witness-length.
     let mut a: [Field] = [10];
@@ -30,9 +30,9 @@ fn main(w: u8, elen_a: pub u8, elen_b: pub u8) {
         grow(&mut b, 25);
     }
 
-    assert_eq(a.len() as Field, elen_a);
+    assert_eq(Field::from(a.len()), elen_a);
     assert_eq(a[0], 10);
     assert_eq(a[1], 15);
-    assert_eq(b.len() as Field, elen_b);
+    assert_eq(Field::from(b.len()), elen_b);
     assert_eq(b[0], 20);
 }

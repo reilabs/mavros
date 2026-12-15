@@ -6,9 +6,9 @@ struct P {
     b: Field,
 }
 fn main(w: u8, e_a: pub u8, e_len: pub u8) {
-    let w = w as Field;
-    let e_a = e_a as Field;
-    let e_len = e_len as Field;
+    let w = Field::from(w);
+    let e_a = Field::from(e_a);
+    let e_len = Field::from(e_len);
 
     let mut s: [P] = [P { a: 1, b: 2 }];
     if w == 1 {
@@ -16,10 +16,10 @@ fn main(w: u8, e_a: pub u8, e_len: pub u8) {
     }
     let (s2, last) = s.pop_back();
     assert_eq(last.a, e_a);
-    assert_eq(s2.len() as Field, e_len);
+    assert_eq(Field::from(s2.len()), e_len);
     let s3 = s2.insert(0, P { a: 5, b: 6 });
     assert_eq(s3[0].b, 6);
     let (s4, first) = s3.remove(0);
     assert_eq(first.a, 5);
-    assert_eq(s4.len() as Field, e_len);
+    assert_eq(Field::from(s4.len()), e_len);
 }

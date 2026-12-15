@@ -20,9 +20,9 @@ fn mid(s: [Field]) -> [Field] {
 }
 
 fn main(w: u8, la: pub u8, lc: pub u8) {
-    let w = w as Field;
-    let la = la as Field;
-    let lc = lc as Field;
+    let w = Field::from(w);
+    let la = Field::from(la);
+    let lc = Field::from(lc);
 
     // Pure-length site: `mid`'s own return shape stays pure here.
     let a: [Field] = [1];
@@ -35,9 +35,9 @@ fn main(w: u8, la: pub u8, lc: pub u8) {
     // Witness-length argument: this is what lifts `ext`'s joined parameter and return.
     let c = ext(b);
 
-    assert_eq(a2.len() as Field, la);
+    assert_eq(Field::from(a2.len()), la);
     assert_eq(a2[0], 1);
     assert_eq(a2[1], 9);
-    assert_eq(c.len() as Field, lc);
+    assert_eq(Field::from(c.len()), lc);
     assert_eq(c[0], 1);
 }

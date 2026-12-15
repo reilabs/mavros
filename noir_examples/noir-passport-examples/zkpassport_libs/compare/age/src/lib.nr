@@ -91,10 +91,10 @@ pub fn calculate_param_commitment(
     max_age_required: u8,
 ) -> Field {
     let mut params = [0 as Field; 4];
-    params[0] = PROOF_TYPE_AGE as Field;
-    params[1] = timestamp as Field;
-    params[2] = min_age_required as Field;
-    params[3] = max_age_required as Field;
+    params[0] = Field::from(PROOF_TYPE_AGE);
+    params[1] = Field::from(timestamp);
+    params[2] = Field::from(min_age_required);
+    params[3] = Field::from(max_age_required);
     Poseidon2::hash(params, 4)
 }
 
@@ -118,7 +118,7 @@ pub fn calculate_param_commitment_sha2(
 ) -> Field {
     let mut params = [0 as u8; 11];
     params[0] = PROOF_TYPE_AGE;
-    let timestamp_bytes: [u8; 8] = (timestamp as Field).to_be_bytes();
+    let timestamp_bytes: [u8; 8] = Field::from(timestamp).to_be_bytes();
     for i in 1..9 {
         params[i] = timestamp_bytes[i - 1];
     }

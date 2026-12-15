@@ -40,7 +40,7 @@ fn pow(base: u32, exp: u32) -> u32 {
  **/
 fn mgf1_sha1<let SEED_LEN: u32, let MASK_LEN: u32>(seed: [u8; SEED_LEN]) -> [u8; MASK_LEN] {
     // MASK_LEN must be less than 2^32 * SHA1_HASH_LEN
-    dep::std::field::bn254::assert_lt(MASK_LEN as Field, 0xffffffff * SHA1_HASH_LEN as Field + 1);
+    dep::std::field::bn254::assert_lt(Field::from(MASK_LEN), 0xffffffff * Field::from(SHA1_HASH_LEN) + 1);
 
     // SHA1_HASH_LEN bytes are added at each iteration
     let iterations = (MASK_LEN / SHA1_HASH_LEN) + 1;
@@ -57,7 +57,7 @@ fn mgf1_sha1<let SEED_LEN: u32, let MASK_LEN: u32>(seed: [u8; SEED_LEN]) -> [u8;
         }
 
         // Add counter to block
-        let counter_bytes: [u8; 4] = (i as Field).to_be_bytes();
+        let counter_bytes: [u8; 4] = Field::from(i).to_be_bytes();
         for j in 0..4 {
             block[SEED_LEN + j] = counter_bytes[j];
         }
@@ -82,7 +82,7 @@ fn mgf1_sha1<let SEED_LEN: u32, let MASK_LEN: u32>(seed: [u8; SEED_LEN]) -> [u8;
  **/
 fn mgf1_sha256<let SEED_LEN: u32, let MASK_LEN: u32>(seed: [u8; SEED_LEN]) -> [u8; MASK_LEN] {
     // MASK_LEN must be less than 2^32 * SHA256_HASH_LEN
-    dep::std::field::bn254::assert_lt(MASK_LEN as Field, 0xffffffff * SHA256_HASH_LEN as Field + 1);
+    dep::std::field::bn254::assert_lt(Field::from(MASK_LEN), 0xffffffff * Field::from(SHA256_HASH_LEN) + 1);
 
     // SHA256_HASH_LEN bytes are added at each iteration and there is at least 1 iteration
     // so if SHA256_HASH_LEN is not enough to fill MASK_LEN bytes in one iteration,
@@ -101,7 +101,7 @@ fn mgf1_sha256<let SEED_LEN: u32, let MASK_LEN: u32>(seed: [u8; SEED_LEN]) -> [u
         }
 
         // Add counter to block
-        let counter_bytes: [u8; 4] = (i as Field).to_be_bytes();
+        let counter_bytes: [u8; 4] = Field::from(i).to_be_bytes();
         for j in 0..4 {
             block[SEED_LEN + j] = counter_bytes[j];
         }
@@ -126,7 +126,7 @@ fn mgf1_sha256<let SEED_LEN: u32, let MASK_LEN: u32>(seed: [u8; SEED_LEN]) -> [u
  **/
 fn mgf1_sha384<let SEED_LEN: u32, let MASK_LEN: u32>(seed: [u8; SEED_LEN]) -> [u8; MASK_LEN] {
     // MASK_LEN must be less than 2^32 * SHA384_HASH_LEN
-    dep::std::field::bn254::assert_lt(MASK_LEN as Field, 0xffffffff * SHA384_HASH_LEN as Field + 1);
+    dep::std::field::bn254::assert_lt(Field::from(MASK_LEN), 0xffffffff * Field::from(SHA384_HASH_LEN) + 1);
 
     // SHA384_HASH_LEN bytes are added at each iteration
     let iterations = (MASK_LEN / SHA384_HASH_LEN) + 1;
@@ -143,7 +143,7 @@ fn mgf1_sha384<let SEED_LEN: u32, let MASK_LEN: u32>(seed: [u8; SEED_LEN]) -> [u
         }
 
         // Add counter to block
-        let counter_bytes: [u8; 4] = (i as Field).to_be_bytes();
+        let counter_bytes: [u8; 4] = Field::from(i).to_be_bytes();
         for j in 0..4 {
             block[SEED_LEN + j] = counter_bytes[j];
         }
@@ -167,7 +167,7 @@ fn mgf1_sha384<let SEED_LEN: u32, let MASK_LEN: u32>(seed: [u8; SEED_LEN]) -> [u
  **/
 fn mgf1_sha512<let SEED_LEN: u32, let MASK_LEN: u32>(seed: [u8; SEED_LEN]) -> [u8; MASK_LEN] {
     // MASK_LEN must be less than 2^32 * SHA512_HASH_LEN
-    dep::std::field::bn254::assert_lt(MASK_LEN as Field, 0xffffffff * SHA512_HASH_LEN as Field + 1);
+    dep::std::field::bn254::assert_lt(Field::from(MASK_LEN), 0xffffffff * Field::from(SHA512_HASH_LEN) + 1);
 
     // SHA512_HASH_LEN bytes are added at each iteration
     let iterations = (MASK_LEN / SHA512_HASH_LEN) + 1;
@@ -184,7 +184,7 @@ fn mgf1_sha512<let SEED_LEN: u32, let MASK_LEN: u32>(seed: [u8; SEED_LEN]) -> [u
         }
 
         // Add counter to block
-        let counter_bytes: [u8; 4] = (i as Field).to_be_bytes();
+        let counter_bytes: [u8; 4] = Field::from(i).to_be_bytes();
         for j in 0..4 {
             block[SEED_LEN + j] = counter_bytes[j];
         }

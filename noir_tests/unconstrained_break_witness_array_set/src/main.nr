@@ -37,9 +37,9 @@ unconstrained fn continuing(w: u32) -> [Field; 4] {
 }
 
 fn main(w: u32, e0: pub u8, e1: pub u8, e2: pub u8) {
-    let e0 = e0 as Field;
-    let e1 = e1 as Field;
-    let e2 = e2 as Field;
+    let e0 = Field::from(e0);
+    let e1 = Field::from(e1);
+    let e2 = Field::from(e2);
 
     let a = unsafe { breaking(w) };
     assert_eq(a[0], e0);

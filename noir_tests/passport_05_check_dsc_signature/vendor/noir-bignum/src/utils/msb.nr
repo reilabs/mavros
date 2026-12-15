@@ -22,13 +22,14 @@ pub(crate) unconstrained fn get_msb(x: u128) -> u32 {
         v |= v >> 32;
         v |= v >> 64;
         let index = (v.wrapping_mul(0x1FC10C2FBCF471B913B14CD2595D6D5)) >> 121;
-        (index as Field).assert_max_bit_size::<32>();
+        Field::from(index).assert_max_bit_size::<32>();
         MUL_DE_BRUIJN_BIT[index as u32]
     };
     result
 }
 
 mod tests {
+    use std::convert::UnsafeFrom;
     use crate::constants::{TWO_POW_120, TWO_POW_60};
     use crate::fns::unconstrained_helpers::__get_msb;
     use super::get_msb as get_msb128;
@@ -87,7 +88,7 @@ mod tests {
         v |= v >> 16;
         v |= v >> 32;
         let index = (v.wrapping_mul(0x6c04f118e9966f6b)) >> 57;
-        (index as Field).assert_max_bit_size::<32>();
+        Field::from(index).assert_max_bit_size::<32>();
         MUL_DE_BRUIJN_BIT_64[index as u32]
     }
 
@@ -114,14 +115,14 @@ mod tests {
     unconstrained fn test_get_msb_equivalence() {
         // Test single limb (64-bit number)
         let x = 0x8000000000000000;
-        let arr = [0, 0, x as u128, 0];
+        let arr = [0, 0, u128::unsafe_from(x), 0];
         let msb1 = __get_msb64(arr);
         let msb2 = __get_msb(arr);
         assert_eq(msb1, msb2);
 
         // Test multiple limbs (120-bit number)
         let x = 0x800000000000000000000000000000; // 120 bits number
-        let arr = [0, 0, x as u128, 0];
+        let arr = [0, 0, u128::unsafe_from(x), 0];
         let msb1 = __get_msb64(arr);
         let msb2 = __get_msb(arr);
         assert_eq(msb1, msb2);
@@ -134,7 +135,7 @@ mod tests {
 
         // Test all bits set (120 bits)
         let x = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF; // 120 bits
-        let arr = [0, x as u128, 0, 0];
+        let arr = [0, u128::unsafe_from(x), 0, 0];
         let msb1 = __get_msb64(arr);
         let msb2 = __get_msb(arr);
         assert_eq(msb1, msb2);
@@ -160,7 +161,7 @@ mod tests {
             0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFF, // all bits except highest
         ];
         for i in 0..patterns.len() {
-            let arr = [0, patterns[i] as u128, 0, 0];
+            let arr = [0, u128::unsafe_from(patterns[i]), 0, 0];
             let msb1 = __get_msb64(arr);
             let msb2 = __get_msb(arr);
             assert_eq(msb1, msb2);
@@ -168,10 +169,10 @@ mod tests {
 
         // Test with MSB in different array positions (120 bits)
         let x = 0x800000000000000000000000000000; // 120 bits
-        let arr1 = [x as u128, 0, 0, 0];
-        let arr2 = [0, x as u128, 0, 0];
-        let arr3 = [0, 0, x as u128, 0];
-        let arr4 = [0, 0, 0, x as u128];
+        let arr1 = [u128::unsafe_from(x), 0, 0, 0];
+        let arr2 = [0, u128::unsafe_from(x), 0, 0];
+        let arr3 = [0, 0, u128::unsafe_from(x), 0];
+        let arr4 = [0, 0, 0, u128::unsafe_from(x)];
         let msb1_1 = __get_msb64(arr1);
         let msb2_1 = __get_msb(arr1);
         assert_eq(msb1_1, msb2_1);

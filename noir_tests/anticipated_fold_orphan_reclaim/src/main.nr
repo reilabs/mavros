@@ -1,3 +1,5 @@
+use std::convert::UnsafeFrom;
+
 // Exercises SCS's reclamation of blocks orphaned by its own conditional `JmpIf` folds, at the
 // pre-WTI run (the one place a leftover orphan reaches an all-blocks consumer: the ArraySroa
 // cluster's PointsTo rebuild types every block against reachable-only type info).
@@ -16,7 +18,7 @@ fn main(a: [u8; 8], b: pub u8) {
     // Read from bytes, so the element is witnessed with no range the compiler tracks, and its
     // narrowing casts truncate.
     let a = Field::from_le_bytes_checked(a);
-    let b = b as Field;
+    let b = Field::from(b);
 
     let mut c = a;
     c = c + b;
@@ -25,7 +27,7 @@ fn main(a: [u8; 8], b: pub u8) {
     if c == d {
         out = a + 1;
     } else {
-        let t = (a as u32 + 1) as Field;
+        let t = Field::from(u32::unsafe_from(a) + 1);
         out = [t, b][0] * 2;
     }
     assert(c == d);

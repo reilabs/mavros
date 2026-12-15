@@ -1206,16 +1206,16 @@ mod tests {
     fn digest_encoding_is_pinned() {
         assert_eq!(
             hex(&r1cs().digest()),
-            "19a818fdfde1381d0a34923b663aeb61e431643eaf0cc3d8e435cd944a7289f4"
+            "e318c8b7334490e1e56afb04d38cd7c5b5f5490630a84af66d897ce19700bb5b"
         );
         let pinned = artifact(manifest(), r1cs());
         assert_eq!(
             pinned.circuit_digest_hex(),
-            "d0df127650e8d8338ed52329bb493b7c87570b385da6cf4828092e4046ba2156"
+            "e48d34dc8edce20ff773aaba5c5790c00190d2bc37b38cea897b3e416afaf345"
         );
         assert_eq!(
             hex(&pinned.digest()),
-            "e430bb28f2cb3e8f8c558c7ed89ca0119e10e1197854a572a1a6657443102e46"
+            "d440c57bb5a1ceba39145dfce9c643d4da4426fbfbf57f9a6cb204e55091eb36"
         );
 
         // The compiler version stays outside both digests.

@@ -6,10 +6,10 @@ fn bump_first(arr: &mut [Field; 3]) {
 }
 
 fn main(a: u8, b: u8, c: u8, e0: pub u8) {
-    let a = a as Field;
-    let b = b as Field;
-    let c = c as Field;
-    let e0 = e0 as Field;
+    let a = Field::from(a);
+    let b = Field::from(b);
+    let c = Field::from(c);
+    let e0 = Field::from(e0);
 
     let mut xs = [a, b, c];
     bump_first(&mut xs);

@@ -2,7 +2,7 @@
 ///
 /// On a witness this is a pure reinterpretation: it imposes no constraints, so the caller must
 /// bound `x` below `2^bits` itself, or the circuit carries the whole element under a narrower
-/// type. On a pure value it truncates, as `x as T` does.
+/// type. On a pure value it truncates, as `T::unsafe_from(x)` does for an integer `T`.
 #[foreign(unsafe_cast)]
 pub(crate) fn unsafe_cast<T>(x: Field) -> T {}
 

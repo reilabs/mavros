@@ -6,6 +6,6 @@ unconstrained fn decompose(x: Field) -> [u8; 40] {
 
 fn main(x: u8) -> pub u8 {
     // Safety: the decomposition fails before its bytes are used.
-    let bytes = unsafe { decompose(x as Field) };
+    let bytes = unsafe { decompose(Field::from(x)) };
     bytes[0]
 }

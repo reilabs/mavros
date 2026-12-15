@@ -79,7 +79,7 @@ impl SaltedValue<u32> {
                 self.salt != 0,
                 "Salt must be non-zero when computing the hash from a clear value and its salt",
             );
-            Poseidon2::hash([self.salt, self.value as Field], 2)
+            Poseidon2::hash([self.salt, Field::from(self.value)], 2)
         }
     }
 }

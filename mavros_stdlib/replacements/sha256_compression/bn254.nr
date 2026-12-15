@@ -1,6 +1,7 @@
 // SHA-256 compression function replacement
 // Replaces the stdlib sha256_compression lowlevel intrinsic.
 
+use crate::convert::{From, UnsafeFrom};
 use crate::mavros::{spread, unspread, unsafe_cast};
 
 use super::K;
@@ -102,7 +103,7 @@ impl Sigma1Word {
         let (e_and_f, _) = unspread_64(unsafe_cast(e_spread + f_spread));
         let (e_and_g, _) = unspread_64(unsafe_cast(e_spread + g_spread));
         // Safety: this is just an algebraic encoding of the ch function, so it will not overflow by construction.
-        unsafe_cast(e_and_f as Field + g.packed as Field - e_and_g as Field)
+        unsafe_cast(Field::from(e_and_f) + Field::from(g.packed) - Field::from(e_and_g))
     }
 
     fn wrapping_add<let N: u32>(a: [u32; N]) -> Self {
@@ -115,7 +116,7 @@ unconstrained fn split4_hint(f: u32, a: u32, b: u32, c: u32, d: u32) -> (Field, 
     let a0 = (f & (((1 << a) - 1) << (b + c + d))) >> (b + c + d);
     let a1 = (f & (((1 << b) - 1) << (c + d))) >> (c + d);
     let a2 = (f & (((1 << c) - 1) << d)) >> d;
-    (a0 as Field, a1 as Field, a2 as Field)
+    (Field::from(a0), Field::from(a1), Field::from(a2))
 }
 
 // Implicitly rangechecks f: the spread lookups on each chunk fail if any chunk is out of range,
@@ -125,16 +126,16 @@ fn split_and_spread_4<let a: u32, let b: u32, let c: u32, let d: u32>(f: u32) ->
     // Safety: the definition of `a3` ensures that `a0`, `a1`, `a2`, and `a3` form the proper decomposition of `f`. The calls to `spread`
     // ensure that each chunk is exactly in the defined range.
     let (a0, a1, a2) = unsafe { split4_hint(f, a, b, c, d) };
-    let a3 = (f as Field) - (a0 * ((1 << (b + c + d)) as Field)) - (a1 * ((1 << (c + d)) as Field)) - (a2 * ((1 << d) as Field));
+    let a3 = Field::from(f) - (a0 * Field::from(1 << (b + c + d))) - (a1 * Field::from(1 << (c + d))) - (a2 * Field::from(1 << d));
     // Safety: each chunk is constrained to its bit-width by the spread lookup (spread<N> fails if input >= 2^N).
-    (spread::<a>(unsafe_cast(a0)) as Field, spread::<b>(unsafe_cast(a1)) as Field, spread::<c>(unsafe_cast(a2)) as Field, spread::<d>(unsafe_cast(a3)) as Field)
+    (Field::from(spread::<a>(unsafe_cast(a0))), Field::from(spread::<b>(unsafe_cast(a1))), Field::from(spread::<c>(unsafe_cast(a2))), Field::from(spread::<d>(unsafe_cast(a3))))
 }
 
 unconstrained fn unspread_64_hint(f: u64) -> (Field, Field) {
     let mask22: u64 = (1 << 22) - 1;
     let a0 = (f >> 42) & mask22;
     let a1 = (f >> 20) & mask22;
-    (a0 as Field, a1 as Field)
+    (Field::from(a0), Field::from(a1))
 }
 
 // Implicitly rangechecks x: the unspread lookups on each limb fail if any limb is out of range,
@@ -143,13 +144,13 @@ fn unspread_64(x: u64) -> (u32, u32) {
     // Safety: the definition of `a2` ensures that `a0`, `a1`, and `a2` form the proper decomposition of `x`. The calls to `unspread`
     // ensure that each chunk is exactly in the defined range.
     let (a0, a1) = unsafe { unspread_64_hint(x) };
-    let a2 = (x as Field) - (a0 * pow2(42)) - (a1 * pow2(20));
+    let a2 = Field::from(x) - (a0 * pow2(42)) - (a1 * pow2(20));
     // Safety: each limb is constrained to its bit-width by the unspread lookup (unspread<N> fails if input is not a valid 2N-bit spread).
     let (a0_uns_0, a0_uns_1) = unspread::<11>(unsafe_cast(a0));
     let (a1_uns_0, a1_uns_1) = unspread::<11>(unsafe_cast(a1));
     let (a2_uns_0, a2_uns_1) = unspread::<10>(unsafe_cast(a2));
-    let a_0 = a2_uns_0 as Field + a1_uns_0 as Field * pow2(10) + a0_uns_0 as Field * pow2(21);
-    let a_1 = a2_uns_1 as Field + a1_uns_1 as Field * pow2(10) + a0_uns_1 as Field * pow2(21);
+    let a_0 = Field::from(a2_uns_0) + Field::from(a1_uns_0) * pow2(10) + Field::from(a0_uns_0) * pow2(21);
+    let a_1 = Field::from(a2_uns_1) + Field::from(a1_uns_1) * pow2(10) + Field::from(a0_uns_1) * pow2(21);
     // Safety: each component is rangechecked by unspread, and the weighted sum fits in 32 bits
     // (10 + 11 + 11 = 32). Consumer (wrapping_add -> split_and_spread_4) also rangechecks.
     (unsafe_cast(a_0), unsafe_cast(a_1))
@@ -180,7 +181,7 @@ fn small_sigma1(x: u32) -> u32 {
 }
 
 unconstrained fn wrapping_add_N_hint(a: Field) -> Field {
-    (a as u32) as Field
+    Field::from(u32::unsafe_from(a))
 }
 
 // Result must be rangechecked later!
@@ -189,14 +190,14 @@ fn unsafe_wrapping_add_N<let N: u32>(a: [u32; N]) -> Field {
     assert(N > 0);
     let mut sum: Field = 0;
     for i in a {
-        sum = sum + i as Field;
+        sum = sum + Field::from(i);
     }
     // Safety: this is unsafe - we know res and carry form a proper decomposition and carry is small,
     // but res needs rangechecking.
     let res = unsafe { wrapping_add_N_hint(sum) };
-    let carry = (sum - res as Field) / pow2(32);
+    let carry = (sum - res) / pow2(32);
     carry.assert_max_bit_size::<8>();
-    res as Field
+    res
 }
 
 fn wrapping_add_N<let N: u32>(a: [u32; N]) -> u32 {
@@ -208,7 +209,7 @@ fn wrapping_add_N<let N: u32>(a: [u32; N]) -> u32 {
 }
 
 fn pow2(n: u64) -> Field {
-    (1u64 << n) as Field
+    Field::from(1u64 << n)
 }
 
 pub fn sha256_compression(msg_block: [u32; 16], state: [u32; 8]) -> [u32; 8] {

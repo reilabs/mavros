@@ -449,7 +449,7 @@ unconstrained fn attach_len_to_msg_block(
 
     // Set the last two 4 byte ints as the first/second half of the 8 bytes of the length.
     let len = 8 * message_size;
-    let len_bytes: [u8; 8] = (len as Field).to_be_bytes();
+    let len_bytes: [u8; 8] = Field::from(len).to_be_bytes();
     for i in 0..=1 {
         let shift = i * 4;
         msg_block[INT_SIZE_PTR + i] = make_item(
@@ -498,7 +498,7 @@ fn hash_final_block(msg_block: MSG_BLOCK, mut state: STATE) -> HASH {
 
     // Return final hash as byte array
     for j in 0..8 {
-        let h_bytes: [u8; 4] = (state[j] as Field).to_be_bytes();
+        let h_bytes: [u8; 4] = Field::from(state[j]).to_be_bytes();
         for k in 0..4 {
             out_h[4 * j + k] = h_bytes[k];
         }

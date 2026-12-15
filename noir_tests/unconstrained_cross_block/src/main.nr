@@ -3,7 +3,7 @@ unconstrained fn add_one(x: Field) -> Field {
 }
 
 fn main(x: u8) {
-    let x = x as Field;
+    let x = Field::from(x);
 
     let y = unsafe { add_one(x) };
 
