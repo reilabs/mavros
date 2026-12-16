@@ -29,7 +29,7 @@ impl Rewriter<'_> {
         let OpCode::BinaryArithOp { kind, result, .. } = inner else {
             ice_unreachable!("`multiplied` matches only a binary operation");
         };
-        if *kind == BinaryArithOpKind::SMul {
+        if kind.is_signed() {
             self.lower_signed_product(*result, lhs, rhs, bits, guard);
             return true;
         }
@@ -88,6 +88,11 @@ pub(in super::super) fn multiplied(
         op,
         types,
         field,
-        &[BinaryArithOpKind::UMul, BinaryArithOpKind::SMul],
+        &[
+            BinaryArithOpKind::UMul,
+            BinaryArithOpKind::SMul,
+            BinaryArithOpKind::UMulUnchecked,
+            BinaryArithOpKind::SMulUnchecked,
+        ],
     )
 }

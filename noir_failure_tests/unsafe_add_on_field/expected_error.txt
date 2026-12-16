@@ -1,0 +1,1 @@
+`unsafe_add` takes an integer type, not `Field`

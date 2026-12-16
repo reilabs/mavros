@@ -118,18 +118,24 @@ fn foldable_widths(s1: usize, s2: usize) -> bool {
 /// Fold a pair of raw patterns under one reading.
 ///
 /// The arithmetic is [`mavros_int_semantics::eval`]'s. Everything this analysis adds is the refusal
-/// to fold what the model _rejects_: an overflowing `Add`, a zero divisor, `INT_MIN / -1`, an
-/// out-of-range shift amount. These are runtime errors in Noir, and folding one would delete the
+/// to fold what the model _rejects_: an overflowing checked `Add`, a zero divisor, `INT_MIN / -1`,
+/// an out-of-range shift amount. These are runtime errors in Noir, and folding one would delete the
 /// rejection along with the operation.
 ///
 /// `Shl` is not an exception though it may look like one. A left shift that pushes bits off the top
 /// **wraps**, and Noir reports an error only when the _amount_ reaches the width, so the model
 /// accepts it and returns the truncated value.
+///
+/// An unchecked operation has no rejection to keep, so it folds to the wrapped [`semantics::residue`].
 fn fold_int(kind: BinaryArithOpKind, x: &IntBits, y: &IntBits) -> Option<Constant> {
     if !foldable_widths(x.bits(), y.bits()) {
         return None;
     }
-    let v = semantics::eval(kind.into(), x, y).value()?;
+    let v = if kind.is_unchecked() {
+        semantics::residue(kind.into(), x, y)?
+    } else {
+        semantics::eval(kind.into(), x, y).value()?
+    };
     Some(Constant::Int(v))
 }
 
@@ -645,6 +651,17 @@ mod tests {
         ArithGroup::Xor,
     ];
 
+    /// Every kind the sweeps fold: each group's checked form under both signs, then the unchecked
+    /// forms.
+    fn swept_kinds() -> impl Iterator<Item = BinaryArithOpKind> {
+        ALL_GROUPS.into_iter().flat_map(|group| {
+            [false, true].into_iter().flat_map(move |signed| {
+                std::iter::once(BinaryArithOpKind::checked_with_sign(group, signed))
+                    .chain(BinaryArithOpKind::unchecked_with_sign(group, signed))
+            })
+        })
+    }
+
     /// The refinement relation this analysis holds with respect to the reference model.
     ///
     /// Folding runs long before the guard IR exists, so declining is always allowed. However, the
@@ -661,33 +678,29 @@ mod tests {
         let field = FieldConfig::bn254();
         let mut folds = 0usize;
 
-        for group in ALL_GROUPS {
-            for signed in [false, true] {
-                let kind = BinaryArithOpKind::with_sign(group, signed);
-
-                for &bits in corners::widths() {
-                    for &x in &corners::values(bits) {
-                        for &y in &corners::values(bits) {
-                            // `corners` deals in host words, so the pair is built once and both the
-                            // model and the folder are asked about the same two patterns.
-                            let (x, y) = (IntBits::from_u128(bits, x), IntBits::from_u128(bits, y));
-                            folds += check_one_fold(kind, bits, &x, &y, field);
-                        }
+        for kind in swept_kinds() {
+            for &bits in corners::widths() {
+                for &x in &corners::values(bits) {
+                    for &y in &corners::values(bits) {
+                        // `corners` deals in host words, so the pair is built once and both the
+                        // model and the folder are asked about the same two patterns.
+                        let (x, y) = (IntBits::from_u128(bits, x), IntBits::from_u128(bits, y));
+                        folds += check_one_fold(kind, bits, &x, &y, field);
                     }
-
-                    // A mixed-width pair, shifts included, panics downstream, so it never folds.
-                    let other = if bits == 8 { 16 } else { 8 };
-                    assert!(
-                        eval_binary(
-                            kind,
-                            &Constant::int(bits, 1),
-                            &Constant::int(other, 1),
-                            field
-                        )
-                        .is_none(),
-                        "{kind:?} folded a {bits}-by-{other} pair"
-                    );
                 }
+
+                // A mixed-width pair, shifts included, panics downstream, so it never folds.
+                let other = if bits == 8 { 16 } else { 8 };
+                assert!(
+                    eval_binary(
+                        kind,
+                        &Constant::int(bits, 1),
+                        &Constant::int(other, 1),
+                        field
+                    )
+                    .is_none(),
+                    "{kind:?} folded a {bits}-by-{other} pair"
+                );
             }
         }
 
@@ -705,7 +718,13 @@ mod tests {
         y: &IntBits,
         field: FieldConfig,
     ) -> usize {
-        let want = semantics::eval(kind.into(), x, y);
+        let want = if kind.is_unchecked() {
+            Outcome::Value(
+                semantics::residue(kind.into(), x, y).expect("add, sub and mul are total"),
+            )
+        } else {
+            semantics::eval(kind.into(), x, y)
+        };
         let got = eval_binary(
             kind,
             &Constant::Int(x.clone()),
@@ -736,17 +755,13 @@ mod tests {
         let field = FieldConfig::bn254();
         let mut folds = 0usize;
 
-        for group in ALL_GROUPS {
-            for signed in [false, true] {
-                let kind = BinaryArithOpKind::with_sign(group, signed);
+        for kind in swept_kinds() {
+            for bits in corners::WIDE_WIDTHS {
+                let (values, rhs) = corners::wide_operands(kind.into(), bits);
 
-                for bits in corners::WIDE_WIDTHS {
-                    let (values, rhs) = corners::wide_operands(kind.into(), bits);
-
-                    for x in &values {
-                        for y in &rhs {
-                            folds += check_one_fold(kind, bits, x, y, field);
-                        }
+                for x in &values {
+                    for y in &rhs {
+                        folds += check_one_fold(kind, bits, x, y, field);
                     }
                 }
             }

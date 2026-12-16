@@ -2080,12 +2080,35 @@ pub enum CallTarget {
 /// is the worst direction for a compiler that emits constraints.
 ///
 /// So **nothing may treat two forms of one group as interchangeable**, whichever kind of pair they
-/// are — see [`BinaryArithOpKind::signedness`], which is the discriminator every value-numbering
-/// key carries.
+/// are — see [`BinaryArithOpKind::signedness`]. The same holds between a checked operation and its
+/// unchecked twin, which agree wherever both produce a value but owe different rejections.
 ///
 /// `Shl` is worth naming separately even so, because its failure is not about overflow at all. It
 /// wraps under both readings, and what the signed form additionally rejects is a negative _amount_
 /// (`pure_guards::emit_invalid_shift_cond`), which the unsigned form has no way to express.
+///
+/// # Unchecked Operations
+///
+///
+/// - **Compile-time evaluation wraps**, as the VM executes the operation. Constant folding answers
+///   [`residue`](mavros_int_semantics::residue) and the value-range analysis wraps both readings.
+/// - **The circuit lowering may assume the promise.** On an overflowing input its result is
+///   unspecified: it may be the unreduced field value, the wrapped value, or a rejection.
+///
+/// Each width and sign lowers as is cheapest for it:
+///
+/// - Narrow unsigned: the checked lowering without the result's range check, so the result is one
+///   possibly unreduced field element. A `u128` product is then a single field product, as the result
+///   is guaranteed to fit in an element.
+/// - Narrow signed: unchanged. The lowering decodes through the sign encoding, which bounds the result anyway.
+/// - Wide unsigned `+`/`-`: the carry chain without the top limb's range check.
+/// - Wide signed `+`/`-`: the carry chain, which wraps in two's complement limbs, without the sign
+///   cuts and the check that the operands' and result's signs agree.
+/// - Wide `*`: unchanged. The polynomial identity rejects an overflow as it checks the product, so
+///   there is no separate check to drop.
+///
+/// Since some of these still reject on overflow, an unchecked operation is **not** total, and is
+/// never speculated (`partial_redundancy_elimination::totality`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BinaryArithOpKind {
     UAdd,
@@ -2094,6 +2117,12 @@ pub enum BinaryArithOpKind {
     SSub,
     UMul,
     SMul,
+    UAddUnchecked,
+    SAddUnchecked,
+    USubUnchecked,
+    SSubUnchecked,
+    UMulUnchecked,
+    SMulUnchecked,
     UDiv,
     SDiv,
     URem,
@@ -2130,19 +2159,23 @@ pub enum ArithGroup {
 impl From<BinaryArithOpKind> for mavros_int_semantics::IntOp {
     /// The model operation of the same name. Many-to-one: [`BinaryArithOpKind::UShl`] and
     /// [`BinaryArithOpKind::SShl`] are both `IntOp::Shl`, as a left shift is one map on the bit
-    /// pattern under either reading, with an unsigned amount. Rejections belong to the guard IR,
-    /// not to `eval`.
+    /// pattern under either reading, with an unsigned amount. Each unchecked operation is its
+    /// checked twin, as the two compute the same residue. Rejections belong to the guard IR, not to
+    /// `eval`.
+    ///
+    /// So `eval` rejects an overflowing unchecked operation that owes no rejection. A caller asking
+    /// about one wants [`residue`](mavros_int_semantics::residue) instead.
     ///
     /// Written out rather than derived, so a new variant on either side is a compile error here.
     fn from(kind: BinaryArithOpKind) -> Self {
         use mavros_int_semantics::IntOp;
         match kind {
-            BinaryArithOpKind::UAdd => IntOp::UAdd,
-            BinaryArithOpKind::SAdd => IntOp::SAdd,
-            BinaryArithOpKind::USub => IntOp::USub,
-            BinaryArithOpKind::SSub => IntOp::SSub,
-            BinaryArithOpKind::UMul => IntOp::UMul,
-            BinaryArithOpKind::SMul => IntOp::SMul,
+            BinaryArithOpKind::UAdd | BinaryArithOpKind::UAddUnchecked => IntOp::UAdd,
+            BinaryArithOpKind::SAdd | BinaryArithOpKind::SAddUnchecked => IntOp::SAdd,
+            BinaryArithOpKind::USub | BinaryArithOpKind::USubUnchecked => IntOp::USub,
+            BinaryArithOpKind::SSub | BinaryArithOpKind::SSubUnchecked => IntOp::SSub,
+            BinaryArithOpKind::UMul | BinaryArithOpKind::UMulUnchecked => IntOp::UMul,
+            BinaryArithOpKind::SMul | BinaryArithOpKind::SMulUnchecked => IntOp::SMul,
             BinaryArithOpKind::UDiv => IntOp::UDiv,
             BinaryArithOpKind::SDiv => IntOp::SDiv,
             BinaryArithOpKind::URem => IntOp::URem,
@@ -2173,14 +2206,20 @@ impl BinaryArithOpKind {
     /// Every operation, so a new variant cannot be added without appearing here.
     ///
     /// A conformance sweep of a _lowering_ drives from this, not from `IntOp::ALL`, whose sixteen
-    /// cover only one of `UShl`/`SShl`.
-    pub const ALL: [BinaryArithOpKind; 17] = [
+    /// cover only one of `UShl`/`SShl` and fold each unchecked operation into its checked twin.
+    pub const ALL: [BinaryArithOpKind; 23] = [
         Self::UAdd,
         Self::SAdd,
         Self::USub,
         Self::SSub,
         Self::UMul,
         Self::SMul,
+        Self::UAddUnchecked,
+        Self::SAddUnchecked,
+        Self::USubUnchecked,
+        Self::SSubUnchecked,
+        Self::UMulUnchecked,
+        Self::SMulUnchecked,
         Self::UDiv,
         Self::SDiv,
         Self::URem,
@@ -2197,9 +2236,9 @@ impl BinaryArithOpKind {
     /// This operation with its sign erased.
     pub fn group(self) -> ArithGroup {
         match self {
-            Self::UAdd | Self::SAdd => ArithGroup::Add,
-            Self::USub | Self::SSub => ArithGroup::Sub,
-            Self::UMul | Self::SMul => ArithGroup::Mul,
+            Self::UAdd | Self::SAdd | Self::UAddUnchecked | Self::SAddUnchecked => ArithGroup::Add,
+            Self::USub | Self::SSub | Self::USubUnchecked | Self::SSubUnchecked => ArithGroup::Sub,
+            Self::UMul | Self::SMul | Self::UMulUnchecked | Self::SMulUnchecked => ArithGroup::Mul,
             Self::UDiv | Self::SDiv => ArithGroup::Div,
             Self::URem | Self::SRem => ArithGroup::Rem,
             Self::UShl | Self::SShl => ArithGroup::Shl,
@@ -2236,10 +2275,9 @@ impl BinaryArithOpKind {
     ///
     /// # The Value-Numbering Discriminator
     ///
-    /// With [`BinaryArithOpKind::group`] this keys the three value-numbering sites
-    /// (`click_cooper::congruence::op_signature`, `CSE`'s `ExprNode`,
-    /// `partial_redundancy_elimination::eliminate`'s `CanonNode`), so a signed and an unsigned form
-    /// are never merged.
+    /// The three value-numbering sites (`click_cooper::congruence::op_signature`, `CSE`'s
+    /// `ExprNode`, `partial_redundancy_elimination::eliminate`'s `CanonNode`) key on the whole
+    /// kind, which carries this sign, so a signed and an unsigned form are never merged.
     ///
     /// That holds even where both forms compute the same bits (`Add`/`Sub`/`Mul`/`Shl`): a merge
     /// keeps one opcode, and `LowerWitnessIntegerArithOps` and `LowerPureGuards` read it to choose
@@ -2256,6 +2294,9 @@ impl BinaryArithOpKind {
             Self::SAdd
             | Self::SSub
             | Self::SMul
+            | Self::SAddUnchecked
+            | Self::SSubUnchecked
+            | Self::SMulUnchecked
             | Self::SDiv
             | Self::SRem
             | Self::SShl
@@ -2263,6 +2304,9 @@ impl BinaryArithOpKind {
             Self::UAdd
             | Self::USub
             | Self::UMul
+            | Self::UAddUnchecked
+            | Self::USubUnchecked
+            | Self::UMulUnchecked
             | Self::UDiv
             | Self::URem
             | Self::UShl
@@ -2271,10 +2315,23 @@ impl BinaryArithOpKind {
         }
     }
 
-    /// Rebuild an operation from its group and a sign.
+    /// Whether the caller promises the result fits its type. See [`BinaryArithOpKind`].
+    pub fn is_unchecked(self) -> bool {
+        matches!(
+            self,
+            Self::UAddUnchecked
+                | Self::SAddUnchecked
+                | Self::USubUnchecked
+                | Self::SSubUnchecked
+                | Self::UMulUnchecked
+                | Self::SMulUnchecked
+        )
+    }
+
+    /// Rebuild a checked operation from its group and a sign.
     ///
     /// The sign is ignored for the bitwise groups, which have only one form.
-    pub fn with_sign(group: ArithGroup, signed: bool) -> Self {
+    pub fn checked_with_sign(group: ArithGroup, signed: bool) -> Self {
         match group {
             ArithGroup::Add if signed => Self::SAdd,
             ArithGroup::Add => Self::UAdd,
@@ -2296,10 +2353,28 @@ impl BinaryArithOpKind {
         }
     }
 
+    /// The unchecked form of an `Add`/`Sub`/`Mul` with the given sign, or `None` for other groups.
+    pub fn unchecked_with_sign(group: ArithGroup, signed: bool) -> Option<Self> {
+        match group {
+            ArithGroup::Add if signed => Some(Self::SAddUnchecked),
+            ArithGroup::Add => Some(Self::UAddUnchecked),
+            ArithGroup::Sub if signed => Some(Self::SSubUnchecked),
+            ArithGroup::Sub => Some(Self::USubUnchecked),
+            ArithGroup::Mul if signed => Some(Self::SMulUnchecked),
+            ArithGroup::Mul => Some(Self::UMulUnchecked),
+            ArithGroup::Div
+            | ArithGroup::Rem
+            | ArithGroup::Shl
+            | ArithGroup::Shr
+            | ArithGroup::And
+            | ArithGroup::Or
+            | ArithGroup::Xor => None,
+        }
+    }
+
     /// How this operation prints in an SSA dump.
     ///
-    /// Unsigned keeps the bare symbol and signed takes an `s` prefix, so that the unsigned
-    /// majority reads exactly as it always has and a signed operation stands out.
+    /// Signed operations add an `s` prefix, unchecked operations have a `!` suffix.
     pub fn symbol(self) -> &'static str {
         match self {
             Self::UAdd => "+",
@@ -2308,6 +2383,12 @@ impl BinaryArithOpKind {
             Self::SSub => "s-",
             Self::UMul => "*",
             Self::SMul => "s*",
+            Self::UAddUnchecked => "+!",
+            Self::SAddUnchecked => "s+!",
+            Self::USubUnchecked => "-!",
+            Self::SSubUnchecked => "s-!",
+            Self::UMulUnchecked => "*!",
+            Self::SMulUnchecked => "s*!",
             Self::UDiv => "/",
             Self::SDiv => "s/",
             Self::URem => "%",
@@ -2781,12 +2862,19 @@ mod tests {
         // is what lets a consumer decompose an operation, decide on the sign separately, and put
         // it back together -- the shape the whole Stage-2 shim depends on.
         for op in BinaryArithOpKind::ALL {
+            // `checked_with_sign` builds only checked operations, so an unchecked one has no
+            // inverse here.
+            if op.is_unchecked() {
+                continue;
+            }
             match op.signedness() {
-                Some(signed) => assert_eq!(BinaryArithOpKind::with_sign(op.group(), signed), op),
+                Some(signed) => {
+                    assert_eq!(BinaryArithOpKind::checked_with_sign(op.group(), signed), op)
+                }
                 // The bitwise groups have one form, so both signs must land back on it.
                 None => {
-                    assert_eq!(BinaryArithOpKind::with_sign(op.group(), false), op);
-                    assert_eq!(BinaryArithOpKind::with_sign(op.group(), true), op);
+                    assert_eq!(BinaryArithOpKind::checked_with_sign(op.group(), false), op);
+                    assert_eq!(BinaryArithOpKind::checked_with_sign(op.group(), true), op);
                 }
             }
         }
@@ -2808,25 +2896,6 @@ mod tests {
             // that describes what a bitwise op does to the raw pattern.
             assert_eq!(op.is_signed(), op.signedness() == Some(true), "{op:?}");
         }
-    }
-
-    #[test]
-    fn no_two_operations_share_a_group_and_a_sign() {
-        // `(group, signedness)` is the value-numbering key, so it has to be injective over the
-        // opcode set: if two distinct operations ever answered the same pair, every value-numbering
-        // site would merge them and the survivor's lowering would silently stand in for the other.
-        let mut keys: Vec<_> = BinaryArithOpKind::ALL
-            .iter()
-            .map(|op| (op.group(), op.signedness()))
-            .collect();
-        let count = keys.len();
-        keys.sort_unstable_by_key(|(g, s)| (format!("{g:?}"), *s));
-        keys.dedup();
-        assert_eq!(
-            keys.len(),
-            count,
-            "two operations share a value-numbering key"
-        );
     }
 
     #[test]

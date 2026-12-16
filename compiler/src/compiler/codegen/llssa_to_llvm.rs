@@ -4100,13 +4100,13 @@ mod int_semantics_conformance {
             &unfolded[..unfolded.len().min(3)]
         );
 
-        // `BinaryArithOpKind::ALL` reaches `Add`, `Sub`, `Mul` and `Shl` from both readings, so the
-        // fourteen kinds reaching the ten routed opcodes are counted once per wide width. What the
-        // routing emits is checked by
+        // `BinaryArithOpKind::ALL` reaches `Add`, `Sub`, `Mul` and `Shl` from both readings, and
+        // `Add`, `Sub` and `Mul` again from their unchecked forms, so the twenty kinds reaching the
+        // ten routed opcodes are counted once per wide width. What the routing emits is checked by
         // `tests::the_routed_lowering_agrees_with_the_model_through_wasm`.
         assert_eq!(
             suppressed,
-            14 * corners::WIDE_WIDTHS.len(),
+            20 * corners::WIDE_WIDTHS.len(),
             "a routable shape was not reached, or did not fold, at every wide width"
         );
 

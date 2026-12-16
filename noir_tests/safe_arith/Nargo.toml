@@ -1,0 +1,6 @@
+[package]
+name = "safe_arith"
+type = "bin"
+authors = [""]
+
+[dependencies]

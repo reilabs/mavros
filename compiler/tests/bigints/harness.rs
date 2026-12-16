@@ -797,6 +797,15 @@ impl<F: HarnessField> BinaryOpOracle<F> {
             .compiled
             .run(&input_block(&[lhs, rhs, &expectation.declared_return]));
 
+        if !expectation.accepted && self.kind.is_unchecked() {
+            return match verdict {
+                Verdict::AbcMismatch => {
+                    Err(format!("{:?}({lhs:?}, {rhs:?}): {verdict:?}", self.kind))
+                }
+                _ => Ok(()),
+            };
+        }
+
         if expectation.accepted {
             if verdict.is_accepted() {
                 return Ok(());

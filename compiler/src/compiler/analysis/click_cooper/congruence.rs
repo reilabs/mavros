@@ -24,8 +24,8 @@ use crate::{
         ssa::{
             BlockId, FunctionId, Instruction, Terminator, ValueId,
             hlssa::{
-                ArithGroup, CallTarget, CastTarget, CmpKind, Constant, HLFunction, OpCode,
-                ScalarFold, SequenceTargetType, SliceOpDir, Type,
+                ArithGroup, BinaryArithOpKind, CallTarget, CastTarget, CmpKind, Constant,
+                HLFunction, OpCode, ScalarFold, SequenceTargetType, SliceOpDir, Type,
             },
         },
     },
@@ -529,11 +529,7 @@ impl Node {
 /// if they share this key (same operator and the same immediate, non-value attributes).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum OpKey {
-    /// A binary arithmetic operation: which operation, plus the sign it reads its operands with.
-    ///
-    /// `None` is not "unsigned" — it says the operation has no signed form at all, which is true
-    /// only of `And`, `Or` and `Xor`. Every other group keeps its two forms in separate classes.
-    Bin(ArithGroup, Option<bool>),
+    Bin(BinaryArithOpKind),
     CmpEq,
     CmpLt(bool),
     MulConst,
@@ -673,25 +669,17 @@ pub(crate) fn op_signature(instr: &OpCode) -> Option<(OpKey, Vec<ValueId>, bool)
         _ => {}
     }
 
-    // The sign participates in the key wherever the operation has one, and the opcode is the
-    // authority on it — never the operand type, which no longer carries a sign to read.
-    //
     // A signed and an unsigned form never share a key, including for `Add`/`Sub`/`Mul`/`Shl` whose
     // results agree bit for bit: the merge picks a survivor, and the survivor's opcode is what
     // selects the rejecting constraints emitted later. See `BinaryArithOpKind::signedness`.
     use ArithGroup::*;
     Some(match instr.scalar_fold()? {
         ScalarFold::Bin { kind, lhs, rhs } => {
-            let group = kind.group();
-            let commutative = match group {
+            let commutative = match kind.group() {
                 Add | Mul | And | Or | Xor => true,
                 Sub | Div | Rem | Shl | Shr => false,
             };
-            (
-                OpKey::Bin(group, kind.signedness()),
-                vec![lhs, rhs],
-                commutative,
-            )
+            (OpKey::Bin(kind), vec![lhs, rhs], commutative)
         }
         // The comparisons split the same way: the ordering arm carries its sign, `Eq` has none to
         // carry. Matched so that a new `CmpKind` is a compile error here rather than a silent
@@ -836,6 +824,15 @@ mod tests {
             );
         }
         assert_ne!(cmp(CmpKind::ULt), cmp(CmpKind::SLt));
+    }
+
+    #[test]
+    fn distinct_operations_never_share_a_key() {
+        for op1 in BinaryArithOpKind::ALL {
+            for op2 in BinaryArithOpKind::ALL {
+                assert_eq!(arith(op1) == arith(op2), op1 == op2, "{op1:?} and {op2:?}");
+            }
+        }
     }
 
     #[test]

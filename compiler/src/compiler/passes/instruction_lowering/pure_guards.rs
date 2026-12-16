@@ -157,7 +157,8 @@ impl InstructionLoweringRule for LowerPureGuards {
             } if matches!(
                 kind.group(),
                 ArithGroup::Add | ArithGroup::Sub | ArithGroup::Mul
-            ) && self.all_inputs_pure(instruction, type_info) =>
+            ) && !kind.is_unchecked()
+                && self.all_inputs_pure(instruction, type_info) =>
             {
                 match overflow_operand_bits(type_info.get_value_type(*lhs)) {
                     Some(bits) => {
@@ -300,8 +301,11 @@ impl LowerPureGuards {
                     TypeExpr::Int(bits) if self.all_inputs_pure(&inner, type_info) => {
                         // Provably inside the width: the operation is total, so its guard carries
                         // no information about it and the bare operation can simply replace the
-                        // whole diamond. Consulted from both overflow sites.
-                        if self.overflow_discharged(context, kind, *bits, lhs, rhs) {
+                        // whole diamond. Consulted from both overflow sites. An unchecked operation
+                        // owes no check, so it is replaced the same way.
+                        if kind.is_unchecked()
+                            || self.overflow_discharged(context, kind, *bits, lhs, rhs)
+                        {
                             emitter.emit(OpCode::BinaryArithOp {
                                 kind,
                                 result,

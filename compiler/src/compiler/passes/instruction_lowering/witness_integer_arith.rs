@@ -101,7 +101,9 @@ impl LowerWitnessIntegerArithOps {
                         if signed {
                             self.lower_signed_mul(b, context, guard, *result, *lhs, *rhs, bits);
                         } else {
-                            self.lower_unsigned_mul(b, context, guard, *result, *lhs, *rhs, bits);
+                            self.lower_unsigned_mul(
+                                b, context, guard, kind, *result, *lhs, *rhs, bits,
+                            );
                         }
                         true
                     }
@@ -140,7 +142,7 @@ impl LowerWitnessIntegerArithOps {
         (lhs_ty.is_witness_of() || rhs_ty.is_witness_of()) && integer_bits(lhs_ty).is_some()
     }
 
-    /// The sum or difference in one field element, range-checked back to `bits`.
+    /// The sum or difference in one field element, range-checked back to `bits` unless unchecked.
     ///
     /// Sound while `2^(bits + 1) < p` ([`widest_cell_sum_bits`]); a wider sum takes the carry chain
     /// before this pass runs.
@@ -172,7 +174,7 @@ impl LowerWitnessIntegerArithOps {
             ArithGroup::Sub => context.urange(lhs).sub(&context.urange(rhs)),
             _ => ice_unreachable!(),
         };
-        if !range.proves_fits_in_unsigned_bits(bits) {
+        if !kind.is_unchecked() && !range.proves_fits_in_unsigned_bits(bits) {
             let rc_bits = narrow_rangecheck_width(&range, bits);
             guarded_rangecheck(b, value, rc_bits, guard);
         }
@@ -189,11 +191,15 @@ impl LowerWitnessIntegerArithOps {
     // width certifies and so asks `two_limb_product_packing_fits`. A product one cell cannot hold
     // takes the limb-wise product in `WideWitnessInts` first (`single_cell_product_fits`, asserted at
     // entry). So the two refusals below are a backstop that cannot fire.
+    //
+    // An unchecked product skips all of that for one field product, the packing included.
+    #[allow(clippy::too_many_arguments)]
     fn lower_unsigned_mul(
         &self,
         b: &mut HLBlockEmitter<'_>,
         context: &LoweringContext<'_>,
         guard: Option<ValueId>,
+        kind: BinaryArithOpKind,
         result: ValueId,
         lhs: ValueId,
         rhs: ValueId,
@@ -203,6 +209,20 @@ impl LowerWitnessIntegerArithOps {
             single_cell_product_fits(b.field(), bits),
             "ICE: an int{bits} multiplication reached the single-cell lowering, whose product the field cannot hold"
         );
+        if kind.is_unchecked() {
+            // The product is promised to fit `bits`, which the field holds, so one field product
+            // is exact.
+            let lhs_field = b.cast_to_field(lhs);
+            let rhs_field = b.cast_to_field(rhs);
+            let value = b.umul(lhs_field, rhs_field);
+            let value = guarded_or_zero_field(b, value, guard);
+            b.emit(OpCode::Cast {
+                result,
+                value,
+                target: CastTarget::Int(bits),
+            });
+            return;
+        }
         let product_range = context.urange(lhs).mul(&context.urange(rhs));
         if bits == 128 && !range_fits_field_injectively(&product_range, b.field()) {
             // The limb width says a single `a·b` fits; this packing scales a two-product column by

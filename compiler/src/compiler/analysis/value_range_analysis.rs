@@ -713,7 +713,16 @@ impl ValueRangeAnalysis {
                     Sub => (l.unsigned().sub(r.unsigned()), l.signed().sub(r.signed())),
                     _ => (l.unsigned().mul(r.unsigned()), l.signed().mul(r.signed())),
                 };
-                Self::wrap_or_trap(width, signed, raw_u, raw_s)
+                match width {
+                    // An unchecked operation wraps rather than trapping, so neither reading may be
+                    // intersected away.
+                    Width::Bits(n) if kind.is_unchecked() => ValueRange::new(
+                        width,
+                        raw_u.wrap_to_unsigned_bits(n),
+                        raw_s.wrap_to_signed_bits(n),
+                    ),
+                    _ => Self::wrap_or_trap(width, signed, raw_u, raw_s),
+                }
             }
 
             Div | Rem => {
@@ -867,7 +876,7 @@ impl ValueRangeAnalysis {
 
     /// Combine the two readings of an `Add`, `Sub` or `Mul` result.
     ///
-    /// Both were computed by the same formula, but only one of them is _exact_: the declared type
+    /// Both were computed by the same formula, but only one of them is _exact_: a checked operation
     /// traps on overflow in its own reading, so an out-of-range result there is a program failure
     /// and may be intersected away. The other reading is merely congruent modulo the width, and is
     /// wrapped into its window instead.
@@ -2897,6 +2906,40 @@ mod tests {
     }
 
     #[test]
+    fn unchecked_arithmetic_wraps_in_both_readings() {
+        use crate::compiler::passes::shared::overflow_guard::overflow_provably_impossible;
+        use BinaryArithOpKind::*;
+        let w = Width::Bits(8);
+
+        // `c = unsafe_add(a, 1)` over any `u8` leaves the full range
+        let c = arith(UAddUnchecked, w, &u8r(0, 255), &u8r(1, 1));
+        assert_eq!(c.unsigned(), &iv(0, 255));
+
+        // A later checked `d = c - 1` cannot be proven to fit, and keeps its overflow check.
+        assert!(!overflow_provably_impossible(
+            &c,
+            &u8r(1, 1),
+            ArithGroup::Sub,
+            8,
+            false
+        ));
+
+        // A pinned overflow is the VM's wrapped value.
+        let c = arith(UAddUnchecked, w, &u8r(255, 255), &u8r(1, 1));
+        assert_eq!(c.unsigned(), &iv(0, 0));
+        let diff = arith(USubUnchecked, w, &u8r(0, 0), &u8r(1, 1));
+        assert_eq!(diff.unsigned(), &iv(255, 255));
+        let product = arith(UMulUnchecked, w, &u8r(16, 16), &u8r(16, 16));
+        assert_eq!(product.unsigned(), &iv(0, 0));
+        let sum = arith(SAddUnchecked, w, &i8r(127, 127), &i8r(1, 1));
+        assert_eq!(sum.signed(), &iv(-128, -128));
+        let diff = arith(SSubUnchecked, w, &i8r(-128, -128), &i8r(1, 1));
+        assert_eq!(diff.signed(), &iv(127, 127));
+        let product = arith(SMulUnchecked, w, &i8r(-128, -128), &i8r(-1, -1));
+        assert_eq!(product.signed(), &iv(-128, -128));
+    }
+
+    #[test]
     fn bitwise_operations_bound_negative_operands() {
         use BinaryArithOpKind::*;
         let w = Width::Bits(8);
@@ -3788,11 +3831,15 @@ mod tests {
 /// analysis owes nothing there. That is the license `wrap_or_trap` relies on when it returns the
 /// non-wrapping interval for an operation that would overflow, and the sweep checks it.
 ///
+/// An unchecked operation never rejects in the VM, which this analysis has to agree with, so for
+/// it `eval` is replaced by [`residue`](semantics::residue) and every wrapped value must be
+/// contained.
+///
 /// γ is over **both** readings, as a `ValueRange` denotes the patterns both its intervals admit;
 /// checking one would pass a range unsound in the other.
 #[cfg(test)]
 mod int_semantics_conformance {
-    use mavros_int_semantics::{self as semantics, IntBits, IntOp, Outcome, corners};
+    use mavros_int_semantics::{self as semantics, IntBits, IntOp, corners};
 
     use super::*;
 
@@ -3852,6 +3899,12 @@ mod int_semantics_conformance {
             (K::SSub, IntOp::SSub),
             (K::UMul, IntOp::UMul),
             (K::SMul, IntOp::SMul),
+            (K::UAddUnchecked, IntOp::UAdd),
+            (K::SAddUnchecked, IntOp::SAdd),
+            (K::USubUnchecked, IntOp::USub),
+            (K::SSubUnchecked, IntOp::SSub),
+            (K::UMulUnchecked, IntOp::UMul),
+            (K::SMulUnchecked, IntOp::SMul),
             (K::UDiv, IntOp::UDiv),
             (K::SDiv, IntOp::SDiv),
             (K::URem, IntOp::URem),
@@ -3890,11 +3943,14 @@ mod int_semantics_conformance {
 
                         for a in gamma(l, bits) {
                             for b in gamma(r, bits) {
-                                let Outcome::Value(v) = semantics::eval(
-                                    op,
-                                    &IntBits::from_u128(bits, a),
-                                    &IntBits::from_u128(bits, b),
-                                ) else {
+                                let (a_bits, b_bits) =
+                                    (IntBits::from_u128(bits, a), IntBits::from_u128(bits, b));
+                                let value = if kind.is_unchecked() {
+                                    semantics::residue(op, &a_bits, &b_bits)
+                                } else {
+                                    semantics::eval(op, &a_bits, &b_bits).value()
+                                };
+                                let Some(v) = value else {
                                     // A rejected execution produces no value, so there is nothing
                                     // for the range to have contained.
                                     continue;

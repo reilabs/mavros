@@ -1124,6 +1124,8 @@ fn difference(field: FieldConfig, bits: usize) -> HLSSA {
 /// moves its limb's answer by `2^w` and fails that limb's range check anyway. The bit check
 /// stops a carry that is a large field element, which moves value between two neighboring limbs
 /// while each limb still passes.
+///
+/// The one limb left unbounded is an unchecked unsigned chain's top one.
 #[test]
 fn every_carry_is_a_bit_and_every_limb_of_the_chain_is_bounded() {
     for field in FIELDS {
@@ -1162,12 +1164,45 @@ fn every_carry_is_a_bit_and_every_limb_of_the_chain_is_bounded() {
             });
 
             // A checked operation has no carry out of its top limb, and an ordering witnesses
-            // the one it has; an asserted ordering fixes it, so witnesses none either.
-            for (what, mut ssa, carries) in [
-                ("sum", sum(BinaryArithOpKind::UAdd), k - 1),
-                ("difference", sum(BinaryArithOpKind::USub), k - 1),
-                ("ordering", ordering, k),
-                ("assertion", assertion, k - 1),
+            // the one it has; an asserted ordering fixes it, so witnesses none either. A
+            // wrapping signed sum witnesses its carry out and drops it, as an ordering does.
+            let every_limb = limb_widths(bits, h);
+            let below_the_top = every_limb[..k - 1].to_vec();
+            for (what, mut ssa, carries, bounded_limbs) in [
+                ("sum", sum(BinaryArithOpKind::UAdd), k - 1, &every_limb),
+                (
+                    "difference",
+                    sum(BinaryArithOpKind::USub),
+                    k - 1,
+                    &every_limb,
+                ),
+                ("ordering", ordering, k, &every_limb),
+                ("assertion", assertion, k - 1, &every_limb),
+                // An unchecked unsigned chain leaves its top limb unbounded:
+                (
+                    "unchecked sum",
+                    sum(BinaryArithOpKind::UAddUnchecked),
+                    k - 1,
+                    &below_the_top,
+                ),
+                (
+                    "unchecked difference",
+                    sum(BinaryArithOpKind::USubUnchecked),
+                    k - 1,
+                    &below_the_top,
+                ),
+                (
+                    "unchecked signed sum",
+                    sum(BinaryArithOpKind::SAddUnchecked),
+                    k,
+                    &every_limb,
+                ),
+                (
+                    "unchecked signed difference",
+                    sum(BinaryArithOpKind::SSubUnchecked),
+                    k,
+                    &every_limb,
+                ),
             ] {
                 run_pass(&mut ssa);
                 let ops = emitted(&ssa);
@@ -1207,8 +1242,7 @@ fn every_carry_is_a_bit_and_every_limb_of_the_chain_is_bounded() {
                     "{id:?} int{bits} {what}: each carry is a bit"
                 );
                 assert_eq!(
-                    limbs_checked,
-                    limb_widths(bits, h),
+                    &limbs_checked, bounded_limbs,
                     "{id:?} int{bits} {what}: each limb of the answer is bounded at its width"
                 );
             }
