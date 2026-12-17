@@ -90,18 +90,6 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
         FieldId::Goldilocks,
         TestExpectation::ReturnMismatch,
     ),
-    // These return a constant sized to the field, as a `u128` or as bytes, and each fixture's
-    // `return` holds bn254's value.
-    (
-        "noir/test_programs/execution_success/regression_10180",
-        FieldId::Goldilocks,
-        TestExpectation::ReturnMismatch,
-    ),
-    (
-        "noir/test_programs/execution_success/regression_8755",
-        FieldId::Goldilocks,
-        TestExpectation::ReturnMismatch,
-    ),
     // These return the bytes of `-1`, which depend on the field, and each fixture's `return` holds
     // bn254's value.
     (
@@ -186,11 +174,6 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
         TestExpectation::ReturnMismatch,
     ),
     (
-        "noir/test_programs/execution_success/regression_8755",
-        FieldId::Bls12381,
-        TestExpectation::ReturnMismatch,
-    ),
-    (
         "noir/test_programs/execution_success/regression_9208",
         FieldId::Bls12381,
         TestExpectation::ReturnMismatch,
@@ -221,13 +204,6 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
     ),
     (
         "noir/test_programs/execution_success/modulus",
-        FieldId::Bls12381,
-        TestExpectation::ExecutionFailure,
-    ),
-    // This has a variant for Goldilocks, and its other one assumes bn254's modulus, so R1CS
-    // generation proves it unsatisfiable on BLS12-381.
-    (
-        "noir/test_programs/execution_success/to_bytes_integration",
         FieldId::Bls12381,
         TestExpectation::ExecutionFailure,
     ),
