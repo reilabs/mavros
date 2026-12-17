@@ -69,9 +69,9 @@ where
     Fr: UnreducedFrom<Fq>,
     Curve: BigCurve<Fq>,
 {
-    // BigNum arithmetic assumes canonical limbs. Check the untrusted coordinates first and use a
-    // known curve point for the curve equation when either coordinate is out of range. The range
-    // bit is retained in `point_valid`, so sanitizing cannot make an invalid key valid.
+    // BigNum arithmetic may assume canonical operands. Check the untrusted coordinates first and
+    // use a known curve point for the curve equation when either coordinate is out of range. The
+    // range bit is retained in `point_valid`, so sanitizing cannot make an invalid key valid.
     let point_in_range =
         (public_key_x < Fq::modulus()) & (public_key_y < Fq::modulus());
     let checked_public_key_x =

@@ -1,7 +1,7 @@
 use crate::compiler::{
     passes::{
         instruction_lowering::{InstructionLoweringRule, LoweringContext},
-        shared::MIN_LOOPED_RUN,
+        shared::{MIN_LOOPED_RUN, unreachable::unreachable_on_this_field},
     },
     ssa::{
         ValueId,
@@ -528,12 +528,16 @@ impl LowerWitnessFieldOps {
             };
             (results[0], binding)
         } else {
-            // No padding: a decomposition shorter than `MIN_LOOPED_RUN` bytes fits in an element
-            // of every field.
-            assert_eq!(
-                padding, 0,
-                "A byte decomposition padded past the element is too short to loop"
-            );
+            // No padding: an element of every supported field has at least `MIN_LOOPED_RUN` bytes,
+            // so a decomposition into fewer of them is never padded.
+            if padding != 0 {
+                unreachable_on_this_field(
+                    format_args!(
+                        "a decomposition into {count} bytes is padded past the element's {digits}, which are too few to loop over"
+                    ),
+                    b.field(),
+                );
+            }
             let visit_order: Box<dyn Iterator<Item = usize>> = match endianness {
                 Endianness::Little => Box::new((0..digits).rev()),
                 Endianness::Big => Box::new(0..digits),

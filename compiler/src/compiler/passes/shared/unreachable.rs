@@ -8,9 +8,11 @@
 //! pads it with zeroes.
 //!
 //! No caller can fire on any supported field: an earlier lowering routes every operation past the
-//! single-cell ones, and `wide_witness_ints` narrows its limb until every product's and division's
-//! identity fits, which every field allows at some limb. Every call site has a comment naming the
-//! earlier lowering or check that keeps its precondition true, so reaching one is a compiler bug.
+//! single-cell ones, `wide_witness_ints` narrows its limb until every product's and division's
+//! identity fits, which every field allows at some limb, and an element of every field has the
+//! `MIN_LOOPED_RUN` bytes below which `LowerWitnessFieldOps` does not pad a decomposition. Every
+//! call site has a comment naming the earlier lowering or check that keeps its precondition true,
+//! so reaching one is a compiler bug.
 
 use std::fmt;
 

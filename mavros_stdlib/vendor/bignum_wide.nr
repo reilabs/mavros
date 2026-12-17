@@ -198,7 +198,15 @@ pub mod bignum {
                 let MOD_BITS: u32 = 256;
 
                 fn modulus_bits(_: Self) -> u32 { 256 }
-                fn modulus() -> Self { Self { value: $modulus } }
+
+                fn modulus() -> Self {
+                    // 2*modulus must be above any `u256` element, reduced or not.
+                    // Subtraction, negation and equality rely on it.
+                    comptime {
+                        assert($modulus >> 255 == 1, "derive_wide_bignum: the modulus is below 2^255");
+                    }
+                    Self { value: $modulus }
+                }
                 fn zero() -> Self { Self { value: 0 } }
                 fn one() -> Self { Self { value: 1 } }
 
