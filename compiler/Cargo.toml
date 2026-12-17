@@ -13,15 +13,14 @@ mavros-wasm-layout.workspace = true
 
 # The Noir crates that the compiler depends on (worldfnd/noir provekit-v2).
 # Keep every crate pinned to the same revision.
-# FIXME: Retarget to `worldfnd/noir` once the upsteam merges before merging this PR!
-acvm = { git = "https://github.com/frozenspider/noir.git", branch = "fs/field-agnostic" }
-fm = { git = "https://github.com/frozenspider/noir.git", branch = "fs/field-agnostic" }
-nargo = { git = "https://github.com/frozenspider/noir.git", branch = "fs/field-agnostic" }
-nargo_toml = { git = "https://github.com/frozenspider/noir.git", branch = "fs/field-agnostic" }
-noirc_abi = { git = "https://github.com/frozenspider/noir.git", branch = "fs/field-agnostic" }
-noirc_driver = { git = "https://github.com/frozenspider/noir.git", branch = "fs/field-agnostic" }
-noirc_errors = { git = "https://github.com/frozenspider/noir.git", branch = "fs/field-agnostic" }
-noirc_frontend = { git = "https://github.com/frozenspider/noir.git", branch = "fs/field-agnostic" }
+acvm = { git = "https://github.com/worldfnd/noir.git", rev = "09c1bbfd3222ea80e1a5aeffee89d92409cc47f3" }
+fm = { git = "https://github.com/worldfnd/noir.git", rev = "09c1bbfd3222ea80e1a5aeffee89d92409cc47f3" }
+nargo = { git = "https://github.com/worldfnd/noir.git", rev = "09c1bbfd3222ea80e1a5aeffee89d92409cc47f3" }
+nargo_toml = { git = "https://github.com/worldfnd/noir.git", rev = "09c1bbfd3222ea80e1a5aeffee89d92409cc47f3" }
+noirc_abi = { git = "https://github.com/worldfnd/noir.git", rev = "09c1bbfd3222ea80e1a5aeffee89d92409cc47f3" }
+noirc_driver = { git = "https://github.com/worldfnd/noir.git", rev = "09c1bbfd3222ea80e1a5aeffee89d92409cc47f3" }
+noirc_errors = { git = "https://github.com/worldfnd/noir.git", rev = "09c1bbfd3222ea80e1a5aeffee89d92409cc47f3" }
+noirc_frontend = { git = "https://github.com/worldfnd/noir.git", rev = "09c1bbfd3222ea80e1a5aeffee89d92409cc47f3" }
 
 # Freigen's printed-AST reader and its circuit language, the input of the freiwire frontend. Keep
 # both pinned to the same revision: a grammar change in Freigen is a new revision here.
