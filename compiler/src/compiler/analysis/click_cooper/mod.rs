@@ -19,8 +19,8 @@
 //!   arguments (relating it to an open expression, and ignoring arguments the return does not use),
 //!   or — failing that — by a determinism-gated whole-call key (two calls with congruent arguments
 //!   yield congruent results).
-//! - **Conditional facts** are ones derived from asserts, equalities, disequalities, and unpinned
-//!   witness forwarding. They are computed post-convergence over the same reachability state plus
+//! - **Conditional facts** are ones derived from asserts, equalities, disequalities, and witness
+//!   forwarding. They are computed post-convergence over the same reachability state plus
 //!   CFG dominance — once from the intraprocedural facts and once per `(function, context)` from
 //!   the 1-CFA-specialized facts — and are intentionally disjoint from the unconditional view.
 //!
@@ -814,8 +814,8 @@ impl ClickCooper {
     /// The honest values the free witness handle `r` is equal to in `f`, containing no duplicates.
     ///
     ///
-    /// It is drawn from both readings of one correspondence: the unpinned
-    /// `WriteWitness{result: Some(r), value, pinned: false}` hint (`r = witness_of(value)`) and
+    /// It is drawn from both readings of one correspondence: the
+    /// `WriteWitness{result: Some(r), value}` hint (`r = witness_of(value)`) and
     /// every `Cast{value: r, target: ValueOf}` read (`result = value_of(r)`).
     ///
     /// A sound _redirect_ fact (each member adds a functional constraint ⇒ `A_M ⊆ A_N`, never

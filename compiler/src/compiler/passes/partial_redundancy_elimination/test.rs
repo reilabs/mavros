@@ -618,7 +618,7 @@ fn effectful_and_witness_machinery_ops_are_never_total() {
         &OpCode::WriteWitness {
             result: Some(r),
             value: a,
-            pinned: false
+            column: None,
         },
         entry
     ));
@@ -658,7 +658,7 @@ fn taint_source_gates_witness_ness_pre_untaint() {
         .push_test_instruction(OpCode::WriteWitness {
             result: Some(w),
             value: x,
-            pinned: false,
+            column: None,
         });
 
     let (fid, cc, types) = oracle_env(&ssa);
@@ -1087,12 +1087,13 @@ fn lookup_dedup_respects_config() {
     );
 }
 
-/// Two unpinned `WriteWitness` with the same hint share a slot (the second's result redirects);
-/// pinned writes never merge.
+/// Two `WriteWitness` with the same hint share a slot (the second's result redirects); entry
+/// writes, each its own column, never merge.
 #[test]
-fn unpinned_write_witness_shares_slot_pinned_does_not() {
+fn write_witness_shares_slot_entry_write_does_not() {
     let (mut ssa, vals) = main_with_params(&[Type::field()]);
     let v = vals[0];
+    let column = ssa.add_const(Constant::int(32, 0));
     let (r1, r2, p1, p2) = (
         ssa.fresh_value(),
         ssa.fresh_value(),
@@ -1101,11 +1102,18 @@ fn unpinned_write_witness_shares_slot_pinned_does_not() {
     );
     let f = ssa.get_unique_entrypoint_mut();
     let entry = f.get_entry_mut();
-    for (result, pinned) in [(r1, false), (r2, false), (p1, true), (p2, true)] {
+    for result in [r1, r2] {
         entry.push_test_instruction(OpCode::WriteWitness {
             result: Some(result),
             value: v,
-            pinned,
+            column: None,
+        });
+    }
+    for result in [p1, p2] {
+        entry.push_test_instruction(OpCode::WriteWitness {
+            result: Some(result),
+            value: v,
+            column: Some(column),
         });
     }
     entry.set_terminator(Terminator::Return(vec![r1, r2, p1, p2]));
@@ -1664,7 +1672,7 @@ fn tainted_invariant_loop(
     entry.push_test_instruction(OpCode::WriteWitness {
         result: Some(w),
         value: a,
-        pinned: false,
+        column: None,
     });
     entry.set_terminator(Terminator::Jmp(header, vec![c0]));
 

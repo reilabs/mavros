@@ -7,6 +7,7 @@ pub mod dead_code_elimination;
 pub mod deduplicate_phis;
 pub mod defunctionalize;
 pub mod elide_tuples;
+pub mod entry_columns;
 pub mod fix_double_jumps;
 pub mod instruction_lowering;
 pub mod lookup_spilling;

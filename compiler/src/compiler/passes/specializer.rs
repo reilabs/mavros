@@ -437,6 +437,15 @@ impl symbolic_executor::Value<SpecializationState<'_>> for Val {
         todo!()
     }
 
+    fn blob_read(&self, offset: &Self, out_type: &Type, ctx: &mut SpecializationState) -> Self {
+        Self(HLEmitter::blob_read(
+            ctx,
+            self.0,
+            offset.0,
+            out_type.clone(),
+        ))
+    }
+
     fn sext(
         &self,
         from: usize,
@@ -663,7 +672,7 @@ impl symbolic_executor::Value<SpecializationState<'_>> for Val {
                 ctx.emit(OpCode::WriteWitness {
                     result: None,
                     value: self.0,
-                    pinned: false,
+                    column: None,
                 });
                 *self
             }
@@ -675,8 +684,28 @@ impl symbolic_executor::Value<SpecializationState<'_>> for Val {
         ctx.emit(OpCode::FreshWitness {
             result,
             result_type: result_type.clone(),
+            column: None,
         });
         Self(result)
+    }
+
+    // Nothing outside entry writes witnesses at a specified column index. So panic here.
+    fn write_witness_at(&self, _column: &Self, _ctx: &mut SpecializationState) -> Self {
+        ice!("a specialized function writes the entry region")
+    }
+
+    // Nothing outside entry allocates witnesses at a specified column index. So panic here.
+    fn fresh_witness_at(
+        _result_type: &Type,
+        _column: &Self,
+        _ctx: &mut SpecializationState,
+    ) -> Self {
+        ice!("a specialized function writes the entry region")
+    }
+
+    // Nothing outside entry allocates witnesses at a specified column index. So panic here.
+    fn reserve_witnesses_at(_count: usize, _ctx: &mut SpecializationState) {
+        ice!("a specialized function reserves the entry region")
     }
 
     fn mem_op(&self, kind: RefCountOp, ctx: &mut SpecializationState) {
@@ -882,8 +911,10 @@ impl Specializer {
         let mut speculative_ids: HashSet<FunctionId> = HashSet::default();
         let mut accepted: BTreeMap<FunctionId, Vec<(FunctionSignature, FunctionId)>> =
             BTreeMap::new();
+        let entry = ssa.get_unique_entrypoint_id();
         for (signature, summary) in summaries.into_iter().sorted_by(|(a, _), (b, _)| a.cmp(b)) {
-            if summary.specialization_total_savings > 0
+            if signature.get_fun_id() != entry
+                && summary.specialization_total_savings > 0
                 && let Some(candidate_id) = self.try_spec(
                     ssa,
                     &executor,

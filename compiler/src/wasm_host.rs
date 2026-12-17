@@ -19,7 +19,7 @@ use mavros_wasm_layout::{
     WITGEN_INPUTS_PTR_OFFSET, WITGEN_LOOKUPS_A_PTR_OFFSET, WITGEN_LOOKUPS_B_PTR_OFFSET,
     WITGEN_LOOKUPS_C_PTR_OFFSET, WITGEN_MULTS_CURSOR_PTR_OFFSET, WITGEN_TABLES_CAP_OFFSET,
     WITGEN_TABLES_LEN_OFFSET, WITGEN_TABLES_PTR_OFFSET, WITGEN_VM_STRUCT_SIZE,
-    WITGEN_WITNESS_PTR_OFFSET,
+    WITGEN_WITNESS_BASE_PTR_OFFSET, WITGEN_WITNESS_PTR_OFFSET,
 };
 use wasmtime::{Config, Engine, Linker, Memory, Store, WasmBacktraceDetails};
 
@@ -183,25 +183,24 @@ impl LoadedModule {
 
 /// Run a compiled module's witgen entry point and read its outputs back out of linear memory.
 ///
-/// `entry_blob_field_count` is the number of flattened input fields the module's entry reads, as
-/// the program header of the same compilation records it. A module over a field other than `F` is
-/// an error.
+/// `entry_blob_cells` is the number of `u64` input cells the module's entry reads, as the program
+/// header of the same compilation records it. A module over a field other than `F` is an error.
 ///
 /// # Panics
 ///
-/// If `params` flatten to any other number of fields: the module reads its inputs at fixed
+/// If `params` flatten to any other number of cells: the module reads its inputs at fixed
 /// offsets, so a short blob reads the table region that follows it, and a long one is ignored.
 pub fn run_witgen<F: MavrosField>(
     wasm_path: &Path,
     r1cs: &R1CS<F>,
     params: &[interpreter::InputValueOrdered<F>],
-    entry_blob_field_count: usize,
+    entry_blob_cells: usize,
 ) -> Result<WasmResult<F>, Box<dyn std::error::Error>> {
     run_witgen_loaded(
         &LoadedModule::load(wasm_path)?,
         r1cs,
         params,
-        entry_blob_field_count,
+        entry_blob_cells,
     )
 }
 
@@ -210,29 +209,29 @@ pub fn run_witgen_loaded<F: MavrosField>(
     loaded: &LoadedModule,
     r1cs: &R1CS<F>,
     params: &[interpreter::InputValueOrdered<F>],
-    entry_blob_field_count: usize,
+    entry_blob_cells: usize,
 ) -> Result<WasmResult<F>, Box<dyn std::error::Error>> {
-    run_witgen_on(
+    run_witgen_loaded_cells(
         loaded,
         r1cs,
-        &interpreter::flatten_param_vec(params),
-        entry_blob_field_count,
+        &interpreter::InputValueOrdered::as_cells(params),
+        entry_blob_cells,
     )
 }
 
-/// [`run_witgen_loaded`] with the entry blob's elements already flattened.
-fn run_witgen_on<F: MavrosField>(
+/// [`run_witgen_loaded`] with the entry blob's raw cells.
+pub fn run_witgen_loaded_cells<F: MavrosField>(
     loaded: &LoadedModule,
     r1cs: &R1CS<F>,
-    input_fields: &[F],
-    entry_blob_field_count: usize,
+    input_cells: &[u64],
+    entry_blob_cells: usize,
 ) -> Result<WasmResult<F>, Box<dyn std::error::Error>> {
     assert_eq!(
-        input_fields.len(),
-        entry_blob_field_count,
-        "{} flattened input fields supplied but the entry has {}",
-        input_fields.len(),
-        entry_blob_field_count,
+        input_cells.len(),
+        entry_blob_cells,
+        "{} input cells supplied but the entry's blob has {}",
+        input_cells.len(),
+        entry_blob_cells,
     );
     let witness_count = r1cs.witness_layout.size();
     let constraint_count = r1cs.constraints.len();
@@ -241,7 +240,7 @@ fn run_witgen_on<F: MavrosField>(
     let vm_struct_size: u32 = WITGEN_VM_STRUCT_SIZE;
     let witness_bytes = (witness_count * field_size) as u32;
     let constraint_bytes = (constraint_count * field_size) as u32;
-    let input_bytes = (input_fields.len() * field_size) as u32;
+    let input_bytes = (input_cells.len() * size_of::<u64>()) as u32;
     let tables_cap = r1cs.constraints_layout.tables_data_size as u32;
     let table_info_bytes = tables_cap * TABLE_INFO_SLOT_SIZE;
 
@@ -320,7 +319,9 @@ fn run_witgen_on<F: MavrosField>(
         let tptr = WITGEN_TABLES_PTR_OFFSET as usize;
         let cct = WITGEN_CURRENT_CNST_TABLES_OFF_OFFSET as usize;
         let cwt = WITGEN_CURRENT_WIT_TABLES_OFF_OFFSET as usize;
+        let w_base = WITGEN_WITNESS_BASE_PTR_OFFSET as usize;
         data[off + w..off + w + 4].copy_from_slice(&witness_ptr.to_le_bytes());
+        data[off + w_base..off + w_base + 4].copy_from_slice(&witness_ptr.to_le_bytes());
         data[off + a..off + a + 4].copy_from_slice(&a_ptr.to_le_bytes());
         data[off + a_base..off + a_base + 4].copy_from_slice(&a_ptr.to_le_bytes());
         data[off + b..off + b + 4].copy_from_slice(&b_ptr.to_le_bytes());
@@ -336,7 +337,7 @@ fn run_witgen_on<F: MavrosField>(
         data[off + cwt..off + cwt + 4].copy_from_slice(&current_wit_tables_off.to_le_bytes());
     }
 
-    write_fields_to_memory(&memory, &mut store, inputs_ptr, input_fields);
+    write_cells_to_memory(&memory, &mut store, inputs_ptr, input_cells);
 
     let func = instance
         .get_func(&mut store, "mavros_main")
@@ -479,7 +480,7 @@ pub struct AdWasmResult<F> {
 /// Writes `values` as consecutive elements at `ptr` in linear memory.
 fn write_fields_to_memory<F: MavrosField>(
     memory: &Memory,
-    mut store: impl wasmtime::AsContextMut,
+    store: impl wasmtime::AsContextMut,
     ptr: u32,
     values: &[F],
 ) {
@@ -487,8 +488,17 @@ fn write_fields_to_memory<F: MavrosField>(
     for (value, slot) in values.iter().zip(cells.chunks_exact_mut(F::STORAGE_CELLS)) {
         value.to_frame_cells(slot);
     }
+    write_cells_to_memory(memory, store, ptr, &cells);
+}
+
+fn write_cells_to_memory(
+    memory: &Memory,
+    mut store: impl wasmtime::AsContextMut,
+    ptr: u32,
+    cells: &[u64],
+) {
     let start = ptr as usize;
-    let bytes = &mut memory.data_mut(&mut store)[start..start + values.len() * field_size::<F>()];
+    let bytes = &mut memory.data_mut(&mut store)[start..start + cells.len() * size_of::<u64>()];
     for (cell, out) in cells.iter().zip(bytes.chunks_exact_mut(size_of::<u64>())) {
         out.copy_from_slice(&cell.to_le_bytes());
     }
@@ -674,10 +684,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "1 flattened input fields supplied but the entry has 2")]
-    fn a_witgen_run_needs_the_entry_blob_field_count() {
+    #[should_panic(expected = "4 input cells supplied but the entry's blob has 5")]
+    fn a_witgen_run_needs_the_entry_blob_cells() {
         let (loaded, r1cs) = empty_module_and_system();
         let inputs = [interpreter::InputValueOrdered::Field(Bn254::from(1u64))];
-        let _ = run_witgen_loaded(&loaded, &r1cs, &inputs, 2);
+        let _ = run_witgen_loaded(&loaded, &r1cs, &inputs, 5);
     }
 }

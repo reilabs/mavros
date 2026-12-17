@@ -13,6 +13,27 @@ use mavros_artifacts::FieldConfig;
 
 pub(super) use crate::compiler::passes::shared::limbs::limb_widths;
 
+/// A witness write group's layout entry once its wide integers are limbs
+pub(super) fn limb_layout(ty: &Type, field: FieldConfig, limb_bits: usize) -> Type {
+    match &ty.expr {
+        TypeExpr::Int(bits) if *bits > multi_cell_int_bits(field) => Type::tuple_of(
+            limb_widths(*bits, limb_bits)
+                .into_iter()
+                .map(Type::int)
+                .collect(),
+        ),
+        TypeExpr::Array(inner, size) => limb_layout(inner, field, limb_bits).array_of(*size),
+        TypeExpr::Tuple(fields) => Type::tuple_of(
+            fields
+                .iter()
+                .map(|field_type| limb_layout(field_type, field, limb_bits))
+                .collect(),
+        ),
+        TypeExpr::WitnessOf(inner) => limb_layout(inner, field, limb_bits),
+        _ => ty.clone(),
+    }
+}
+
 /// The types a type expands into: one per limb for a witnessed wide integer, itself otherwise.
 pub(super) fn limb_types(ty: &Type, limb_config: &LimbConfig) -> Vec<Type> {
     match &ty.expr {

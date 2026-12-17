@@ -1,6 +1,8 @@
 //! Performs both peephole optimization and algebraic simplification on the SSA IR, running until it
 //! reaches an iteration limit or a fixed point.
 
+use num_bigint::BigUint;
+
 use crate::{
     collections::HashMap,
     compiler::{
@@ -19,17 +21,88 @@ use crate::{
             hlssa::{
                 ArithGroup, BinaryArithOpKind, CastTarget, CmpKind, Constant, HLSSA, OpCode, Type,
                 TypeExpr,
-                builder::{HLFunctionBuilder, HLSSABuilder},
+                builder::{HLBlockEmitter, HLFunctionBuilder, HLSSABuilder},
             },
         },
     },
 };
 
-pub struct Simplifier {
+pub struct Simplifier<R: PipelineSimplifier = R1csRules> {
     max_iterations: usize,
+    rules: R,
 }
 
-impl Pass for Simplifier {
+/// Rules a pipeline adds to the simplifier's shared ones.
+pub trait PipelineSimplifier {
+    fn try_rewrite(
+        &self,
+        instruction: &OpCode,
+        defs: &FunctionValueDefinitions,
+        types: &FunctionTypeInfo,
+        fb: &mut HLFunctionBuilder<'_>,
+    ) -> Option<Rewrite>;
+}
+
+pub struct R1csRules;
+
+impl PipelineSimplifier for R1csRules {
+    // R1CS adds nothing specific (yet).
+    fn try_rewrite(
+        &self,
+        _instruction: &OpCode,
+        _defs: &FunctionValueDefinitions,
+        _types: &FunctionTypeInfo,
+        _fb: &mut HLFunctionBuilder<'_>,
+    ) -> Option<Rewrite> {
+        None
+    }
+}
+
+/// The rules of the witgen program
+pub struct WitgenRules;
+
+impl PipelineSimplifier for WitgenRules {
+    /// Remove Int(w) -> Field -> Int(w) roundtrips when Field holds Int(w) injectively.
+    fn try_rewrite(
+        &self,
+        instruction: &OpCode,
+        defs: &FunctionValueDefinitions,
+        types: &FunctionTypeInfo,
+        fb: &mut HLFunctionBuilder<'_>,
+    ) -> Option<Rewrite> {
+        let OpCode::Cast {
+            result,
+            value,
+            target: CastTarget::Int(bits) | CastTarget::IntUnchecked(bits),
+        } = instruction
+        else {
+            return None;
+        };
+        let Some(ValueDefinition::Instruction(
+            _,
+            _,
+            OpCode::Cast {
+                result: _,
+                value: inner,
+                target: CastTarget::Field,
+            },
+        )) = defs.get_definition(*value)
+        else {
+            return None;
+        };
+        let held = *bits <= widest_injective_int_bits(fb.field())
+            && matches!(
+                types.get_value_type(*inner).peel_witness().expr,
+                TypeExpr::Int(inner_bits) if inner_bits == *bits
+            );
+        held.then_some(Rewrite::Alias {
+            result: *result,
+            target: *inner,
+        })
+    }
+}
+
+impl<R: PipelineSimplifier> Pass for Simplifier<R> {
     fn name(&self) -> &'static str {
         "simplifier"
     }
@@ -49,7 +122,7 @@ impl Pass for Simplifier {
 }
 
 /// What to do with a single instruction during simplification.
-enum Rewrite {
+pub enum Rewrite {
     /// Drop the instruction; its result becomes an alias of `target`.
     Alias { result: ValueId, target: ValueId },
 
@@ -58,15 +131,30 @@ enum Rewrite {
     Replace(Vec<OpCode>),
 }
 
-impl Simplifier {
+impl Simplifier<R1csRules> {
     pub fn new() -> Self {
         Self::with_max_iterations(16)
     }
 
     pub fn with_max_iterations(max_iterations: usize) -> Self {
-        Self { max_iterations }
+        Self {
+            max_iterations,
+            rules: R1csRules,
+        }
     }
+}
 
+impl Simplifier<WitgenRules> {
+    /// The simplifier for the witgen program, with [`WitgenRules`].
+    pub fn witgen() -> Self {
+        Self {
+            max_iterations: 16,
+            rules: WitgenRules,
+        }
+    }
+}
+
+impl<R: PipelineSimplifier> Simplifier<R> {
     pub fn do_run(&self, ssa: &mut HLSSA, flow: &FlowAnalysis) {
         // Function signatures don't change here; build the global signature
         // map once and reuse it for per-function type inference. Owned so
@@ -125,8 +213,15 @@ impl Simplifier {
                 // see up-to-date operands.
                 aliases.replace_inputs(&mut *instruction);
 
-                let rewrite =
-                    self.try_algebraic(&instruction, &definitions, function_type_info, fb);
+                let rewrite = self
+                    .try_algebraic(&instruction, &definitions, function_type_info, fb)
+                    .or_else(|| {
+                        fuse_modular_product(&instruction, &definitions, function_type_info, fb)
+                    })
+                    .or_else(|| {
+                        self.rules
+                            .try_rewrite(&instruction, &definitions, function_type_info, fb)
+                    });
 
                 match rewrite {
                     Some(Rewrite::Alias { result, target }) => {
@@ -450,7 +545,7 @@ impl Simplifier {
                         target: *value,
                     });
                 }
-                // ValueOf(WriteWitness(_, hint, _)) → hint (the slot's hint value IS what ValueOf
+                // ValueOf(WriteWitness(_, hint)) → hint (the slot's hint value IS what ValueOf
                 // strips back to). Sound by witgen's semantics.
                 if matches!(target, CastTarget::ValueOf)
                     && let Some(ValueDefinition::Instruction(
@@ -459,13 +554,28 @@ impl Simplifier {
                         OpCode::WriteWitness {
                             result: _,
                             value: hint,
-                            pinned: _,
+                            column: None,
                         },
                     )) = defs.get_definition(*value)
                 {
                     return Some(Rewrite::Alias {
                         result: *result,
                         target: *hint,
+                    });
+                }
+                if matches!(target, CastTarget::ValueOf)
+                    && let Some(ValueDefinition::Instruction(
+                        _,
+                        _,
+                        OpCode::WriteWitnesses {
+                            results, values, ..
+                        },
+                    )) = defs.get_definition(*value)
+                    && let Some(index) = results.iter().position(|r| r == value)
+                {
+                    return Some(Rewrite::Alias {
+                        result: *result,
+                        target: values[index],
                     });
                 }
                 None
@@ -525,7 +635,7 @@ impl Simplifier {
             OpCode::WriteWitness {
                 result: Some(result),
                 value,
-                pinned: false,
+                column: None,
             } => {
                 // WriteWitness(ValueOf(x)) → x. The new slot's hint is x's
                 // value, so honest prover fills both identically; merging is
@@ -549,6 +659,113 @@ impl Simplifier {
             }
             _ => None,
         }
+    }
+}
+
+/// Catch the pattern:
+///     cast (a, b, m): (Int(N), Int(N), Int(N)) -> (Int(2N), Int(2N), Int(2N))
+///     product: Int(2N) := a * b
+///     r: Int(2N) := product % m  
+///     cast r: Int(2N) -> Int(N)          
+/// Replaces this patten with r = MulMod_m(a, b)
+fn fuse_modular_product(
+    instruction: &OpCode,
+    defs: &FunctionValueDefinitions,
+    types: &FunctionTypeInfo,
+    fb: &mut HLFunctionBuilder<'_>,
+) -> Option<Rewrite> {
+    let (guard, remainder) = HLBlockEmitter::unwrap_guard(instruction);
+    let OpCode::BinaryArithOp {
+        kind: BinaryArithOpKind::URem,
+        result,
+        lhs: product,
+        rhs: modulus,
+    } = *remainder
+    else {
+        return None;
+    };
+    let wide_bits = types.get_value_type(result).int_width()?;
+    if wide_bits % 2 != 0 {
+        return None;
+    }
+    let bits = wide_bits / 2;
+    let (_, product) = defs.defined_by_instruction(product)?;
+    let OpCode::BinaryArithOp {
+        kind: BinaryArithOpKind::UMul,
+        lhs,
+        rhs,
+        ..
+    } = *product
+    else {
+        return None;
+    };
+    let operands = [lhs, rhs, modulus];
+    if !operands
+        .iter()
+        .any(|operand| types.get_value_type(*operand).is_witness_of())
+    {
+        return None;
+    }
+
+    let [lhs, rhs, modulus] = operands.map(|operand| {
+        widened_from(defs, types, operand)
+            .filter(|narrow| types.get_value_type(*narrow).int_width() == Some(bits))
+            .map(Ok)
+            .or_else(|| match fb.ssa.get_const(operand).as_deref() {
+                Some(Constant::Int(pattern)) if BigUint::from(pattern).bits() <= bits as u64 => {
+                    Some(Err(pattern.cast(bits)))
+                }
+                _ => None,
+            })
+    });
+    let [lhs, rhs, modulus] = [lhs?, rhs?, modulus?]
+        .map(|narrow| narrow.unwrap_or_else(|pattern| fb.ssa.add_const(Constant::Int(pattern))));
+    let narrow = fb.ssa.fresh_value();
+    let fused = OpCode::MulMod {
+        result: narrow,
+        lhs,
+        rhs,
+        modulus,
+    };
+    Some(Rewrite::Replace(vec![
+        match guard {
+            Some(condition) => OpCode::Guard {
+                condition,
+                inner: Box::new(fused),
+            },
+            None => fused,
+        },
+        OpCode::Cast {
+            result,
+            value: narrow,
+            target: CastTarget::Int(wide_bits),
+        },
+    ]))
+}
+
+/// Returns the narrow value that `wide_value` was widened from,
+/// if `wide_value` is defined by a widening integer cast.
+fn widened_from(
+    defs: &FunctionValueDefinitions,
+    types: &FunctionTypeInfo,
+    wide_value: ValueId,
+) -> Option<ValueId> {
+    match defs.defined_by_instruction(wide_value)? {
+        (
+            _,
+            OpCode::Cast {
+                value: narrow_value,
+                target: CastTarget::Int(width),
+                ..
+            },
+        ) if types
+            .get_value_type(*narrow_value)
+            .int_width()
+            .is_some_and(|bits| *width > bits) =>
+        {
+            Some(*narrow_value)
+        }
+        _ => None,
     }
 }
 

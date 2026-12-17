@@ -11,6 +11,7 @@ use crate::field::{
     bls12_381::{self, Bls12_381},
     element::FieldElement,
     goldilocks::{self, Goldilocks},
+    limbs::{limb_widths, witness_limb_candidates_within},
     mavros_field::{FieldId, MavrosField},
 };
 
@@ -67,6 +68,32 @@ impl FieldConfig {
         let limbs = self.modulus_limbs();
         let top = limbs.last().expect("a modulus has a limb");
         limbs.len() as u32 * u64::BITS - top.leading_zeros()
+    }
+
+    /// The widest integer size whose every value can be represented by a distinct field element.
+    #[must_use]
+    pub fn widest_injective_int_bits(&self) -> usize {
+        self.field_bit_size() as usize - 1
+    }
+
+    /// The widest witnessed integer carried as a single element
+    #[must_use]
+    pub fn multi_cell_int_bits(&self) -> usize {
+        self.widest_injective_int_bits()
+    }
+
+    /// The witness limb width.
+    #[must_use]
+    pub fn witness_limb_bits(&self) -> usize {
+        witness_limb_candidates_within(self.widest_injective_int_bits())
+            .next()
+            .expect("every supported field has a witness limb")
+    }
+
+    /// The limb widths of an `int(bits)` held as limbs in the witness.
+    #[must_use]
+    pub fn int_limb_widths(&self, bits: usize) -> Vec<usize> {
+        limb_widths(bits, self.witness_limb_bits())
     }
 
     /// The field modulus, as its [`FieldConfig::canonical_limbs`] little-endian 64-bit limbs.
@@ -240,6 +267,8 @@ mod tests {
         assert_eq!(cfg.modulus_limbs(), <Fr as PrimeField>::MODULUS.0);
         assert_eq!(cfg.storage_cells(), 4);
         assert_eq!(cfg.canonical_limbs(), 4);
+        assert_eq!(cfg.multi_cell_int_bits(), 253);
+        assert_eq!(cfg.witness_limb_bits(), 64);
     }
 
     #[test]
@@ -250,6 +279,8 @@ mod tests {
         assert_eq!(cfg.modulus_limbs(), [goldilocks::MODULUS]);
         assert_eq!(cfg.storage_cells(), 1);
         assert_eq!(cfg.canonical_limbs(), 1);
+        assert_eq!(cfg.multi_cell_int_bits(), 63);
+        assert_eq!(cfg.witness_limb_bits(), 16);
     }
 
     #[test]

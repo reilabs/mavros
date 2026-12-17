@@ -74,6 +74,7 @@ const _: () = assert!(TABLE_INFO_SLOT_SIZE == TABLE_INFO_LENGTH_OFFSET + 4);
 //     constraints section)
 //   - current_wit_tables_off (cursor into the post-commitment witness
 //     tables section, relative to `challenges_start`)
+//   - witness_base (immutable column 0 of the witness)
 //
 pub const WITGEN_WITNESS_PTR_OFFSET: u32 = 0;
 pub const WITGEN_A_PTR_OFFSET: u32 = 4;
@@ -92,8 +93,8 @@ pub const WITGEN_TABLES_CAP_OFFSET: u32 = 44;
 pub const WITGEN_TABLES_PTR_OFFSET: u32 = 48;
 pub const WITGEN_CURRENT_CNST_TABLES_OFF_OFFSET: u32 = 52;
 pub const WITGEN_CURRENT_WIT_TABLES_OFF_OFFSET: u32 = 56;
-/// Reserved padding to keep the following Field buffers 8-byte aligned.
-pub const WITGEN_RESERVED_OFFSET: u32 = 60;
+/// Column 0 of the witness. Also keeps the following Field buffers 8-byte aligned.
+pub const WITGEN_WITNESS_BASE_PTR_OFFSET: u32 = 60;
 pub const WITGEN_VM_STRUCT_SIZE: u32 = 64;
 
 // ── AD VM struct ────────────────────────────────────────────────────────
@@ -139,8 +140,8 @@ const _: () =
     assert!(WITGEN_CURRENT_CNST_TABLES_OFF_OFFSET == WITGEN_TABLES_PTR_OFFSET + WASM_PTR_SIZE);
 const _: () =
     assert!(WITGEN_CURRENT_WIT_TABLES_OFF_OFFSET == WITGEN_CURRENT_CNST_TABLES_OFF_OFFSET + 4);
-const _: () = assert!(WITGEN_RESERVED_OFFSET == WITGEN_CURRENT_WIT_TABLES_OFF_OFFSET + 4);
-const _: () = assert!(WITGEN_VM_STRUCT_SIZE == WITGEN_RESERVED_OFFSET + 4);
+const _: () = assert!(WITGEN_WITNESS_BASE_PTR_OFFSET == WITGEN_CURRENT_WIT_TABLES_OFF_OFFSET + 4);
+const _: () = assert!(WITGEN_VM_STRUCT_SIZE == WITGEN_WITNESS_BASE_PTR_OFFSET + WASM_PTR_SIZE);
 const _: () = assert!(AD_OUT_DB_PTR_OFFSET == AD_OUT_DA_PTR_OFFSET + WASM_PTR_SIZE);
 const _: () = assert!(AD_OUT_DC_PTR_OFFSET == AD_OUT_DB_PTR_OFFSET + WASM_PTR_SIZE);
 const _: () = assert!(AD_COEFFS_PTR_OFFSET == AD_OUT_DC_PTR_OFFSET + WASM_PTR_SIZE);

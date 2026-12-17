@@ -200,7 +200,7 @@ pub fn forge_radix_byte_hints(ssa: &mut HLSSA, table: &[Field]) {
                 let OpCode::WriteWitness {
                     result,
                     value,
-                    pinned,
+                    column,
                 } = *instruction
                 else {
                     forged.push(instruction);
@@ -231,7 +231,7 @@ pub fn forge_radix_byte_hints(ssa: &mut HLSSA, table: &[Field]) {
                         OpCode::WriteWitness {
                             result,
                             value: read,
-                            pinned,
+                            column,
                         },
                     ]
                     .map(|op| Located::new(op, location.clone())),

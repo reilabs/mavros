@@ -11,13 +11,12 @@ use crate::compiler::{
         types::{FunctionTypeInfo, TypeInfo},
         value_range_analysis::field_modulus,
     },
-    located::synthetic_file,
-    passes::prepare_entry_point::ENTRY_RETURN_ORIGIN,
     ssa::{
-        BlockId, FunctionId, Located, Terminator, ValueId,
+        BlockId, FunctionId, Terminator, ValueId,
+        builder::BlockEditor,
         hlssa::{
-            BinaryArithOpKind, CastTarget, Constant, HLSSA, LocatedOpCode, OpCode,
-            builder::HLEmitter,
+            BinaryArithOpKind, CastTarget, Constant, HLSSA, LocatedOpCode, OpCode, Type,
+            builder::{HLBlockEmitter, HLEmitter},
         },
     },
     util::field_constant,
@@ -26,6 +25,7 @@ use crate::compiler::{
 use chain::{CarryOut, chained};
 use division::{Answer, Division};
 use lower::unguarded;
+use modular_product::{ModularProduct, modular_multiplied};
 use product::UnsignedProduct;
 use shift::shifted;
 use sign::SignedProduct;
@@ -36,6 +36,7 @@ mod division;
 mod gadgets;
 mod identity;
 mod lower;
+mod modular_product;
 mod product;
 mod shift;
 mod sign;
@@ -48,11 +49,8 @@ pub(super) use identity::IdentityShape;
 pub(super) use product::division_carries;
 pub(super) use product::multiplied;
 /// One instruction's worth of rewriting, plus the minting the gadgets need.
-///
-/// `ssa` is borrowed immutably, which is enough to mint a value or intern a constant: the function
-/// being rewritten is out of the SSA while it is rewritten.
-struct Rewriter<'a> {
-    ssa: &'a HLSSA,
+struct Rewriter<'a, 'e> {
+    emitter: &'a mut HLBlockEmitter<'e>,
     value_map: &'a HashMap<ValueId, Vec<ValueId>>,
     types: &'a FunctionTypeInfo,
 
@@ -83,13 +81,6 @@ struct Rewriter<'a> {
 
     /// Where each global's slots moved to.
     globals: &'a Globals,
-
-    /// Whether the instruction being rewritten binds the entry point's return, the one place a
-    /// pinned wide write is sound: `bind_return_deep` follows it with the equality that bounds
-    /// its limbs.
-    at_entry_return: bool,
-
-    out: Vec<OpCode>,
 }
 
 pub(super) fn rewrite_function(
@@ -128,16 +119,20 @@ pub(super) fn rewrite_function(
         block.put_parameters(new_params);
 
         let old_instructions = block.take_instructions();
-        let mut new_instructions = Vec::with_capacity(old_instructions.len());
+        let old_terminator = block
+            .take_terminator()
+            .unwrap_or_else(|| ice!("a reachable block reached the representation unterminated"));
+
+        let mut current = *bid;
         let mut decomposed = HashMap::default();
         let mut signs = HashMap::default();
         let mut divisions = HashMap::default();
         let mut read_limbs = HashMap::default();
         for instr in &old_instructions {
-            let location = instr.location().clone();
-            let at_entry_return = *location.file == *synthetic_file(ENTRY_RETURN_ORIGIN);
+            let mut emitter = BlockEditor::new(&mut function, ssa, current)
+                .with_source_location(instr.location().clone());
             let mut rewriter = Rewriter {
-                ssa,
+                emitter: &mut emitter,
                 value_map,
                 types: fti,
                 limb_config,
@@ -147,31 +142,23 @@ pub(super) fn rewrite_function(
                 read_limbs: &mut read_limbs,
                 known: &mut known,
                 globals,
-                at_entry_return,
-                out: Vec::new(),
             };
             rewriter.lower(instr.as_ref());
-            new_instructions.extend(
-                rewriter
-                    .out
-                    .into_iter()
-                    .map(|op| Located::new(op, location.clone())),
-            );
+            current = emitter.block_id();
         }
-        block.put_instructions(new_instructions);
 
-        let terminator = match block.take_terminator().unwrap() {
+        let terminator = match old_terminator {
             Terminator::Jmp(dest, args) => Terminator::Jmp(dest, flat_limbs(value_map, &args)),
             Terminator::JmpIf(cond, t, f) => Terminator::JmpIf(single(value_map, cond), t, f),
             Terminator::Return(values) => Terminator::Return(flat_limbs(value_map, &values)),
         };
-        block.set_terminator(terminator);
+        function.get_block_mut(current).set_terminator(terminator);
     }
 
     ssa.put_function(fid, function);
 }
 
-impl<'a> Rewriter<'a> {
+impl<'a, 'e> Rewriter<'a, 'e> {
     fn limb_config(&self) -> &'a LimbConfig {
         self.limb_config
     }
@@ -268,8 +255,12 @@ impl<'a> Rewriter<'a> {
         wide_witness_width(self.types.get_value_type(value), self.field())
     }
 
+    fn ssa(&self) -> &HLSSA {
+        self.emitter.ssa
+    }
+
     fn fresh(&self) -> ValueId {
-        self.ssa.fresh_value()
+        self.ssa().fresh_value()
     }
 
     fn push(&mut self, op: OpCode) {
@@ -283,19 +274,20 @@ impl<'a> Rewriter<'a> {
             let pattern = match target {
                 CastTarget::WitnessOf | CastTarget::ValueOf | CastTarget::Nop => Some(pattern),
                 CastTarget::Int(bits) | CastTarget::IntUnchecked(bits) => Some(pattern.cast(*bits)),
+                CastTarget::Field => field_constant(self.field(), &pattern).map(|_| pattern),
                 _ => None,
             };
             if let Some(pattern) = pattern {
                 self.known.insert(*result, pattern);
             }
         }
-        self.out.push(op);
+        self.emitter.emit_instruction(op);
     }
 
     /// The pattern of an integer known at compile time: a constant, or a value minted from one
     /// through casts that keep or cut its pattern.
     fn known(&self, value: ValueId) -> Option<IntBits> {
-        match self.ssa.get_const(value).as_deref() {
+        match self.ssa().get_const(value).as_deref() {
             Some(Constant::Int(pattern)) => Some(pattern.clone()),
             Some(_) => None,
             None => self.known.get(&value).cloned(),
@@ -339,6 +331,44 @@ impl<'a> Rewriter<'a> {
         self.bin(BinaryArithOpKind::UDiv, value, divisor)
     }
 
+    /// `for index in 0..count { state = body(index, state) }`, as the emitter's counted loop, with
+    /// a `u32` index, returning the state it exits with. Emission continues in the loop's exit
+    /// block.
+    fn counted_loop(
+        &mut self,
+        count: usize,
+        state: Vec<(ValueId, Type)>,
+        body: impl FnOnce(&mut Rewriter<'_, 'e>, ValueId, &[ValueId]) -> Vec<ValueId>,
+    ) -> Vec<ValueId> {
+        let Rewriter {
+            emitter,
+            value_map,
+            types,
+            limb_config,
+            decomposed,
+            signs,
+            divisions,
+            read_limbs,
+            known,
+            globals,
+        } = self;
+        emitter.build_counted_loop(count, state, |emitter, index, state| {
+            let mut rewriter = Rewriter {
+                emitter,
+                value_map,
+                types,
+                limb_config,
+                decomposed,
+                signs,
+                divisions,
+                read_limbs,
+                known,
+                globals,
+            };
+            body(&mut rewriter, index, state)
+        })
+    }
+
     /// `op`, under `guard` where there is one.
     fn push_guarded(&mut self, guard: Option<ValueId>, op: OpCode) {
         match guard {
@@ -355,7 +385,7 @@ impl<'a> Rewriter<'a> {
     }
 
     fn field_const(&self, value: Field) -> ValueId {
-        self.ssa.add_const(Constant::Field(value))
+        self.ssa().add_const(Constant::Field(value))
     }
 
     /// A limb's pattern as a field constant.
@@ -426,9 +456,19 @@ impl<'a> Rewriter<'a> {
 
     /// Limb `index` of a pure `bits`-wide `value`, at `width`, as a pure field element.
     fn limb_hint(&mut self, value: ValueId, bits: usize, index: usize, width: usize) -> ValueId {
-        let hint = self.shifted_down(value, bits, index * self.limb_bits());
-        let narrowed = self.cast(hint, CastTarget::Int(width));
+        let narrowed = self.limb_hint_int(value, bits, index, width);
         self.cast(narrowed, CastTarget::Field)
+    }
+
+    fn limb_hint_int(
+        &mut self,
+        value: ValueId,
+        bits: usize,
+        index: usize,
+        width: usize,
+    ) -> ValueId {
+        let hint = self.shifted_down(value, bits, index * self.limb_bits());
+        self.cast(hint, CastTarget::Int(width))
     }
 
     /// Limb `index` of a pure `bits`-wide `value`, at `width`, written to a witness column and
@@ -572,7 +612,7 @@ impl<'a> Rewriter<'a> {
 
 /// The rewriter is an emitter, so the shared lowering helpers can build into it. Everything it
 /// emits goes through [`Rewriter::push`], which tracks the constants a cast carries.
-impl HLEmitter for Rewriter<'_> {
+impl HLEmitter for Rewriter<'_, '_> {
     fn fresh_value(&mut self) -> ValueId {
         self.fresh()
     }
@@ -587,7 +627,7 @@ impl HLEmitter for Rewriter<'_> {
     }
 
     fn emit_constant(&mut self, value: Constant) -> ValueId {
-        self.ssa.add_const(value)
+        self.ssa().add_const(value)
     }
 
     fn field(&self) -> FieldConfig {
@@ -615,17 +655,22 @@ pub(super) fn lowers_a_gadget(op: &OpCode, fti: &FunctionTypeInfo, field: FieldC
     chained(op, fti, field).is_some()
         || multiplied(op, fti, field).is_some()
         || divided(op, fti, field).is_some()
+        || modular_multiplied(op, fti, field).is_some()
         || shifted(op, fti, field).is_some()
 }
 
 /// The identity `op` lowers to, if it lowers to one, at the width of its operands.
 ///
-/// A signed division divides the magnitudes, so it is the unsigned division's identity.
+/// A signed division divides the magnitudes, so it is the unsigned division's identity. A modular
+/// product's quotient is twice the operands' width, which its template lays out itself.
 pub(super) fn lowered_identity(
     op: &OpCode,
     types: &FunctionTypeInfo,
     field: FieldConfig,
 ) -> Option<(usize, &'static dyn IdentityShape)> {
+    if let Some(bits) = modular_multiplied(op, types, field) {
+        return Some((bits, &ModularProduct));
+    }
     let Operands { bits, .. } =
         multiplied(op, types, field).or_else(|| divided(op, types, field))?;
     let OpCode::BinaryArithOp { kind, .. } = unguarded(op) else {

@@ -125,6 +125,18 @@ impl LowerWitnessIntegerArithOps {
                     | ArithGroup::Shr => ice_unreachable!("filtered out above"),
                 }
             }
+            OpCode::MulMod {
+                result,
+                lhs,
+                rhs,
+                modulus,
+            } if [lhs, rhs, modulus]
+                .into_iter()
+                .any(|value| context.types().get_value_type(*value).is_witness_of()) =>
+            {
+                self.lower_modular_product(b, context, guard, *result, *lhs, *rhs, *modulus);
+                true
+            }
             _ => false,
         }
     }
@@ -464,6 +476,46 @@ impl LowerWitnessIntegerArithOps {
         b.emit(OpCode::Cast {
             result,
             value,
+            target: CastTarget::Int(bits),
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_modular_product(
+        &self,
+        b: &mut HLBlockEmitter<'_>,
+        context: &LoweringContext<'_>,
+        guard: Option<ValueId>,
+        result: ValueId,
+        lhs: ValueId,
+        rhs: ValueId,
+        modulus: ValueId,
+    ) {
+        let types = context.types();
+        let bits = integer_bits(types.get_value_type(lhs)).unwrap();
+        let wide = 2 * bits;
+        let lhs_field = b.cast_to_field(lhs);
+        let rhs_field = b.cast_to_field(rhs);
+        let product_field = b.umul(lhs_field, rhs_field);
+        let product = b.cast_to(CastTarget::Int(wide), product_field);
+        let divisor = b.cast_to(CastTarget::Int(wide), modulus);
+        let guard_is_witness =
+            guard.is_some_and(|condition| types.get_value_type(condition).is_witness_of());
+        let divmod = lower_unsigned_divmod(
+            b,
+            product,
+            divisor,
+            wide,
+            types.get_value_type(lhs).is_witness_of() || types.get_value_type(rhs).is_witness_of(),
+            types.get_value_type(modulus).is_witness_of(),
+            &context.urange(lhs).mul(&context.urange(rhs)),
+            &context.urange(modulus),
+            guard,
+            guard_is_witness,
+        );
+        b.emit(OpCode::Cast {
+            result,
+            value: divmod.r,
             target: CastTarget::Int(bits),
         });
     }

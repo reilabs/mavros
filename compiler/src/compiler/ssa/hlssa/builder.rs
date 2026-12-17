@@ -5,8 +5,9 @@ use crate::compiler::ssa::{
     ValueId,
     builder::{BlockEmitter, FunctionBuilder, InstrBuilder, SSABuilder},
     hlssa::{
-        BinaryArithOpKind, CallTarget, CastTarget, CmpKind, Constant, Endianness, LocatedOpCode,
-        LookupTarget, OpCode, Radix, RefCountOp, SequenceTargetType, SliceOpDir, Type, TypeExpr,
+        BinaryArithOpKind, CallTarget, CastTarget, CmpKind, Constant, Endianness, EntrySlot,
+        LocatedOpCode, LookupTarget, OpCode, Radix, RefCountOp, SequenceTargetType, SliceOpDir,
+        Type, TypeExpr,
     },
 };
 
@@ -271,19 +272,45 @@ pub trait HLEmitter {
         self.emit(OpCode::WriteWitness {
             result: Some(r),
             value,
-            pinned: false,
+            column: None,
         });
         r
     }
 
-    fn pinned_write_witness(&mut self, value: ValueId) -> ValueId {
+    /// Writes `value` to a specific `column`.
+    fn write_witness_at(&mut self, value: ValueId, column: ValueId) -> ValueId {
         let r = self.fresh_value();
         self.emit(OpCode::WriteWitness {
             result: Some(r),
             value,
-            pinned: true,
+            column: Some(column),
         });
         r
+    }
+
+    fn write_witnesses(
+        &mut self,
+        values: Vec<ValueId>,
+        layout: Vec<Type>,
+        pinned: bool,
+        slot: EntrySlot,
+    ) -> Vec<ValueId> {
+        let results: Vec<ValueId> = values.iter().map(|_| self.fresh_value()).collect();
+        self.emit(OpCode::WriteWitnesses {
+            results: results.clone(),
+            values,
+            layout,
+            pinned,
+            slot,
+        });
+        results
+    }
+
+    fn reserve_entry_columns(&mut self, count: usize) {
+        self.emit(OpCode::ReserveEntryColumns {
+            count,
+            fresh: false,
+        });
     }
 
     // -- Memory / aggregates --
@@ -294,6 +321,17 @@ pub trait HLEmitter {
             result: r,
             array,
             index,
+        });
+        r
+    }
+
+    fn blob_read(&mut self, blob: ValueId, offset: ValueId, result_type: Type) -> ValueId {
+        let r = self.fresh_value();
+        self.emit(OpCode::BlobRead {
+            result: r,
+            blob,
+            offset,
+            result_type,
         });
         r
     }
@@ -335,16 +373,6 @@ pub trait HLEmitter {
             result: r,
             elems,
             element_types,
-        });
-        r
-    }
-
-    fn int_from_limbs(&mut self, limbs: Vec<ValueId>, bits: usize) -> ValueId {
-        let r = self.fresh_value();
-        self.emit(OpCode::IntFromLimbs {
-            result: r,
-            limbs,
-            bits,
         });
         r
     }

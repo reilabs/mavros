@@ -14,10 +14,7 @@ use crate::{
                 builder::{HLBlockEmitter, HLEmitter, HLSSABuilder},
             },
         },
-        util::{
-            ice_int_from_limbs_after_wide_witness_ints, ice_non_elided_tuple,
-            ice_unvalidated_assert_constant,
-        },
+        util::{ice_non_elided_tuple, ice_unvalidated_assert_constant},
     },
 };
 
@@ -94,6 +91,9 @@ impl WitnessLowering {
                         match instruction {
                         OpCode::Guard { .. } => {
                             ice!("Guard should be lowered before witness lowering");
+                        }
+                        OpCode::WriteWitnesses { .. } => {
+                            ice!("WriteWitnesses should be split before witness lowering");
                         }
                         OpCode::Cast {
                             result: r,
@@ -482,11 +482,13 @@ impl WitnessLowering {
                         | OpCode::AssertR1C { .. }
                         | OpCode::Call { .. }
                         | OpCode::ArrayGet { .. }
+                        | OpCode::BlobRead { .. }
                         | OpCode::SliceLen { .. }
                         | OpCode::ToBits { .. }
                         | OpCode::ToRadix { .. }
                         | OpCode::MemOp { .. }
                         | OpCode::WriteWitness { .. }
+                        | OpCode::ReserveEntryColumns { .. }
                         | OpCode::NextDCoeff { .. }
                         | OpCode::BumpD { .. }
                         | OpCode::DLookup { .. }
@@ -500,13 +502,11 @@ impl WitnessLowering {
                         | OpCode::Unspread { .. } => {
                             emitter.emit(instruction);
                         }
+                        OpCode::MulMod { .. } => ice_unreachable!("unexpected MulMod"),
                         OpCode::AssertConstant { .. } => ice_unvalidated_assert_constant(),
                         OpCode::MkTuple { .. }
                         | OpCode::TupleProj { .. }
                         | OpCode::TupleRefProj { .. } => ice_non_elided_tuple(),
-                        OpCode::IntFromLimbs { .. } => {
-                            ice_int_from_limbs_after_wide_witness_ints()
-                        }
                         };
                     });
                 }

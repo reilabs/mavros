@@ -1021,7 +1021,7 @@ fn compute_reaching_fn_ptrs(ssa: &HLSSA, types: Option<&TypeInfo>) -> ReachingFn
                         // These source operations cannot produce or transfer function values.
                         OpCode::Cmp { .. }
                         | OpCode::BinaryArithOp { .. }
-                        | OpCode::IntFromLimbs { .. }
+                        | OpCode::BlobRead { .. }
                         | OpCode::Cast {
                             target:
                                 CastTarget::Field
@@ -1044,7 +1044,8 @@ fn compute_reaching_fn_ptrs(ssa: &HLSSA, types: Option<&TypeInfo>) -> ReachingFn
                         | OpCode::Rangecheck { .. }
                         | OpCode::DropGlobal { .. }
                         | OpCode::Spread { .. }
-                        | OpCode::Unspread { .. } => {}
+                        | OpCode::Unspread { .. }
+                        | OpCode::MulMod { .. } => {}
                         OpCode::Todo { result_types, .. } => {
                             if result_types.iter().any(contains_function) {
                                 ice!(
@@ -1057,7 +1058,9 @@ fn compute_reaching_fn_ptrs(ssa: &HLSSA, types: Option<&TypeInfo>) -> ReachingFn
                         OpCode::Guard { .. }
                         | OpCode::AssertR1C { .. }
                         | OpCode::WriteWitness { .. }
+                        | OpCode::WriteWitnesses { .. }
                         | OpCode::FreshWitness { .. }
+                        | OpCode::ReserveEntryColumns { .. }
                         | OpCode::NextDCoeff { .. }
                         | OpCode::BumpD { .. }
                         | OpCode::Constrain { .. }

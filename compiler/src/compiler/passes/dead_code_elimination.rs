@@ -7,6 +7,7 @@
 //! TODO Refactor to use the existing liveness analysis (#157).
 
 use mavros_artifacts::FieldConfig;
+use num_bigint::BigUint;
 
 use crate::{
     collections::{HashMap, HashSet},
@@ -32,8 +33,8 @@ use crate::{
         ssa::{
             BlockId, FunctionId, Instruction, SourceLocation, Terminator, ValueId,
             hlssa::{
-                ArithGroup, BinaryArithOpKind, CallTarget, CastTarget, Constant, HLFunction, HLSSA,
-                LocatedOpCode, OpCode, Type, TypeExpr, builder::HLEmitter,
+                ArithGroup, BinaryArithOpKind, CallTarget, CastTarget, Constant, EntrySlot,
+                HLFunction, HLSSA, LocatedOpCode, OpCode, Type, TypeExpr, builder::HLEmitter,
             },
         },
         util::ice_non_elided_tuple,
@@ -437,8 +438,27 @@ impl DCE {
             | OpCode::Todo { .. }
             | OpCode::InitGlobal { .. }
             | OpCode::DropGlobal { .. } => true,
-            OpCode::WriteWitness { pinned, .. } => self.config.witness_shape_frozen || *pinned,
-            OpCode::FreshWitness { .. } => self.config.witness_shape_frozen,
+            OpCode::WriteWitness {
+                column: Some(_), ..
+            }
+            | OpCode::FreshWitness {
+                column: Some(_), ..
+            }
+            | OpCode::ReserveEntryColumns { .. } => true,
+            OpCode::WriteWitnesses {
+                pinned,
+                slot,
+                layout,
+                ..
+            } => {
+                // Private integers should keep their slot
+                self.config.witness_shape_frozen
+                    || *pinned
+                    || (matches!(slot, EntrySlot::Param(_))
+                        && layout.iter().any(Type::has_int_leaf))
+            }
+            OpCode::WriteWitness { column: None, .. }
+            | OpCode::FreshWitness { column: None, .. } => self.config.witness_shape_frozen,
             OpCode::ToBits { .. } | OpCode::ToRadix { .. } => !self.config.witness_shape_frozen,
             OpCode::Load { .. }
             | OpCode::BinaryArithOp { .. }
@@ -455,14 +475,15 @@ impl DCE {
             | OpCode::MkSeq { .. }
             | OpCode::MkSeqOfBlob { .. }
             | OpCode::MkRepeated { .. }
-            | OpCode::IntFromLimbs { .. }
             | OpCode::Cast { .. }
             | OpCode::SExt { .. }
             | OpCode::BitRange { .. }
             | OpCode::Not { .. }
             | OpCode::MulConst { .. }
             | OpCode::ReadGlobal { .. } => false,
+            OpCode::BlobRead { .. } => self.config.preserve_entry_params,
             OpCode::Spread { .. } | OpCode::Unspread { .. } => self.rewrites_dead_partial_ops(),
+            OpCode::MulMod { .. } => true,
             OpCode::TupleProj { .. } | OpCode::TupleRefProj { .. } | OpCode::MkTuple { .. } => {
                 ice_non_elided_tuple()
             }
@@ -654,7 +675,13 @@ impl DCE {
                     }
 
                     if let Some(types) = &witness_types
-                        && owes_witness_check(ssa, instruction, types.get_function(*function_id))
+                        && owes_witness_check(
+                            ssa,
+                            function,
+                            &definitions_by_function[function_id],
+                            instruction,
+                            types.get_function(*function_id),
+                        )
                     {
                         worklist.push(WorkItem::LiveInstruction(*function_id, *block_id, i));
                     }
@@ -1474,7 +1501,13 @@ fn unguarded_overflow_operands(
 /// neither pass builds, and VM arithmetic is total, so it goes unchecked whether or not it is dead.
 /// Keeping it here would not close that; the folds would have to keep the witness, or the pure
 /// checks be built after them.
-fn owes_witness_check(ssa: &HLSSA, instruction: &OpCode, types: &FunctionTypeInfo) -> bool {
+fn owes_witness_check(
+    ssa: &HLSSA,
+    function: &HLFunction,
+    definitions: &HashMap<ValueId, ValueDefinition>,
+    instruction: &OpCode,
+    types: &FunctionTypeInfo,
+) -> bool {
     let (guarded, instruction) = match instruction {
         OpCode::Guard { inner, .. } => (true, inner.as_ref()),
         other => (false, other),
@@ -1487,27 +1520,76 @@ fn owes_witness_check(ssa: &HLSSA, instruction: &OpCode, types: &FunctionTypeInf
     let OpCode::BinaryArithOp { kind, lhs, rhs, .. } = instruction else {
         return false;
     };
-    let amount = *rhs;
-    let (Some(lhs), Some(rhs)) = (
+    let (Some(lhs_type), Some(rhs_type)) = (
         types.try_get_value_type(*lhs),
         types.try_get_value_type(*rhs),
     ) else {
         return false;
     };
-    let witnessed_int = matches!(lhs.strip_witness().expr, TypeExpr::Int(_))
-        && (lhs.is_witness_of() || rhs.is_witness_of());
+    let witnessed_int = matches!(lhs_type.strip_witness().expr, TypeExpr::Int(_))
+        && (lhs_type.is_witness_of() || rhs_type.is_witness_of());
     match kind.group() {
+        ArithGroup::Mul if *kind == BinaryArithOpKind::UMul => {
+            witnessed_int
+                && !unsigned_product_cannot_overflow(
+                    ssa,
+                    function,
+                    definitions,
+                    types,
+                    lhs_type,
+                    (*lhs, *rhs),
+                )
+        }
         ArithGroup::Add | ArithGroup::Sub | ArithGroup::Mul => witnessed_int,
         ArithGroup::Div | ArithGroup::Rem if guarded => witnessed_int,
         ArithGroup::Div | ArithGroup::Rem => {
-            divisor_checked_by_its_lowering(*kind, rhs)
-                || (witnessed_int && !divisor_cannot_fail(ssa, *kind, amount))
+            divisor_checked_by_its_lowering(*kind, rhs_type)
+                || (witnessed_int && !divisor_cannot_fail(ssa, *kind, *rhs))
         }
         ArithGroup::Shl | ArithGroup::Shr => {
-            witnessed_int && !shift_amount_is_a_legal_literal(ssa, lhs, amount)
+            witnessed_int && !shift_amount_is_a_legal_literal(ssa, lhs_type, *rhs)
         }
         ArithGroup::And | ArithGroup::Or | ArithGroup::Xor => false,
     }
+}
+
+/// Whether an unsigned product of `factors`, of type `factor_type`, cannot overflow.
+///
+/// The product of two operands whose widths sum to less than that of product type
+/// does not need to be kept alive for range-checking.
+fn unsigned_product_cannot_overflow(
+    ssa: &HLSSA,
+    function: &HLFunction,
+    definitions: &HashMap<ValueId, ValueDefinition>,
+    types: &FunctionTypeInfo,
+    factor_type: &Type,
+    (lhs, rhs): (ValueId, ValueId),
+) -> bool {
+    let Some(multiplicand_width) = factor_type.int_width() else {
+        return false;
+    };
+    let num_significant_bits = |value: ValueId| {
+        if let Some(Constant::Int(pattern)) = ssa.get_const(value).as_deref() {
+            return (BigUint::from(pattern).bits() as usize).min(multiplicand_width);
+        }
+        match definitions.get(&value) {
+            Some(ValueDefinition::Instruction(block_id, i)) => {
+                match function.get_block(*block_id).get_instruction(*i).as_ref() {
+                    OpCode::Cast {
+                        value,
+                        target: CastTarget::Int(_),
+                        ..
+                    } => types
+                        .try_get_value_type(*value)
+                        .and_then(Type::int_width)
+                        .map_or(multiplicand_width, |width| width.min(multiplicand_width)),
+                    _ => multiplicand_width,
+                }
+            }
+            _ => multiplicand_width,
+        }
+    };
+    num_significant_bits(lhs) + num_significant_bits(rhs) <= multiplicand_width
 }
 
 /// Whether a division by `rhs` is by a literal it cannot fail on: anything but zero, and for a

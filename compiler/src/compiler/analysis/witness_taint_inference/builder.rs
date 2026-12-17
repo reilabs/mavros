@@ -271,14 +271,21 @@ fn build_instr(builder: &mut GraphBuilder, instr: &OpCode, branch_conditions: &[
                 builder.value_position(*rhs),
             );
         }
-        OpCode::IntFromLimbs { result, limbs, .. } => {
-            // scalar result ≥ each limb's top
-            for limb in limbs {
-                builder.graph.add_ge(
-                    builder.value_position(*result),
-                    builder.value_position(*limb),
-                );
-            }
+        OpCode::BlobRead {
+            result,
+            blob,
+            offset,
+            ..
+        } => {
+            // scalar result ≥ the blob's and the offset's tops
+            builder.graph.add_ge(
+                builder.value_position(*result),
+                builder.value_position(*blob),
+            );
+            builder.graph.add_ge(
+                builder.value_position(*result),
+                builder.value_position(*offset),
+            );
         }
         OpCode::Cast {
             result,
@@ -310,6 +317,19 @@ fn build_instr(builder: &mut GraphBuilder, instr: &OpCode, branch_conditions: &[
             builder.copy_taint(*result_odd, *value, ty);
             let ty = builder.value_type(*result_even);
             builder.copy_taint(*result_even, *value, ty);
+        }
+        OpCode::MulMod {
+            result,
+            lhs,
+            rhs,
+            modulus,
+        } => {
+            for operand in [lhs, rhs, modulus] {
+                builder.graph.add_ge(
+                    builder.value_position(*result),
+                    builder.value_position(*operand),
+                );
+            }
         }
         OpCode::Select {
             result,
@@ -571,6 +591,13 @@ fn build_instr(builder: &mut GraphBuilder, instr: &OpCode, branch_conditions: &[
                     .add_ge(builder.value_position(*r), Position::top());
             }
         }
+        OpCode::ReserveEntryColumns { .. } => {}
+        OpCode::WriteWitnesses { results, .. } => {
+            for r in results {
+                let ty = builder.value_type(*r);
+                builder.add_taint_to_leaves(builder.value_position(*r), Position::top(), ty);
+            }
+        }
         OpCode::Call {
             results,
             function: CallTarget::Static(callee),
@@ -735,7 +762,7 @@ fn writes_under_witness_cf(op: &OpCode) -> bool {
         OpCode::Guard { inner, .. } => writes_under_witness_cf(inner),
         OpCode::Cmp { .. }
         | OpCode::BinaryArithOp { .. }
-        | OpCode::IntFromLimbs { .. }
+        | OpCode::BlobRead { .. }
         | OpCode::Not { .. }
         | OpCode::Cast { .. }
         | OpCode::SExt { .. }
@@ -757,6 +784,8 @@ fn writes_under_witness_cf(op: &OpCode) -> bool {
         | OpCode::ToRadix { .. }
         | OpCode::Load { .. }
         | OpCode::WriteWitness { .. }
+        | OpCode::WriteWitnesses { .. }
+        | OpCode::ReserveEntryColumns { .. }
         | OpCode::Call { .. }
         | OpCode::ReadGlobal { .. }
         | OpCode::DropGlobal { .. }
@@ -777,7 +806,8 @@ fn writes_under_witness_cf(op: &OpCode) -> bool {
         | OpCode::Lookup { .. }
         | OpCode::DLookup { .. }
         | OpCode::Todo { .. }
-        | OpCode::Alloc { .. } => false,
+        | OpCode::Alloc { .. }
+        | OpCode::MulMod { .. } => false,
     }
 }
 

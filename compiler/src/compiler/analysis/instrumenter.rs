@@ -1003,6 +1003,19 @@ impl symbolic_executor::Value<CostAnalysis> for SpecSplitValue {
         })
     }
 
+    /// A blob holds the prover's inputs, which no specialization can know.
+    fn blob_read(
+        &self,
+        _offset: &SpecSplitValue,
+        tp: &Type,
+        _instrumenter: &mut CostAnalysis,
+    ) -> SpecSplitValue {
+        SpecSplitValue {
+            unspecialized: Value::unknown_from_type(tp),
+            specialized: Value::unknown_from_type(tp),
+        }
+    }
+
     fn array_set(
         self,
         i: &SpecSplitValue,
@@ -1233,6 +1246,16 @@ impl symbolic_executor::Value<CostAnalysis> for SpecSplitValue {
             specialized: Value::WitnessOf(Box::new(Value::Unknown(kind))),
         }
     }
+
+    fn write_witness_at(&self, _column: &Self, ctx: &mut CostAnalysis) -> Self {
+        self.write_witness(None, ctx)
+    }
+
+    fn fresh_witness_at(result_type: &Type, _column: &Self, ctx: &mut CostAnalysis) -> Self {
+        Self::fresh_witness(result_type, ctx)
+    }
+
+    fn reserve_witnesses_at(_count: usize, _ctx: &mut CostAnalysis) {}
 
     fn mem_op(&self, _kind: RefCountOp, _ctx: &mut CostAnalysis) {}
 

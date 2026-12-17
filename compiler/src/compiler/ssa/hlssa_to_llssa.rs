@@ -4,7 +4,7 @@
 //! MemOp (Bump/Drop) are lowered to explicit memory operations.
 
 use mavros_artifacts::{ConstraintsLayout, FieldConfig, LogupStrides, TableKind, WitnessLayout};
-use mavros_int_semantics::int_bits::FIELD_LIMB_BITS;
+use mavros_int_semantics::{IntBits, int_bits::FIELD_LIMB_BITS};
 use std::{collections::BTreeMap, marker::PhantomData};
 
 use crate::{
@@ -993,13 +993,26 @@ fn lower_instruction(
             e.constrain(ll_a, ll_b, ll_c);
         }
 
-        OpCode::WriteWitness { result, value, .. } => {
+        OpCode::WriteWitness {
+            result,
+            value,
+            column,
+        } => {
             let ll_value = val_map[value];
-            e.write_witness(ll_value);
+            match column {
+                Some(column) => e.write_witness_at(ll_value, val_map[column]),
+                None => e.write_witness(ll_value),
+            }
             if let Some(result_id) = result {
                 val_map.insert(*result_id, ll_value);
             }
         }
+
+        OpCode::ReserveEntryColumns {
+            count,
+            fresh: false,
+        } => e.reserve_entry_columns_after(*count),
+        OpCode::ReserveEntryColumns { count, fresh: true } => e.ad_reserve_entry_columns(*count),
 
         OpCode::Call {
             results,
@@ -1091,6 +1104,23 @@ fn lower_instruction(
             lower_array_get(e, val_map, fn_type_info, *result, *array, *index);
         }
 
+        OpCode::BlobRead {
+            result,
+            blob,
+            offset,
+            result_type,
+        } => {
+            lower_blob_read(
+                e,
+                val_map,
+                fn_type_info,
+                *result,
+                *blob,
+                *offset,
+                result_type,
+            );
+        }
+
         OpCode::ArraySet {
             result,
             array,
@@ -1179,8 +1209,9 @@ fn lower_instruction(
             e.call(bump_fn, vec![ll_var, ll_sens], 0);
         }
 
-        OpCode::FreshWitness { result, .. } => {
-            lower_ad_fresh_witness(e, val_map, *result);
+        OpCode::FreshWitness { result, column, .. } => {
+            let column = column.map(|column| val_map[&column]);
+            lower_ad_fresh_witness(e, val_map, *result, column);
         }
 
         OpCode::MulConst {
@@ -2070,6 +2101,63 @@ fn lower_array_get(
     val_map.insert(result, val);
 }
 
+/// Bounds-check a BlobRead, then decode its leaf from `offset` 64-bit cells into the blob.
+fn lower_blob_read(
+    e: &mut LLBlockEmitter<'_>,
+    val_map: &mut HashMap<ValueId, ValueId>,
+    fn_type_info: &FunctionTypeInfo,
+    result: ValueId,
+    blob: ValueId,
+    offset: ValueId,
+    result_type: &HLType,
+) {
+    let blob_type = fn_type_info.get_value_type(blob);
+    let blob_size = match &blob_type.expr {
+        HLTypeExpr::Blob(_, len) => *len,
+        _ => ice!(
+            "Attempting to lower BlobRead from a non-blob: {}",
+            blob_type
+        ),
+    };
+    let cells_per_leaf = result_type.blob_cells(e.field());
+    if cells_per_leaf > blob_size {
+        ice!("a {cells_per_leaf}-cell {result_type} read from a {blob_size}-cell blob");
+    }
+
+    let offset64 = e.zext(val_map[&offset], 64);
+    let num_starts = e.emit_int_const(64, (blob_size - cells_per_leaf + 1) as u64);
+    let in_bounds = e.int_ult(offset64, num_starts);
+    assert(e, in_bounds);
+
+    let cell = elem_struct(&HLType::int(64), e.field());
+    let data = sequence_data_ptr(e, val_map[&blob], blob_type);
+    let leaf_ptr = e.array_elem_ptr(data, cell, offset64);
+    let leaf_bits = (64 * cells_per_leaf) as u32;
+    let words = e.ll_load(leaf_ptr, LLType::Int(leaf_bits));
+    let val = match result_type.expr {
+        HLTypeExpr::Int(bits) if bits as u32 == leaf_bits => words,
+        HLTypeExpr::Int(bits) => {
+            let val = e.truncate(words, bits as u32);
+            let back = e.zext(val, leaf_bits);
+            let canonical = e.int_eq(back, words);
+            assert(e, canonical);
+            val
+        }
+        HLTypeExpr::Field => {
+            let modulus = e.emit_constant(LLConstant::Int(IntBits::from_limbs(
+                leaf_bits as usize,
+                &e.field().modulus_limbs(),
+            )));
+            let canonical = e.int_ult(words, modulus);
+            assert(e, canonical);
+            e.ll_load(leaf_ptr, lower_type(result_type, e.field()))
+        }
+        _ => ice!("a blob holds field and integer leaves, not {result_type}"),
+    };
+
+    val_map.insert(result, val);
+}
+
 /// Lower ArraySet with copy-on-write semantics.
 /// Creates new blocks for the RC check + conditional copy.
 ///
@@ -2488,11 +2576,12 @@ fn lower_ad_const_wrap(
     val_map.insert(result, node);
 }
 
-/// Allocate an ADWitnessNode with the next witness index.
+/// Allocate an ADWitnessNode with `column`, an `i32`, or else the next witness index.
 fn lower_ad_fresh_witness(
     e: &mut LLBlockEmitter<'_>,
     val_map: &mut HashMap<ValueId, ValueId>,
     result: ValueId,
+    column: Option<ValueId>,
 ) {
     let node_struct = LLStruct::ad_witness_node();
     let node = e.heap_alloc(node_struct.clone(), None);
@@ -2508,8 +2597,10 @@ fn lower_ad_fresh_witness(
     let tag = e.emit_int_const(32, LLStruct::AD_TAG_WITNESS);
     e.ll_store(tag_ptr, tag);
 
-    // index = next witness index from VM
-    let index = e.ad_fresh_witness();
+    let index = match column {
+        Some(column) => column,
+        None => e.ad_fresh_witness(),
+    };
     let index64 = e.zext(index, 64);
     let idx_ptr = e.struct_field_ptr(node, node_struct, 2);
     e.ll_store(idx_ptr, index64);
@@ -5210,6 +5301,83 @@ mod tests {
             .chain(want_bits.iter().enumerate().map(|(i, bit)| bit << (56 + i)))
             .fold(0, |digest, digit| digest | digit);
         assert_eq!(run_main_in_wasm(&hlssa, &[0]).unwrap() as u64, want);
+    }
+
+    /// A blob of `u8`, `Field` and `u128` leaves laid out as cells, `[u8 | Field: 4 | u128: 2]`
+    /// on bn254, read back by type: `main` packs each leaf's low bits into its return.
+    fn mixed_blob_reader(u128_offset: u32) -> HLSSA {
+        use crate::compiler::ssa::hlssa::{
+            CastTarget,
+            builder::{HLEmitter, HLSSABuilder},
+        };
+
+        let mut hlssa = HLSSA::with_main(FieldConfig::bn254(), "blob_read".to_string());
+        let main = hlssa.get_unique_entrypoint_id();
+        hlssa
+            .get_function_mut(main)
+            .add_return_type(HLType::int(64));
+        HLSSABuilder::new(&mut hlssa).modify_function(main, |fb| {
+            let entry = fb.function.get_entry_id();
+            let mut e = fb.test_block(entry);
+            let blob = e.add_parameter(HLType::blob(HLType::int(64), 7));
+            let mut read = |offset: u32, typ: HLType| {
+                let offset = e.int_const(IntBits::from(offset));
+                e.blob_read(blob, offset, typ)
+            };
+            let byte = read(0, HLType::int(8));
+            let field = read(1, HLType::field());
+            let wide = read(u128_offset, HLType::int(128));
+
+            let byte = e.cast_to(CastTarget::Int(64), byte);
+            let field = e.cast_to(CastTarget::Int(64), field);
+            let low = e.cast_to(CastTarget::Int(64), wide);
+            let shift = e.int_const(IntBits::from_u128(128, 64));
+            let high = e.ushr(wide, shift);
+            let high = e.cast_to(CastTarget::Int(64), high);
+            let mut digest = byte;
+            for (value, position) in [(field, 8u64), (high, 24), (low, 40)] {
+                let shift = e.int_const(IntBits::from(position));
+                let placed = e.ushl(value, shift);
+                digest = e.or(digest, placed);
+            }
+            e.terminate_return(vec![digest]);
+        });
+        hlssa
+    }
+
+    /// The cells `mixed_blob_reader` reads: `0xab`, the field `0x1234` in its frame encoding, and
+    /// `0x55·2^64 + 0x77` as little-endian words.
+    fn mixed_blob_cells() -> Vec<u64> {
+        use mavros_artifacts::{Bn254, MavrosField};
+
+        let mut field = [0u64; 4];
+        Bn254::from(0x1234u64).to_frame_cells(&mut field);
+        [&[0xab][..], &field, &[0x77, 0x55]].concat()
+    }
+
+    #[test]
+    fn a_blob_reads_each_leaf_at_its_own_width_through_wasm() {
+        let digest = run_main_in_wasm(&mixed_blob_reader(5), &mixed_blob_cells()).unwrap();
+        assert_eq!(digest as u64, 0xab | 0x1234 << 8 | 0x55 << 24 | 0x77 << 40);
+    }
+
+    /// Two cells from the blob's last one run one past its end.
+    #[test]
+    fn a_blob_read_past_the_end_traps_through_wasm() {
+        assert!(run_main_in_wasm(&mixed_blob_reader(6), &mixed_blob_cells()).is_err());
+    }
+
+    /// Cells that don't hold a leaf should trap.
+    #[test]
+    fn a_blob_read_of_cells_holding_no_leaf_traps_through_wasm() {
+        let reader = mixed_blob_reader(5);
+        let mut dirty_byte = mixed_blob_cells();
+        dirty_byte[0] = 0x1ab;
+        assert!(run_main_in_wasm(&reader, &dirty_byte).is_err());
+
+        let mut field_at_modulus = mixed_blob_cells();
+        field_at_modulus[1..5].copy_from_slice(&FieldConfig::bn254().modulus_limbs());
+        assert!(run_main_in_wasm(&reader, &field_at_modulus).is_err());
     }
 
     /// The limit `2^130` is bit 2 of limb 2: `3·2^128` fits in 130 bits and `2^130` does not.
