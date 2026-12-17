@@ -58,20 +58,23 @@ fn source_checks_survive_unused_results_and_respect_inactive_branches() {
 /// innermost call in the program's source, with the failing assertion as a note.
 #[test]
 fn a_failing_stdlib_assertion_is_reported_at_the_programs_innermost_call() {
-    for (returned, decompose, check) in [
+    // (the helper's return type, its body, the check on its result, the failing assertion's file)
+    for (returned, body, check, asserted_in) in [
         (
-            "[bool; 255]",
-            "x.to_le_bits()",
-            "!decompose(Field::from(x))[254]",
+            "Field",
+            "x.assert_max_bit_size::<254>(); x",
+            "helper(Field::from(x)) == Field::from(x)",
+            "std/field/mod.nr",
         ),
         (
-            "[u8; 33]",
-            "x.to_le_bytes()",
-            "decompose(Field::from(x))[32] == 0",
+            "u32",
+            "BoundedVec::<Field, 1>::from_array([x, x]).len()",
+            "helper(Field::from(x)) == 2",
+            "std/collections/bounded_vec.nr",
         ),
     ] {
         let dir = common::noir_project(&format!(
-            "fn decompose(x: Field) -> {returned} {{\n    {decompose}\n}}\n\n\
+            "fn helper(x: Field) -> {returned} {{\n    {body}\n}}\n\n\
              fn main(x: u8) {{\n    assert({check});\n}}\n"
         ));
         let mut driver = Driver::new(Project::new(dir.path().to_path_buf()).unwrap(), false);
@@ -87,18 +90,18 @@ fn a_failing_stdlib_assertion_is_reported_at_the_programs_innermost_call() {
             })
             .unwrap_err();
         let mavros_compiler::driver::Error::UnsatisfiableProgram(diagnostics) = &error else {
-            panic!("{decompose}: expected an unsatisfiable program, got {error:?}");
+            panic!("{body}: expected an unsatisfiable program, got {error:?}");
         };
-        assert_eq!(diagnostics.len(), 1, "{decompose}: {error}");
+        assert_eq!(diagnostics.len(), 1, "{body}: {error}");
         let diagnostic = &diagnostics[0];
         assert!(
             diagnostic.location().file.ends_with("src/main.nr"),
-            "{decompose}: {error}"
+            "{body}: {error}"
         );
-        assert_eq!(diagnostic.location().start.line, 2, "{decompose}: {error}");
+        assert_eq!(diagnostic.location().start.line, 2, "{body}: {error}");
         assert!(
-            diagnostic.says("the failing assertion is at std/field/mod.nr"),
-            "{decompose}: {error}"
+            diagnostic.says(&format!("the failing assertion is at {asserted_in}")),
+            "{body}: {error}"
         );
     }
 }

@@ -115,6 +115,7 @@ fn oracle_function_values_are_refused() {
             id: LocalId(0),
             mutable: false,
             name: "f".into(),
+            typ: oracle_type.clone(),
             expression: Box::new(ident(
                 Definition::Oracle {
                     name: "barnacle".into(),
@@ -173,6 +174,7 @@ fn unit_bodies_and_empty_structs_have_one_typed_result_until_tuple_elision() {
             mutable,
             name: "value".into(),
             expression: Box::new(unit()),
+            typ: AstType::Unit,
         })
     };
     let read = || ident(Definition::Local(LocalId(0)), AstType::Unit);
