@@ -401,31 +401,57 @@ impl CodeGen {
             match block.get_terminator().unwrap() {
                 Terminator::Jmp(tgt, args) => {
                     if cfg.dominates(*tgt, *block_id) {
-                        // Back-edge: copy through scratch to avoid clobbering
+                        // Back-edge: an argument that sits in the slot of another parameter of
+                        // the loop header is copied to scratch first, so that no move reads a
+                        // slot an earlier move wrote. Every other argument is moved directly, and
+                        // one that already sits in its parameter's slot is left there. Slots are
+                        // compared rather than values because a cast that costs nothing shares
+                        // the slot of its operand. The slots reserved for the moves this skips
+                        // stay behind the jump.
+                        let header_slots: crate::collections::HashSet<usize> = function
+                            .get_block(*tgt)
+                            .get_parameters()
+                            .map(|(param, _)| layouter.get_value(*param).0)
+                            .collect();
                         let mut scratch_frame_offset = 0isize;
-                        for (arg, (_param, tp)) in
+                        for (arg, (param, tp)) in
                             args.iter().zip(function.get_block(*tgt).get_parameters())
                         {
                             let size = layouter.type_size(tp);
-                            emitter.code[exit_instruction_cursor] = bytecode::OpCode::MovFrame {
-                                size,
-                                target: scratch_base.offset(scratch_frame_offset),
-                                source: layouter.get_value(*arg),
-                            };
-                            exit_instruction_cursor += 1;
+                            let source = layouter.get_value(*arg);
+                            let target = layouter.get_value(*param);
+                            if source.0 != target.0 && header_slots.contains(&source.0) {
+                                emitter.code[exit_instruction_cursor] =
+                                    bytecode::OpCode::MovFrame {
+                                        size,
+                                        target: scratch_base.offset(scratch_frame_offset),
+                                        source,
+                                    };
+                                exit_instruction_cursor += 1;
+                            }
                             scratch_frame_offset += size as isize;
                         }
                         let mut scratch_frame_offset = 0isize;
-                        for (_arg, (param, tp)) in
+                        for (arg, (param, tp)) in
                             args.iter().zip(function.get_block(*tgt).get_parameters())
                         {
                             let size = layouter.type_size(tp);
-                            emitter.code[exit_instruction_cursor] = bytecode::OpCode::MovFrame {
-                                size,
-                                target: layouter.get_value(*param),
-                                source: scratch_base.offset(scratch_frame_offset),
-                            };
-                            exit_instruction_cursor += 1;
+                            let source = layouter.get_value(*arg);
+                            let target = layouter.get_value(*param);
+                            if source.0 != target.0 {
+                                let source = if header_slots.contains(&source.0) {
+                                    scratch_base.offset(scratch_frame_offset)
+                                } else {
+                                    source
+                                };
+                                emitter.code[exit_instruction_cursor] =
+                                    bytecode::OpCode::MovFrame {
+                                        size,
+                                        target,
+                                        source,
+                                    };
+                                exit_instruction_cursor += 1;
+                            }
                             scratch_frame_offset += size as isize;
                         }
                     } else {
@@ -2219,8 +2245,8 @@ impl CodeGen {
         match block.get_terminator().unwrap() {
             Terminator::Jmp(tgt, params) => {
                 emitter.push_op(bytecode::OpCode::Nop {});
-                // Back-edges (jumps to loop headers) need scratch copies to avoid
-                // clobbering parameters
+                // A back-edge (a jump to a loop header) may need a scratch copy as well as a
+                // move for each parameter
                 let nop_count = if cfg.dominates(*tgt, block_id) {
                     2 * params.len()
                 } else {

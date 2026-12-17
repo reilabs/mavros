@@ -796,8 +796,15 @@ impl PrepareEntryPoint {
                     |e, index, accumulators| {
                         let current_array = accumulators[0];
                         let elem = e.array_get(value_id, index);
-                        let prepared = e.call(child_fn, vec![elem], 1);
-                        let updated_array = e.array_set(current_array, index, prepared[0]);
+                        // A scalar is prepared in place, which saves a call per element and
+                        // leaves a write that nothing reads to be removed as dead code.
+                        let prepared = match &inner.expr {
+                            TypeExpr::Field | TypeExpr::Int(_) => {
+                                Self::emit_prepare_body(e, elem, inner, &[])
+                            }
+                            _ => e.call(child_fn, vec![elem], 1)[0],
+                        };
+                        let updated_array = e.array_set(current_array, index, prepared);
                         vec![updated_array]
                     },
                 );

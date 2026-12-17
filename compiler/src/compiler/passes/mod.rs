@@ -21,6 +21,7 @@ pub mod outline_field_bit_ranges;
 pub mod partial_redundancy_elimination;
 pub mod prepare_entry_point;
 pub mod purify_witness_slices;
+pub mod push_down_sensitivities;
 pub mod rc_insertion;
 pub mod remove_unreachable_blocks;
 pub mod remove_unreachable_functions;

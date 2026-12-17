@@ -61,6 +61,7 @@ use crate::{
             partial_redundancy_elimination::PRE,
             prepare_entry_point::{EntryBlobLayout, PrepareEntryPoint},
             purify_witness_slices::PurifyWitnessSlices,
+            push_down_sensitivities::PushDownSensitivities,
             rc_insertion::RCInsertion,
             remove_unreachable_blocks::RemoveUnreachableBlocks,
             remove_unreachable_functions::RemoveUnreachableFunctions,
@@ -1357,6 +1358,7 @@ impl Driver {
             self.draw_cfg,
             vec![
                 Box::new(WitnessLowering::new()),
+                Box::new(PushDownSensitivities::new()),
                 // Cleanup before lowering Map casts: dead hint computations (e.g. strip-maps
                 // feeding unconstrained calls) are easy to delete while they are single
                 // instructions, and hard to delete once expanded into loops with block-parameter
