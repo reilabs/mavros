@@ -90,7 +90,24 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
         FieldId::Goldilocks,
         TestExpectation::ReturnMismatch,
     ),
+    // These return the bytes of `-1`, which depend on the field, and each fixture's `return` holds
+    // bn254's value.
+    (
+        "noir/test_programs/execution_success/regression_9208",
+        FieldId::Goldilocks,
+        TestExpectation::ReturnMismatch,
+    ),
+    (
+        "noir/test_programs/execution_success/regression_9303",
+        FieldId::Goldilocks,
+        TestExpectation::ReturnMismatch,
+    ),
     // These call `Field::from` on a `u64` or `u128`, which Goldilocks cannot hold injectively.
+    (
+        "noir/test_programs/execution_success/regression_8519",
+        FieldId::Goldilocks,
+        TestExpectation::CompileRejection(WIDE_FIELD_FROM_REFUSAL),
+    ),
     (
         "noir/test_programs/execution_success/regression_brillig_const_fold_self_dedup",
         FieldId::Goldilocks,
@@ -149,28 +166,10 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
         FieldId::Bn254,
         TestExpectation::CompileRejection(CAST_OUT_OF_FIELD_REFUSAL),
     ),
-    // These decompose a `Field` into 32 bytes, where a Goldilocks element has 8, so the standard
-    // library's `static_assert` on the byte count fails. R1CS generation proves the constrained one
-    // unsatisfiable, and the unconstrained one traps in witness generation.
-    (
-        "noir/test_programs/execution_success/regression_9208",
-        FieldId::Goldilocks,
-        TestExpectation::ExecutionFailure,
-    ),
-    (
-        "noir/test_programs/execution_success/regression_9303",
-        FieldId::Goldilocks,
-        TestExpectation::WitgenTrap,
-    ),
     // These return a value computed from a negative `Field`, and the fixture's `return` holds
     // bn254's value.
     (
         "noir/test_programs/execution_success/cast_regression_7776",
-        FieldId::Bls12381,
-        TestExpectation::ReturnMismatch,
-    ),
-    (
-        "noir/test_programs/execution_success/regression_8755",
         FieldId::Bls12381,
         TestExpectation::ReturnMismatch,
     ),
@@ -196,7 +195,7 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
         FieldId::Bls12381,
         TestExpectation::WitgenTrap,
     ),
-    // These assume bn254's modulus, so R1CS generation proves them unsatisfiable on every other
+    // This assumes bn254's modulus, so R1CS generation proves it unsatisfiable on every other
     // field.
     (
         "noir/test_programs/execution_success/modulus",
@@ -207,28 +206,6 @@ pub(crate) const FIELD_EXPECTATION_OVERRIDES: &[(&str, FieldId, TestExpectation)
         "noir/test_programs/execution_success/modulus",
         FieldId::Bls12381,
         TestExpectation::ExecutionFailure,
-    ),
-    (
-        "noir/test_programs/execution_success/to_bytes_integration",
-        FieldId::Goldilocks,
-        TestExpectation::ExecutionFailure,
-    ),
-    (
-        "noir/test_programs/execution_success/to_bytes_integration",
-        FieldId::Bls12381,
-        TestExpectation::ExecutionFailure,
-    ),
-    // This compares a power of 2 with its value in bn254, so its assertion fails on every other
-    // field.
-    (
-        "noir_tests/power",
-        FieldId::Goldilocks,
-        TestExpectation::WitgenTrap,
-    ),
-    (
-        "noir_tests/power",
-        FieldId::Bls12381,
-        TestExpectation::WitgenTrap,
     ),
 ];
 

@@ -9,6 +9,7 @@ use noirc_frontend::{
         Assign, Binary, Definition, Expression, For, FuncId as AstFuncId, GlobalId, Ident, If,
         Index, LValue, Let, Literal, LocalId, Match, MatchCase, Type as AstType, While,
     },
+    shared::Builtin,
 };
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
@@ -993,7 +994,7 @@ impl<'a> ExpressionConverter<'a> {
             Expression::Call(call) => {
                 if let Expression::Ident(ident) = call.func.as_ref() {
                     if let Definition::Builtin(name) = &ident.definition {
-                        if name == "is_unconstrained" {
+                        if name.name() == "is_unconstrained" {
                             return Some(self.in_unconstrained);
                         }
                     }
@@ -1885,10 +1886,14 @@ impl<'a> ExpressionConverter<'a> {
                     Definition::Function(func_id) => {
                         Some(self.convert_static_call(func_id, call, b))
                     }
-                    // Builtin/LowLevel calls handle their own argument conversion
+                    // Builtin calls handle their own argument conversion
                     // since some arguments (e.g. string messages) must be skipped
-                    Definition::Builtin(name) => self.convert_builtin_call(name, call, b),
-                    Definition::LowLevel(name) => self.convert_lowlevel_call(name, call, b),
+                    Definition::Builtin(builtin) => self
+                        .try_convert_mavros_intrinsic(*builtin, call, b)
+                        .or_else(|| self.convert_builtin_call(builtin.name(), call, b)),
+                    Definition::LowLevel(name) => {
+                        todo!("LowLevel function '{}' not yet supported", name.name())
+                    }
                     Definition::Oracle { name, .. } if name == "print" => None,
                     // Defense in depth for hand-built programs; source calls are rejected
                     // by the frontend before reaching this lowering.
@@ -2187,30 +2192,17 @@ impl<'a> ExpressionConverter<'a> {
         }
     }
 
-    fn convert_lowlevel_call(
-        &mut self,
-        name: &str,
-        call: &noirc_frontend::monomorphization::ast::Call,
-        b: &mut HLFunctionBuilder<'_>,
-    ) -> Option<ValueId> {
-        // Handle mavros intrinsics directly
-        if let Some(result) = self.try_convert_mavros_intrinsic(name, call, b) {
-            return Some(result);
-        }
-
-        todo!("LowLevel function '{}' not yet supported", name)
-    }
-
-    /// Handle mavros-specific foreign functions directly in SSA, without
-    /// requiring a Noir replacement crate.
+    /// Lower a call to a Mavros intrinsic, which `mavros_stdlib/mavros.nr` declares under its own
+    /// builtin, directly in SSA, without requiring a Noir replacement crate. `None` for any other
+    /// builtin.
     fn try_convert_mavros_intrinsic(
         &mut self,
-        name: &str,
+        builtin: Builtin,
         call: &noirc_frontend::monomorphization::ast::Call,
         b: &mut HLFunctionBuilder<'_>,
     ) -> Option<ValueId> {
-        match name {
-            "unsafe_cast" => {
+        match builtin {
+            Builtin::MavrosUnsafeCast => {
                 use noirc_frontend::monomorphization::ast::Type as AstType;
 
                 // The caller bounds the value (`unsafe_cast`'s contract), so no bit window. Only
@@ -2227,7 +2219,7 @@ impl<'a> ExpressionConverter<'a> {
                     self.emit_located(b, Some(call.location), |e| e.cast_to(target, value));
                 Some(result)
             }
-            "spread_inner" => {
+            Builtin::MavrosSpread => {
                 let bits = Self::extract_const_u32(&call.arguments[1]);
                 // `N` is how many bits of the `u32` are read.
                 if !(1..=32).contains(&bits) {
@@ -2243,7 +2235,7 @@ impl<'a> ExpressionConverter<'a> {
                     self.emit_located(b, Some(call.location), |e| e.spread(value, bits as usize));
                 Some(result)
             }
-            "unspread_inner" => {
+            Builtin::MavrosUnspread => {
                 let bits = Self::extract_const_u32(&call.arguments[1]);
                 // `N` is the width of each half, so twice it is read of the `u64`.
                 if !(1..=32).contains(&bits) {
