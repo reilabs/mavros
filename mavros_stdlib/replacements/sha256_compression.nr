@@ -1,5 +1,5 @@
 // The packed spread implementation requires more than 64 bits of field headroom.
-// The portable implementation uses u32 operations and explicit wrapping addition instead.
+// The portable implementation works on the bits of each word and on spread limbs of 22 bits.
 #[field(bn254)]
 mod bn254;
 #[field(not(bn254))]

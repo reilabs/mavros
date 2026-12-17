@@ -31,5 +31,13 @@ pub fn unspread<let N: u32>(value: u64) -> (u32, u32) {
     unspread_inner(value, N)
 }
 
+#[foreign(unspread_inner)]
+fn unspread_narrow_inner(value: u32, bits: u32) -> (u16, u16) {}
+
+/// [`unspread`] of a value that fits a `u32`, so `N` is 1 to 16.
+pub fn unspread_narrow<let N: u32>(value: u32) -> (u16, u16) {
+    unspread_narrow_inner(value, N)
+}
+
 pub mod replacements;
 pub mod vendor;

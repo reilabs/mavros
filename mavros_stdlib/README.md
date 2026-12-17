@@ -4,8 +4,9 @@ Contains additional black-box functionality, implemented in Noir, to support Mav
 operations.
 
 The injected library compiles under every supported field. AES is shared. SHA-256 uses packed spread
-arithmetic on BN254 and ordinary wrapping integer arithmetic on every other field. The portable
-BLAKE implementation also keeps its carries in integers, avoiding native-field bit decomposition.
+arithmetic on BN254. On every other field it works on the bits of each word and on spread limbs of
+at most 22 bits, so that nothing it looks up or compares needs more than 35 bits. The portable BLAKE
+implementation keeps its carries in integers, avoiding native-field bit decomposition.
 
 The vendored bignum and curve gadgets require BN254's field headroom and are field-gated, along with
 the embedded-curve and Poseidon2 implementations. Calls to ECDSA or Poseidon2 on any other field

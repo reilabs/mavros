@@ -100,6 +100,7 @@ fn assert_lowering_refused(field: FieldConfig, source: &str, messages: &[&str]) 
 
 /// `spread::<N>` reads `N` bits of a `u32` and `unspread::<N>` takes two `N`-bit halves out of a
 /// `u64`, so each takes `N` from 1 to 32 and refuses the rest with a diagnostic.
+/// `unspread_narrow::<N>` takes its halves out of a `u32`, so it stops at 16.
 #[test]
 fn spread_widths_past_their_containers_are_refused() {
     for (call, message) in [
@@ -119,11 +120,19 @@ fn spread_widths_past_their_containers_are_refused() {
             "unspread::<33>(x).0",
             "`unspread::<33>` must take halves of 1..=32 bits of its `u64`",
         ),
+        (
+            "unspread_narrow::<0>(x as u32).0",
+            "`unspread::<0>` must take halves of 1..=16 bits of its `u32`",
+        ),
+        (
+            "unspread_narrow::<17>(x as u32).0",
+            "`unspread::<17>` must take halves of 1..=16 bits of its `u32`",
+        ),
     ] {
         assert_lowering_refused(
             FieldConfig::bn254(),
             &format!(
-                "use std::mavros::{{spread, unspread}};\n\
+                "use std::mavros::{{spread, unspread, unspread_narrow}};\n\
                  fn main(x: u64) {{ let _ = {call}; }}\n"
             ),
             &[message],
