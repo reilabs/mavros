@@ -1,5 +1,5 @@
 // Non-native prime fields on native wide integers: an element is one `u256`, and the compiler
-// lowers its arithmetic for the configured field, so nothing here depends on that field. This is
+// lowers its arithmetic for the configured field. Only `layout` depends on that field. This is
 // the second implementation of `bignum::BigNum`, beside the vendored 120-bit limbs of `bignum`.
 //
 // An element is any `u256` standing for its residue: arithmetic returns the residue below the
@@ -8,9 +8,80 @@
 
 use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
 
+// The limbs of a `u256` as the compiler holds them on this field, least significant first:
+// `LIMBS` of `LIMB_BITS` bits, so reading one costs nothing. `fns::assert_quadratic_zero` checks
+// its carries to `CARRY_BITS`, and its bounds need
+// `CARRY_BITS - 1 >= LIMB_BITS + log2(LIMBS) + 9`.
+#[field(goldilocks)]
+pub mod layout {
+    use crate::prelude::From;
+
+    pub type Limb = u16;
+    pub global LIMBS: u32 = 16;
+    pub global LIMB_BITS: u32 = 16;
+    // 2^LIMB_BITS
+    pub global BASE: Field = 65536;
+    pub global CARRY_BITS: u32 = 30;
+    // 2^(CARRY_BITS - 1)
+    pub global CARRY_RAISE: Field = 536870912;
+    // Whether `fns::assert_different_residues` may be used. A difference of two elements wraps in
+    // an element of this field, and is zero there about once in 2^64 pairs: too often.
+    pub global NATIVE_INEQUALITY: bool = false;
+
+    pub fn limbs_of(v: u256) -> [Field; LIMBS] {
+        [
+            Field::from(v as u16),
+            Field::from((v >> 16) as u16),
+            Field::from((v >> 32) as u16),
+            Field::from((v >> 48) as u16),
+            Field::from((v >> 64) as u16),
+            Field::from((v >> 80) as u16),
+            Field::from((v >> 96) as u16),
+            Field::from((v >> 112) as u16),
+            Field::from((v >> 128) as u16),
+            Field::from((v >> 144) as u16),
+            Field::from((v >> 160) as u16),
+            Field::from((v >> 176) as u16),
+            Field::from((v >> 192) as u16),
+            Field::from((v >> 208) as u16),
+            Field::from((v >> 224) as u16),
+            Field::from((v >> 240) as u16),
+        ]
+    }
+}
+
+#[field(not(goldilocks))]
+pub mod layout {
+    use crate::prelude::From;
+
+    pub type Limb = u64;
+    pub global LIMBS: u32 = 4;
+    pub global LIMB_BITS: u32 = 64;
+    // 2^LIMB_BITS
+    pub global BASE: Field = 18446744073709551616;
+    pub global CARRY_BITS: u32 = 78;
+    // 2^(CARRY_BITS - 1)
+    pub global CARRY_RAISE: Field = 151115727451828646838272;
+    // Whether `fns::assert_different_residues` may be used. A difference of two elements wraps in
+    // an element of this field too, but is zero there with negligible probability.
+    pub global NATIVE_INEQUALITY: bool = true;
+
+    pub fn limbs_of(v: u256) -> [Field; LIMBS] {
+        [
+            Field::from(v as u64),
+            Field::from((v >> 64) as u64),
+            Field::from((v >> 128) as u64),
+            Field::from((v >> 192) as u64),
+        ]
+    }
+}
+
 // What does not depend on the modulus.
 pub mod fns {
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
+    use super::layout::{
+        BASE, CARRY_BITS, CARRY_RAISE, LIMB_BITS, LIMBS, Limb, limbs_of,
+    };
 
     // Bytes and base-16 digits enter 64 bits at a time: a `u64` is a whole number of limbs on
     // every field, so placing one costs a shift by whole limbs.
@@ -58,6 +129,206 @@ pub mod fns {
         let offset: u272 = ((1 as u272) << ((4 * M) as u272)) - 1;
         assert((val as u272) + (skew as u272) + offset == 2 * from_be_nibbles(slices));
     }
+
+    // The limbs of a sum of elements and of negated elements, added limb by limb with no carry
+    // between them.
+    fn limb_sum<let M: u32>(terms: [u256; M], flags: [bool; M]) -> [Field; LIMBS] {
+        let mut sum: [Field; LIMBS] = [0; LIMBS];
+        for i in 0..M {
+            let limbs = limbs_of(terms[i]);
+            for k in 0..LIMBS {
+                sum[k] = if flags[i] { sum[k] - limbs[k] } else { sum[k] + limbs[k] };
+            }
+        }
+        sum
+    }
+
+    // The polynomial with these coefficients, lowest first, at `x`.
+    fn evaluate<let D: u32>(coefficients: [Field; D], x: Field) -> Field {
+        let mut result = coefficients[D - 1];
+        for i in 1..D {
+            result = result * x + coefficients[D - 1 - i];
+        }
+        result
+    }
+
+    // The quotient limbs of `assert_quadratic_zero` as the coefficients of a polynomial. The top
+    // limb weighs 2^256, so 256 less there takes the quotient's raise by 2^264 away.
+    fn quotient_coefficients(limbs: [Limb; LIMBS], top: u16) -> [Field; LIMBS + 1] {
+        let mut coefficients: [Field; LIMBS + 1] = [0; LIMBS + 1];
+        for k in 0..LIMBS {
+            coefficients[k] = Field::from(limbs[k]);
+        }
+        coefficients[LIMBS] = Field::from(top) - 256;
+        coefficients
+    }
+
+    // The sum of the elements and the sum of the negated ones.
+    unconstrained fn split_sum<let M: u32>(terms: [u256; M], flags: [bool; M]) -> (u544, u544) {
+        let mut positive: u544 = 0;
+        let mut negative: u544 = 0;
+        for i in 0..M {
+            if flags[i] {
+                negative += terms[i] as u544;
+            } else {
+                positive += terms[i] as u544;
+            }
+        }
+        (positive, negative)
+    }
+
+    // What `assert_quadratic_zero` takes from the prover: the quotient of the expression by the
+    // modulus, raised by 2^264, as limbs and a top limb, and the carries.
+    unconstrained fn quadratic_hint<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
+        lhs: [[u256; LHS_N]; NUM_PRODUCTS],
+        lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
+        rhs: [[u256; RHS_N]; NUM_PRODUCTS],
+        rhs_flags: [[bool; RHS_N]; NUM_PRODUCTS],
+        linear: [u256; ADD_N],
+        linear_flags: [bool; ADD_N],
+        modulus: u256,
+    ) -> ([Limb; LIMBS], u16, [Field; 2 * LIMBS - 1]) {
+        let modulus = modulus as u544;
+        let mut positive: u544 = modulus << 264;
+        let mut negative: u544 = 0;
+        // The coefficients of the expression less the quotient times the modulus. Each stays far
+        // below the proving field's modulus, so they are the integers.
+        let mut coefficients: [Field; 2 * LIMBS] = [0; 2 * LIMBS];
+        for i in 0..NUM_PRODUCTS {
+            let (lhs_positive, lhs_negative) = split_sum(lhs[i], lhs_flags[i]);
+            let (rhs_positive, rhs_negative) = split_sum(rhs[i], rhs_flags[i]);
+            positive += lhs_positive * rhs_positive + lhs_negative * rhs_negative;
+            negative += lhs_positive * rhs_negative + lhs_negative * rhs_positive;
+            let lhs_limbs = limb_sum(lhs[i], lhs_flags[i]);
+            let rhs_limbs = limb_sum(rhs[i], rhs_flags[i]);
+            for j in 0..LIMBS {
+                for k in 0..LIMBS {
+                    coefficients[j + k] += lhs_limbs[j] * rhs_limbs[k];
+                }
+            }
+        }
+        let (linear_positive, linear_negative) = split_sum(linear, linear_flags);
+        positive += linear_positive;
+        negative += linear_negative;
+        let linear_limbs = limb_sum(linear, linear_flags);
+        for k in 0..LIMBS {
+            coefficients[k] += linear_limbs[k];
+        }
+
+        let quotient = (positive - negative) / modulus;
+        let mut quotient_limbs: [Limb; LIMBS] = [0; LIMBS];
+        for k in 0..LIMBS {
+            quotient_limbs[k] = (quotient >> ((LIMB_BITS * k) as u544)) as Limb;
+        }
+        let quotient_top = (quotient >> 256) as u16;
+        let quotient_polynomial = quotient_coefficients(quotient_limbs, quotient_top);
+        let modulus_limbs = limbs_of(modulus as u256);
+        for j in 0..LIMBS + 1 {
+            for k in 0..LIMBS {
+                coefficients[j + k] -= quotient_polynomial[j] * modulus_limbs[k];
+            }
+        }
+
+        let mut carries: [Field; 2 * LIMBS - 1] = [0; 2 * LIMBS - 1];
+        let mut carry: Field = 0;
+        for c in 0..2 * LIMBS - 1 {
+            carry = (coefficients[c] + carry) / BASE;
+            carries[c] = carry;
+        }
+        (quotient_limbs, quotient_top, carries)
+    }
+
+    // Asserts that the sum of the products of each `lhs[i]` sum and `rhs[i]` sum, plus the
+    // `linear` sum, is zero modulo `modulus`, which is above 2^255. A set flag negates its term.
+    //
+    // Read the limbs of every sum as the coefficients of a polynomial in `X`, which the sum is
+    // the value of at `X = BASE`. The expression less a hinted quotient times the modulus is then
+    // a polynomial `F` of `2 * LIMBS` coefficients, and it must be zero at `BASE`: with hinted
+    // carries `H`, `F == (BASE - X) * H`. Both sides have `2 * LIMBS` coefficients, so asserting
+    // the equality at as many points makes them the same polynomial over the proving field.
+    //
+    // It then has to hold in the integers. The expression has fewer than 64 products of two terms
+    // and linear terms, which keeps a coefficient of `F` below `LIMBS * 2^(2 * LIMB_BITS + 7)`
+    // and an honest carry below `LIMBS * 2^(LIMB_BITS + 8)`. Coefficients `2j` and `2j + 1` say
+    // together that `F[2j] + BASE * F[2j + 1] + H[2j - 1] == BASE^2 * H[2j + 1]`. With
+    // `H[2j + 1]` checked to `CARRY_BITS`, both sides are below half the proving field's modulus
+    // in magnitude, so they are equal as integers. The last pair has no carry out. Summed with
+    // their weights, the pairs give `F(BASE) == 0`.
+    //
+    // The quotient is witnessed raised by 2^264, above the magnitude of any quotient, so it has
+    // no sign: `LIMBS` limbs and a 16-bit top limb hold it.
+    pub fn assert_quadratic_zero<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
+        lhs: [[u256; LHS_N]; NUM_PRODUCTS],
+        lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
+        rhs: [[u256; RHS_N]; NUM_PRODUCTS],
+        rhs_flags: [[bool; RHS_N]; NUM_PRODUCTS],
+        linear: [u256; ADD_N],
+        linear_flags: [bool; ADD_N],
+        modulus: u256,
+    ) {
+        crate::static_assert(NUM_PRODUCTS > 0, "The expression has no product");
+        crate::static_assert(
+            NUM_PRODUCTS * LHS_N * RHS_N + ADD_N < 64,
+            "The expression has too many terms for the carries' bounds",
+        );
+        crate::static_assert(LIMBS * LIMB_BITS == 256, "The limbs do not cover the element");
+        crate::static_assert(
+            2 * LIMB_BITS + CARRY_BITS + 1 <= crate::field::MODULUS_BITS,
+            "The proving field is too narrow for this limb layout",
+        );
+
+        // Safety: the identity below pins the quotient and the carries.
+        let (quotient_limbs, quotient_top, carries) = unsafe {
+            quadratic_hint(lhs, lhs_flags, rhs, rhs_flags, linear, linear_flags, modulus)
+        };
+        let quotient = quotient_coefficients(quotient_limbs, quotient_top);
+        // The carry out of each pair of coefficients, raised to have no sign.
+        for j in 0..LIMBS - 1 {
+            (carries[2 * j + 1] + CARRY_RAISE).assert_max_bit_size::<CARRY_BITS>();
+        }
+
+        let modulus_limbs = limbs_of(modulus);
+        let linear_limbs = limb_sum(linear, linear_flags);
+        let mut lhs_limbs: [[Field; LIMBS]; NUM_PRODUCTS] = [[0; LIMBS]; NUM_PRODUCTS];
+        let mut rhs_limbs: [[Field; LIMBS]; NUM_PRODUCTS] = [[0; LIMBS]; NUM_PRODUCTS];
+        for i in 0..NUM_PRODUCTS {
+            lhs_limbs[i] = limb_sum(lhs[i], lhs_flags[i]);
+            rhs_limbs[i] = limb_sum(rhs[i], rhs_flags[i]);
+        }
+        for t in 0..2 * LIMBS {
+            // The points 0, 1, -1, 2, -2, ...
+            // TODO: Could slightly optimize witgen by evaluating polynomial's even and odd parts once
+            //       and reusing it for both signs.
+            let x = if t % 2 == 1 { Field::from((t + 1) / 2) } else { 0 - Field::from(t / 2) };
+            let mut rest = evaluate(quotient, x) * evaluate(modulus_limbs, x)
+                + (BASE - x) * evaluate(carries, x)
+                - evaluate(linear_limbs, x);
+            for i in 1..NUM_PRODUCTS {
+                rest -= evaluate(lhs_limbs[i], x) * evaluate(rhs_limbs[i], x);
+            }
+            assert(evaluate(lhs_limbs[0], x) * evaluate(rhs_limbs[0], x) == rest);
+        }
+    }
+
+    // Asserts that `lhs` and `rhs`, both below twice `modulus`, stand for different residues:
+    // that their difference is none of zero, `modulus` and `-modulus`. The difference is taken in
+    // an element of the proving field, where it may wrap. Equal residues are refused all the
+    // same, and different ones only where the wrapped difference is one of the three, so this is
+    // for the layouts with `NATIVE_INEQUALITY`.
+    pub fn assert_different_residues(lhs: u256, rhs: u256, modulus: u256) {
+        let lhs_limbs = limbs_of(lhs);
+        let rhs_limbs = limbs_of(rhs);
+        let modulus_limbs = limbs_of(modulus);
+        let mut difference: Field = 0;
+        let mut modulus_image: Field = 0;
+        for i in 0..LIMBS {
+            let k = LIMBS - 1 - i;
+            difference = difference * BASE + (lhs_limbs[k] - rhs_limbs[k]);
+            modulus_image = modulus_image * BASE + modulus_limbs[k];
+        }
+        let target = difference * (difference + modulus_image) * (difference - modulus_image);
+        assert(target != 0, "assert_is_not_equal fail");
+    }
 }
 
 pub mod bignum {
@@ -66,6 +337,15 @@ pub mod bignum {
     // Implements `BigNum` and its operator traits for a struct holding `value: u256`.
     pub comptime fn derive_wide_bignum(strukt: TypeDefinition, modulus: Quoted) -> Quoted {
         let typ = strukt.as_type();
+        let assert_is_not_equal = if super::layout::NATIVE_INEQUALITY {
+            quote {
+                $crate::mavros::vendor::bignum_wide::fns::assert_different_residues(self.value, other.value, $modulus);
+            }
+        } else {
+            quote {
+                assert(!Self::values_equal(self.value, other.value), "assert_is_not_equal fail");
+            }
+        };
         quote {
             // The representation stays here, outside `BigNum`. The arithmetic is written out for
             // each field so that it reads the modulus as a constant: a reduction by a modulus
@@ -278,7 +558,7 @@ pub mod bignum {
                 }
 
                 fn assert_is_not_equal(self: Self, other: Self) {
-                    assert(!Self::values_equal(self.value, other.value), "assert_is_not_equal fail");
+                    $assert_is_not_equal
                 }
 
                 // A `u256` is bounded where it is made.
@@ -300,15 +580,15 @@ pub mod bignum {
                     linear_terms: [Self; ADD_N],
                     linear_flags: [bool; ADD_N],
                 ) {
-                    let total = Self::quadratic_expression(
+                    $crate::mavros::vendor::bignum_wide::fns::assert_quadratic_zero(
                         Self::values_of_sums(lhs_terms),
                         lhs_flags,
                         Self::values_of_sums(rhs_terms),
                         rhs_flags,
                         Self::values_of(linear_terms),
                         linear_flags,
+                        $modulus,
                     );
-                    assert(total % ($modulus as u544) == 0);
                 }
             }
 

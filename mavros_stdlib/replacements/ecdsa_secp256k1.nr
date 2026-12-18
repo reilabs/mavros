@@ -2,8 +2,8 @@ use crate::mavros::replacements::ecdsa::verify_ecdsa;
 use crate::mavros::vendor::bignum::BigNum;
 use backend::{SECP256k1_PARAM, Secp256k1, Secp256k1_Fq, Secp256k1_Fr};
 
-// The vendored fields have their bounds derived for BN254 alone, and cost about 30% fewer
-// constraints than the wide ones there. Every other field takes the wide ones.
+// The vendored fields have their bounds derived for BN254 alone. Every other field takes the wide
+// ones.
 #[field(bn254)]
 mod backend {
     pub use crate::mavros::vendor::bigcurve::curves::secp256k1::{SECP256k1_PARAM, Secp256k1};
