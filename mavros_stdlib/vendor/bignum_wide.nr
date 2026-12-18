@@ -63,9 +63,54 @@ pub mod fns {
 pub mod bignum {
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
 
+    // `if count == 1 { branch(1) } else if ... count == 4 { branch(4) } else { fallback }`.
+    // Every bigcurve call site is within 4.
+    comptime fn unrolled<Env>(count: Quoted, branch: fn[Env](u32) -> Quoted, fallback: Quoted) -> Quoted {
+        let mut chain = fallback;
+        for i in 0..4 {
+            let (k, body) = (4 - i, branch(4 - i));
+            chain = quote { if $count == $k { $body } else { $chain } };
+        }
+        chain
+    }
+
+    // `term(0) + ... + term(k - 1)`.
+    comptime fn sum_of<Env>(k: u32, term: fn[Env](u32) -> Quoted) -> Quoted {
+        let mut sum = term(0);
+        for i in 1..k {
+            let next = term(i);
+            sum = quote { $sum + $next };
+        }
+        sum
+    }
+
     // Implements `BigNum` and its operator traits for a struct holding `value: u256`.
     pub comptime fn derive_wide_bignum(strukt: TypeDefinition, modulus: Quoted) -> Quoted {
         let typ = strukt.as_type();
+        let signed_sum = unrolled(
+            quote { M },
+            |k| sum_of(k, |i| quote { Self::signed_term(terms[$i], flags[$i]) }),
+            quote {
+                let mut sum: u272 = 0;
+                for i in 0..M {
+                    sum += Self::signed_term(terms[i], flags[i]);
+                }
+                sum
+            },
+        );
+        let quadratic_expression_check = unrolled(
+            quote { NUM_PRODUCTS },
+            |k| {
+                let products = sum_of(k, |i| quote {
+                    (Self::signed_sum(lhs_terms[$i], lhs_flags[$i]) as u544) * (Self::signed_sum(rhs_terms[$i], rhs_flags[$i]) as u544)
+                });
+                quote { assert(((Self::signed_sum(linear_terms, linear_flags) as u544) + $products) % ($modulus as u544) == 0); }
+            },
+            quote {
+                let total = Self::quadratic_expression(lhs_terms, lhs_flags, rhs_terms, rhs_flags, linear_terms, linear_flags);
+                assert(total % ($modulus as u544) == 0);
+            },
+        );
         quote {
             // The representation stays here, outside `BigNum`. The arithmetic is written out for
             // each field so that it reads the modulus as a constant: a reduction by a modulus
@@ -123,16 +168,9 @@ pub mod bignum {
                     }
                 }
 
-                // A sum of elements and of negated elements. `u272` holds up to 2^15 terms. The
-                // first term starts the sum: the zero is carried by the loop, so the lowering does
-                // not see it, and adding the term to it would cost a whole addition.
+                // A sum of elements and of negated elements. `u272` holds up to 2^15 terms.
                 fn signed_sum<let M: u32>(terms: [u256; M], flags: [bool; M]) -> u272 {
-                    let mut sum: u272 = 0;
-                    for i in 0..M {
-                        let term = Self::signed_term(terms[i], flags[i]);
-                        sum = if i == 0 { term } else { sum + term };
-                    }
-                    sum
+                    $signed_sum
                 }
 
                 // The integer whose residue `evaluate_quadratic_expression` holds to zero. A term
@@ -292,15 +330,10 @@ pub mod bignum {
                     linear_terms: [Self; ADD_N],
                     linear_flags: [bool; ADD_N],
                 ) {
-                    let total = Self::quadratic_expression(
-                        Self::values_of_sums(lhs_terms),
-                        lhs_flags,
-                        Self::values_of_sums(rhs_terms),
-                        rhs_flags,
-                        Self::values_of(linear_terms),
-                        linear_flags,
-                    );
-                    assert(total % ($modulus as u544) == 0);
+                    let lhs_terms = Self::values_of_sums(lhs_terms);
+                    let rhs_terms = Self::values_of_sums(rhs_terms);
+                    let linear_terms = Self::values_of(linear_terms);
+                    $quadratic_expression_check
                 }
             }
 
