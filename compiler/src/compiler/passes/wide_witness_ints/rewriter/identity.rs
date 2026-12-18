@@ -1,7 +1,7 @@
 use std::{fmt::Debug, iter::once};
 
 use crate::compiler::ssa::ValueId;
-use num_traits::{One, Zero};
+use num_traits::{One, Signed, Zero};
 
 use mavros_int_semantics::IntBits;
 use num_bigint::{BigInt, BigUint};
@@ -179,23 +179,6 @@ impl Term<'_> {
             .map(|factor| factor.layout.num_limbs() - 1)
             .sum()
     }
-
-    /// The largest value it can take, at full range.
-    fn largest(&self) -> BigUint {
-        self.factors()
-            .map(|factor| max_limb_value(factor.layout.bits))
-            .product()
-    }
-
-    /// The most it can carry out of any column.
-    fn max_carry(&self) -> BigUint {
-        match self.rhs {
-            Some(rhs) => max_product_carry(self.lhs.layout, rhs.layout),
-            // A linear term's limbs below a column, read at their places, are below the column's
-            // place, so it carries less than one out of it.
-            None => BigUint::one(),
-        }
-    }
 }
 
 /// Whether a term of an identity is added or subtracted.
@@ -369,6 +352,18 @@ impl Factor {
             .map(|(index, range)| &range.min << self.layout.place(index))
             .sum()
     }
+
+    /// The range of each coefficient of its polynomial
+    fn coefficient_ranges(&self) -> Vec<LimbRange> {
+        self.ranges
+            .iter()
+            .enumerate()
+            .map(|(limb, range)| match self.top_offset(limb) {
+                Some(offset) => range.plus(&LimbRange::point(-BigInt::from(offset.clone()))),
+                None => range.clone(),
+            })
+            .collect()
+    }
 }
 
 /// The values one limb of a [`Factor`] can take, `min..=max`.
@@ -399,6 +394,93 @@ impl LimbRange {
     pub(super) fn is_zero(&self) -> bool {
         self.min.is_zero() && self.max.is_zero()
     }
+
+    /// The range of a sum of two limb ranges.
+    fn plus(&self, other: &Self) -> Self {
+        LimbRange {
+            min: &self.min + &other.min,
+            max: &self.max + &other.max,
+        }
+    }
+
+    /// The range of a product of two limb ranges.
+    fn times(&self, other: &Self) -> Self {
+        let corners = [
+            &self.min * &other.min,
+            &self.min * &other.max,
+            &self.max * &other.min,
+            &self.max * &other.max,
+        ];
+        LimbRange {
+            min: corners.iter().min().expect("four corners").clone(),
+            max: corners.iter().max().expect("four corners").clone(),
+        }
+    }
+
+    /// The range of its values with a given polarity.
+    /// i.e unchanged if positive, negated if negative.
+    fn with_polarity(&self, polarity: Polarity) -> Self {
+        match polarity {
+            Polarity::Positive => self.clone(),
+            Polarity::Negative => LimbRange {
+                min: -&self.max,
+                max: -&self.min,
+            },
+        }
+    }
+
+    /// The largest magnitude a value in it has.
+    fn magnitude(&self) -> BigUint {
+        self.min.magnitude().max(self.max.magnitude()).clone()
+    }
+}
+
+/// The range of each column of `Σ ±terms − C`, where `C` is `target`.
+fn column_ranges(terms: &[Term<'_>], target: Option<Target<'_>>) -> Vec<LimbRange> {
+    let mut columns: Vec<LimbRange> = Vec::new();
+    let mut add = |column: usize, range: LimbRange| {
+        if columns.len() <= column {
+            columns.resize(column + 1, LimbRange::point(BigInt::zero()));
+        }
+        columns[column] = columns[column].plus(&range);
+    };
+
+    let one = vec![LimbRange::point(BigInt::one())];
+    for term in terms {
+        let rhs = term.rhs.map_or(one.clone(), Factor::coefficient_ranges);
+        for (i, a) in term.lhs.coefficient_ranges().iter().enumerate() {
+            for (j, b) in rhs.iter().enumerate() {
+                add(i + j, a.times(b).with_polarity(term.polarity));
+            }
+        }
+    }
+    let answer = match target {
+        Some(Target::Witnessed(layout)) => (0..layout.num_limbs())
+            .map(|limb| LimbRange::full(layout.width(limb)))
+            .collect(),
+        Some(Target::Given(given)) => given.coefficient_ranges(),
+        None => Vec::new(),
+    };
+    for (column, limb) in answer.into_iter().enumerate() {
+        add(column, limb.with_polarity(Polarity::Negative));
+    }
+    columns
+}
+
+/// The range of the carry out of each of `columns`, `h_c = (v_c + h_{c−1}) / 2^limb_bits`.
+fn carry_ranges(columns: &[LimbRange], limb_bits: usize) -> Vec<LimbRange> {
+    let mut carry = LimbRange::point(BigInt::zero());
+    columns
+        .iter()
+        .map(|column| {
+            let running = column.plus(&carry);
+            carry = LimbRange {
+                min: -(-running.min >> limb_bits),
+                max: running.max >> limb_bits,
+            };
+            carry.clone()
+        })
+        .collect()
 }
 
 /// One limb of a [`Factor`].
@@ -520,16 +602,27 @@ fn check_params(
         );
     }
 
-    let max_polynomial_value: BigUint = terms.iter().map(Term::largest).sum();
+    let columns = column_ranges(terms, target);
+    let max_polynomial_value: BigUint = columns
+        .iter()
+        .enumerate()
+        .map(|(column, range)| range.magnitude() << (column * limb_bits))
+        .sum();
 
     let t = (max_polynomial_value.bits() as usize)
         .saturating_sub(injective_integer_width)
         .div_ceil(limb_bits);
 
-    let max_carry: BigUint = terms.iter().map(Term::max_carry).sum();
-    let carry_bits = max_carry.bits() as usize;
-    let has_negative_terms = terms.iter().any(|term| term.polarity == Polarity::Negative);
-    let (carry_check_bits, carry_offset_bits, sign_bits) = if has_negative_terms {
+    let carries = carry_ranges(&columns, limb_bits);
+    let max_carry = carries
+        .iter()
+        .map(LimbRange::magnitude)
+        .max()
+        .unwrap_or_default();
+    // Every carry is checked at one bit at least.
+    let carry_bits = (max_carry.bits() as usize).max(1);
+    let has_negative_carries = carries.iter().any(|carry| carry.min.is_negative());
+    let (carry_check_bits, carry_offset_bits, sign_bits) = if has_negative_carries {
         (carry_bits + 1, Some(carry_bits), 1)
     } else {
         (carry_bits, None, 0)
@@ -554,28 +647,6 @@ fn check_params(
             hint_bits: limb_bits + carry_bits.max(limb_bits) + sign_bits,
         })
     }
-}
-
-/// The max that partial products of factors cut as `lhs` and `rhs` can carry out of any column.
-fn max_product_carry(lhs: LimbLayout, rhs: LimbLayout) -> BigUint {
-    if lhs == rhs {
-        let k = lhs.num_limbs();
-        let low_limbs_max_value = max_limb_value(lhs.low_limb_bits);
-        let top_limb_max_value = max_limb_value(lhs.width(k - 1));
-        return (&low_limbs_max_value * (k - 1))
-            .max(&low_limbs_max_value * (k - 2) + top_limb_max_value * 2u8);
-    }
-    let limb_sum = |layout: LimbLayout| -> BigUint {
-        (0..layout.num_limbs())
-            .map(|limb| max_limb_value(layout.width(limb)))
-            .sum()
-    };
-    limb_sum(lhs).min(limb_sum(rhs))
-}
-
-/// The largest value a limb of `width` holds.
-fn max_limb_value(width: usize) -> BigUint {
-    (BigUint::one() << width) - 1u8
 }
 
 /// The degree of `F`: that of its highest term.
