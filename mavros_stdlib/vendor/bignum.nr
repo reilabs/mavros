@@ -1436,15 +1436,30 @@ pub mod bignum {
         // every slice below 16, and `NSlices` is `MOD_BITS / 4 + 1`.
         fn assert_wnaf_slices<let NSlices: u32>(self: Self, slices: [u8; NSlices], skew: bool);
         // Asserts that the sum of the products of each `lhs_terms[i]` sum and `rhs_terms[i]` sum,
-        // plus the `linear_terms`, is zero modulo the modulus. A set flag negates its term.
-        fn evaluate_quadratic_expression<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
+        // plus the `linear_terms`, is zero modulo the modulus. Bit `k` of a flags mask negates its `k`-th term.
+        fn evaluate_quadratic_expression<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32, let LHS_FLAGS: u32, let RHS_FLAGS: u32, let LINEAR_FLAGS: u32>(
             lhs_terms: [[Self; LHS_N]; NUM_PRODUCTS],
-            lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
             rhs_terms: [[Self; RHS_N]; NUM_PRODUCTS],
-            rhs_flags: [[bool; RHS_N]; NUM_PRODUCTS],
             linear_terms: [Self; ADD_N],
-            linear_flags: [bool; ADD_N],
         );
+    }
+
+    // The flags of the `M` terms from bit `first` of `mask`.
+    pub fn flags_of<let M: u32>(mask: u32, first: u32) -> [bool; M] {
+        let mut flags: [bool; M] = [false; M];
+        for j in 0..M {
+            flags[j] = (mask >> (first + j)) & 1 == 1;
+        }
+        flags
+    }
+
+    // The flags of `P` sums of `M` terms each.
+    pub fn flags_of_sums<let M: u32, let P: u32>(mask: u32) -> [[bool; M]; P] {
+        let mut flags: [[bool; M]; P] = [[false; M]; P];
+        for i in 0..P {
+            flags[i] = flags_of(mask, i * M);
+        }
+        flags
     }
 
     // A conversion from a `T` as wide as `Self` that keeps `T`'s integer and does not reduce it, so
@@ -1594,22 +1609,19 @@ pub mod bignum {
                     assert(Self { limbs } == self);
                 }
 
-                fn evaluate_quadratic_expression<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
+                fn evaluate_quadratic_expression<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32, let LHS_FLAGS: u32, let RHS_FLAGS: u32, let LINEAR_FLAGS: u32>(
                     lhs_terms: [[Self; LHS_N]; NUM_PRODUCTS],
-                    lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
                     rhs_terms: [[Self; RHS_N]; NUM_PRODUCTS],
-                    rhs_flags: [[bool; RHS_N]; NUM_PRODUCTS],
                     linear_terms: [Self; ADD_N],
-                    linear_flags: [bool; ADD_N],
                 ) {
                     $crate::mavros::vendor::bignum::fns::expressions::evaluate_quadratic_expression(
                         Self::params(),
                         Self::limbs_of_sums(lhs_terms),
-                        lhs_flags,
+                        $crate::mavros::vendor::bignum::bignum::flags_of_sums(LHS_FLAGS),
                         Self::limbs_of_sums(rhs_terms),
-                        rhs_flags,
+                        $crate::mavros::vendor::bignum::bignum::flags_of_sums(RHS_FLAGS),
                         Self::limbs_of(linear_terms),
-                        linear_flags,
+                        $crate::mavros::vendor::bignum::bignum::flags_of(LINEAR_FLAGS, 0),
                     )
                 }
             }

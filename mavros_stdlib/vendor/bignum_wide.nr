@@ -83,31 +83,44 @@ pub mod bignum {
         }
         sum
     }
+     
+    comptime fn masked_sum(terms: Quoted, count: Quoted, mask: Quoted, first: Quoted, modulus: Quoted) -> Quoted {
+        unrolled(
+            count,
+            |k| sum_of(k, |j| quote {
+                (if ($mask >> ($first + $j)) & 1 == 1 {
+                    2 * ($modulus as u272) - ($terms[$j].value as u272)
+                } else {
+                    $terms[$j].value as u272
+                })
+            }),
+            quote { Self::signed_sum($terms, $crate::mavros::vendor::bignum::bignum::flags_of($mask, $first)) },
+        )
+    }
 
     // Implements `BigNum` and its operator traits for a struct holding `value: u256`.
     pub comptime fn derive_wide_bignum(strukt: TypeDefinition, modulus: Quoted) -> Quoted {
         let typ = strukt.as_type();
-        let signed_sum = unrolled(
-            quote { M },
-            |k| sum_of(k, |i| quote { Self::signed_term(terms[$i], flags[$i]) }),
-            quote {
-                let mut sum: u272 = 0;
-                for i in 0..M {
-                    sum += Self::signed_term(terms[i], flags[i]);
-                }
-                sum
-            },
-        );
         let quadratic_expression_check = unrolled(
             quote { NUM_PRODUCTS },
             |k| {
-                let products = sum_of(k, |i| quote {
-                    (Self::signed_sum(lhs_terms[$i], lhs_flags[$i]) as u544) * (Self::signed_sum(rhs_terms[$i], rhs_flags[$i]) as u544)
+                let products = sum_of(k, |i| {
+                    let lhs = masked_sum(quote { lhs_terms[$i] }, quote { LHS_N }, quote { LHS_FLAGS }, quote { $i * LHS_N }, modulus);
+                    let rhs = masked_sum(quote { rhs_terms[$i] }, quote { RHS_N }, quote { RHS_FLAGS }, quote { $i * RHS_N }, modulus);
+                    quote { (($lhs) as u544) * (($rhs) as u544) }
                 });
-                quote { assert(((Self::signed_sum(linear_terms, linear_flags) as u544) + $products) % ($modulus as u544) == 0); }
+                let linear = masked_sum(quote { linear_terms }, quote { ADD_N }, quote { LINEAR_FLAGS }, quote { 0 }, modulus);
+                quote { assert(((($linear) as u544) + $products) % ($modulus as u544) == 0); }
             },
             quote {
-                let total = Self::quadratic_expression(lhs_terms, lhs_flags, rhs_terms, rhs_flags, linear_terms, linear_flags);
+                let total = Self::quadratic_expression(
+                    lhs_terms,
+                    $crate::mavros::vendor::bignum::bignum::flags_of_sums(LHS_FLAGS),
+                    rhs_terms,
+                    $crate::mavros::vendor::bignum::bignum::flags_of_sums(RHS_FLAGS),
+                    linear_terms,
+                    $crate::mavros::vendor::bignum::bignum::flags_of(LINEAR_FLAGS, 0),
+                );
                 assert(total % ($modulus as u544) == 0);
             },
         );
@@ -121,14 +134,6 @@ pub mod bignum {
                     let mut values: [u256; M] = [0; M];
                     for i in 0..M {
                         values[i] = terms[i].value;
-                    }
-                    values
-                }
-
-                fn values_of_sums<let M: u32, let P: u32>(sums: [[Self; M]; P]) -> [[u256; M]; P] {
-                    let mut values: [[u256; M]; P] = [[0; M]; P];
-                    for i in 0..P {
-                        values[i] = Self::values_of(sums[i]);
                     }
                     values
                 }
@@ -169,19 +174,23 @@ pub mod bignum {
                 }
 
                 // A sum of elements and of negated elements. `u272` holds up to 2^15 terms.
-                fn signed_sum<let M: u32>(terms: [u256; M], flags: [bool; M]) -> u272 {
-                    $signed_sum
+                fn signed_sum<let M: u32>(terms: [Self; M], flags: [bool; M]) -> u272 {
+                    let mut sum: u272 = 0;
+                    for i in 0..M {
+                        sum += Self::signed_term(terms[i].value, flags[i]);
+                    }
+                    sum
                 }
 
                 // The integer whose residue `evaluate_quadratic_expression` holds to zero. A term
                 // is below 2^257, so `u544` holds it while `NUM_PRODUCTS * LHS_N * RHS_N` stays
                 // below 2^30.
                 fn quadratic_expression<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
-                    lhs_terms: [[u256; LHS_N]; NUM_PRODUCTS],
+                    lhs_terms: [[Self; LHS_N]; NUM_PRODUCTS],
                     lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
-                    rhs_terms: [[u256; RHS_N]; NUM_PRODUCTS],
+                    rhs_terms: [[Self; RHS_N]; NUM_PRODUCTS],
                     rhs_flags: [[bool; RHS_N]; NUM_PRODUCTS],
-                    linear_terms: [u256; ADD_N],
+                    linear_terms: [Self; ADD_N],
                     linear_flags: [bool; ADD_N],
                 ) -> u544 {
                     let mut total: u544 = Self::signed_sum(linear_terms, linear_flags) as u544;
@@ -297,11 +306,11 @@ pub mod bignum {
                     linear_flags: [bool; ADD_N],
                 ) -> (Self, Self) {
                     let total = Self::quadratic_expression(
-                        Self::values_of_sums(lhs_terms),
+                        lhs_terms,
                         lhs_flags,
-                        Self::values_of_sums(rhs_terms),
+                        rhs_terms,
                         rhs_flags,
-                        Self::values_of(linear_terms),
+                        linear_terms,
                         linear_flags,
                     );
                     (Self { value: 0 }, Self { value: (total % ($modulus as u544)) as u256 })
@@ -322,17 +331,11 @@ pub mod bignum {
                     $crate::mavros::vendor::bignum_wide::fns::assert_wnaf_slices(self.value, slices, skew);
                 }
 
-                fn evaluate_quadratic_expression<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
+                fn evaluate_quadratic_expression<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32, let LHS_FLAGS: u32, let RHS_FLAGS: u32, let LINEAR_FLAGS: u32>(
                     lhs_terms: [[Self; LHS_N]; NUM_PRODUCTS],
-                    lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
                     rhs_terms: [[Self; RHS_N]; NUM_PRODUCTS],
-                    rhs_flags: [[bool; RHS_N]; NUM_PRODUCTS],
                     linear_terms: [Self; ADD_N],
-                    linear_flags: [bool; ADD_N],
                 ) {
-                    let lhs_terms = Self::values_of_sums(lhs_terms);
-                    let rhs_terms = Self::values_of_sums(rhs_terms);
-                    let linear_terms = Self::values_of(linear_terms);
                     $quadratic_expression_check
                 }
             }

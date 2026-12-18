@@ -209,13 +209,10 @@ pub mod bigcurve {
                     let y: $field_type = if self.is_infinity { one.y } else { self.y };
                     let xx = crate::ops::Mul::mul(x, x);
                     // (xx + a) * x - y*y + b = 0  i.e.  x^3 + a*x + b - y^2 = 0
-                    $field_type::evaluate_quadratic_expression(
+                    $field_type::evaluate_quadratic_expression::<_, _, _, _, 0, 2, 0>(
                         [[xx, $params.a], [y, $field_type::zero()]],
-                        [[false, false], [false, false]],
                         [[x], [y]],
-                        [[false], [true]],
                         [$params.b],
-                        [false],
                     );
                 }
 
@@ -814,33 +811,24 @@ pub mod ops {
             lambda.validate_in_range();
 
             // Constraint 1: lambda * 2*y1 - 3*x1^2 - a = 0
-            BN::evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression::<_, _, _, _, 0, 2, 0>(
                 [[x1, x1, x1], [y1, y1, BN::zero()]],
-                [[false, false, false], [false, false, false]],
                 [[x1], [lambda]],
-                [[false], [true]],
                 [P::a()],
-                [false],
             );
 
             // Constraint 2: lambda^2 - x3 - 2*x1 = 0
-            BN::evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression::<_, _, _, _, 0, 0, 7>(
                 [[lambda]],
-                [[false]],
                 [[lambda]],
-                [[false]],
                 [x3, x1, x1],
-                [true, true, true],
             );
 
             // Constraint 3: lambda * (x3 - x1) + y3 + y1 = 0
-            BN::evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression::<_, _, _, _, 0, 2, 0>(
                 [[lambda]],
-                [[false]],
                 [[x3, x1]],
-                [[false, true]],
                 [y3, y1],
-                [false, false],
             );
 
             P::from_coordinates_unsafe(x3, y3, false)
@@ -868,33 +856,24 @@ pub mod ops {
             x1.assert_is_not_equal(x2);
 
             // Constraint 1: lambda * (x2 - x1) - (y2 - y1) = 0
-            BN::evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression::<_, _, _, _, 0, 2, 1>(
                 [[lambda]],
-                [[false]],
                 [[x2, x1]],
-                [[false, true]],
                 [y2, y1],
-                [true, false],
             );
 
             // Constraint 2: lambda^2 - x3 - x2 - x1 = 0
-            BN::evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression::<_, _, _, _, 0, 0, 7>(
                 [[lambda]],
-                [[false]],
                 [[lambda]],
-                [[false]],
                 [x3, x2, x1],
-                [true, true, true],
             );
 
             // Constraint 3: lambda * (x3 - x1) + y3 + y1 = 0
-            BN::evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression::<_, _, _, _, 0, 2, 0>(
                 [[lambda]],
-                [[false]],
                 [[x3, x1]],
-                [[false, true]],
                 [y3, y1],
-                [false, false],
             );
 
             P::from_coordinates_unsafe(x3, y3, false)
@@ -950,33 +929,24 @@ pub mod ops {
             x1.assert_is_not_equal(x2);
 
             // Constraint 1: lambda * (x2 - x1) + y2 + y1 = 0
-            BN::evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression::<_, _, _, _, 0, 2, 0>(
                 [[lambda]],
-                [[false]],
                 [[x2, x1]],
-                [[false, true]],
                 [y2, y1],
-                [false, false],
             );
 
             // Constraint 2: lambda^2 - x3 - x2 - x1 = 0
-            BN::evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression::<_, _, _, _, 0, 0, 7>(
                 [[lambda]],
-                [[false]],
                 [[lambda]],
-                [[false]],
                 [x3, x2, x1],
-                [true, true, true],
             );
 
             // Constraint 3: lambda * (x3 - x1) + y3 + y1 = 0
-            BN::evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression::<_, _, _, _, 0, 2, 0>(
                 [[lambda]],
-                [[false]],
                 [[x3, x1]],
-                [[false, true]],
                 [y3, y1],
-                [false, false],
             );
 
             P::from_coordinates_unsafe(x3, y3, false)
@@ -1036,36 +1006,27 @@ pub mod ops {
                 BN::zero()
             };
 
-            BN::evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression::<_, _, _, _, 1, 0, 0>(
                 [[lambda], [product_2_lhs_t0]],
-                [[true], [false]],
                 [
                     [product_1_rhs_t0, product_1_rhs_t1, BN::zero()],
                     [product_2_rhs_t0, product_2_rhs_t1, product_2_rhs_t2],
                 ],
-                [[false, false, false], [false, false, false]],
                 [a_term],
-                [false],
             );
 
             // Constraint 2: lambda^2 - x3 - x2 - x1 = 0
-            BN::evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression::<_, _, _, _, 0, 0, 7>(
                 [[lambda]],
-                [[false]],
                 [[lambda]],
-                [[false]],
                 [x3, x2, x1],
-                [true, true, true],
             );
 
             // Constraint 3: lambda * (x3 - x1) + y3 + y1 = 0
-            BN::evaluate_quadratic_expression(
+            BN::evaluate_quadratic_expression::<_, _, _, _, 0, 2, 0>(
                 [[lambda]],
-                [[false]],
                 [[x3, x1]],
-                [[false, true]],
                 [y3, y1],
-                [false, false],
             );
 
             // Select output based on edge cases
