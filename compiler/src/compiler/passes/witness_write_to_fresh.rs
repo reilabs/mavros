@@ -110,7 +110,9 @@ impl WitnessWriteToFresh {
                         | OpCode::Spread { .. }
                         | OpCode::Unspread { .. }
                         | OpCode::Guard { .. } => instruction.clone(),
-                        OpCode::MulMod { .. } => ice_unreachable!("unexpected MulMod"),
+                        OpCode::ModularExpression { .. } => {
+                            ice_unreachable!("unexpected ModularExpression")
+                        }
                         OpCode::AssertConstant { .. } => ice_unvalidated_assert_constant(),
                         OpCode::TupleProj { .. }
                         | OpCode::TupleRefProj { .. }

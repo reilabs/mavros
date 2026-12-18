@@ -356,11 +356,11 @@ pub enum OpCode {
         /// The low bits read across both streams, `2..=m`: `2N` for Noir's `unspread::<N>`.
         value_bits: usize,
     },
-    /// `(lhs * rhs) mod modulus`, with all three operands and the result of the same integer type.
-    MulMod {
+    /// `(Σ lhs·rhs + Σ linear) mod modulus`, with three operands and the result of the same integer type.
+    ModularExpression {
         result: ValueId,
-        lhs: ValueId,
-        rhs: ValueId,
+        products: Vec<(ValueId, ValueId)>,
+        linear: Vec<ValueId>,
         modulus: ValueId,
     },
     Guard {
@@ -462,7 +462,7 @@ impl OpCode {
             | OpCode::DropGlobal { .. }
             | OpCode::Spread { .. }
             | OpCode::Unspread { .. }
-            | OpCode::MulMod { .. }
+            | OpCode::ModularExpression { .. }
             | OpCode::Guard { .. } => None,
         }
     }
@@ -1098,18 +1098,21 @@ impl Instruction for OpCode {
                     value.0,
                 )
             }
-            OpCode::MulMod {
+            OpCode::ModularExpression {
                 result,
-                lhs,
-                rhs,
+                products,
+                linear,
                 modulus,
             } => {
+                let summands = products
+                    .iter()
+                    .map(|(lhs, rhs)| format!("v{} * v{}", lhs.0, rhs.0))
+                    .chain(linear.iter().map(|v| format!("v{}", v.0)))
+                    .join(" + ");
                 format!(
-                    "v{}{} = mul_mod(v{}, v{}, v{})",
+                    "v{}{} = mod_expr({summands}; v{})",
                     result.0,
                     annotate_value(*result),
-                    lhs.0,
-                    rhs.0,
                     modulus.0
                 )
             }
@@ -1190,12 +1193,21 @@ impl Instruction for OpCode {
                 index: i,
                 value: v,
             } => vec![s, i, v].into_iter(),
-            Self::MulMod {
+            Self::ModularExpression {
                 result: _,
-                lhs,
-                rhs,
+                products,
+                linear,
                 modulus,
-            } => vec![lhs, rhs, modulus].into_iter(),
+            } => {
+                let mut ret_vec = vec![];
+                for (lhs, rhs) in products {
+                    ret_vec.push(lhs);
+                    ret_vec.push(rhs);
+                }
+                ret_vec.extend(linear);
+                ret_vec.push(modulus);
+                ret_vec.into_iter()
+            }
             Self::SliceRemove {
                 result_slice: _,
                 result_elem: _,
@@ -1419,7 +1431,7 @@ impl Instruction for OpCode {
             | Self::Rangecheck { .. } => vec![].into_iter(),
             Self::Not { result: r, .. }
             | Self::Spread { result: r, .. }
-            | Self::MulMod { result: r, .. } => vec![r].into_iter(),
+            | Self::ModularExpression { result: r, .. } => vec![r].into_iter(),
             Self::Unspread {
                 result_odd,
                 result_even,
@@ -1493,7 +1505,7 @@ impl Instruction for OpCode {
             | Self::Rangecheck { .. } => vec![].into_iter(),
             Self::Not { result: r, .. }
             | Self::Spread { result: r, .. }
-            | Self::MulMod { result: r, .. } => vec![r].into_iter(),
+            | Self::ModularExpression { result: r, .. } => vec![r].into_iter(),
             Self::Unspread {
                 result_odd,
                 result_even,
@@ -1596,12 +1608,21 @@ impl Instruction for OpCode {
                 index: i,
                 value: v,
             } => vec![s, i, v].into_iter(),
-            Self::MulMod {
+            Self::ModularExpression {
                 result: _,
-                lhs,
-                rhs,
+                products,
+                linear,
                 modulus,
-            } => vec![lhs, rhs, modulus].into_iter(),
+            } => {
+                let mut ret_vec = vec![];
+                for (lhs, rhs) in products {
+                    ret_vec.push(lhs);
+                    ret_vec.push(rhs);
+                }
+                ret_vec.extend(linear);
+                ret_vec.push(modulus);
+                ret_vec.into_iter()
+            }
             Self::SliceRemove {
                 result_slice: _,
                 result_elem: _,
@@ -1984,12 +2005,21 @@ impl Instruction for OpCode {
                 index: i,
                 value: v,
             } => vec![a, b, i, v].into_iter(),
-            Self::MulMod {
+            Self::ModularExpression {
                 result,
-                lhs,
-                rhs,
+                products,
+                linear,
                 modulus,
-            } => vec![result, lhs, rhs, modulus].into_iter(),
+            } => {
+                let mut ret_vec = vec![result];
+                for (lhs, rhs) in products {
+                    ret_vec.push(lhs);
+                    ret_vec.push(rhs);
+                }
+                ret_vec.extend(linear);
+                ret_vec.push(modulus);
+                ret_vec.into_iter()
+            }
             Self::SliceRemove {
                 result_slice: a,
                 result_elem: b,

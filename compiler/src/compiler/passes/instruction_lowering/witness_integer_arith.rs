@@ -125,16 +125,21 @@ impl LowerWitnessIntegerArithOps {
                     | ArithGroup::Shr => ice_unreachable!("filtered out above"),
                 }
             }
-            OpCode::MulMod {
+            OpCode::ModularExpression {
                 result,
-                lhs,
-                rhs,
+                products,
+                linear,
                 modulus,
-            } if [lhs, rhs, modulus]
-                .into_iter()
+            } if products
+                .iter()
+                .flat_map(|(lhs, rhs)| [lhs, rhs])
+                .chain(linear)
+                .chain([modulus])
                 .any(|value| context.types().get_value_type(*value).is_witness_of()) =>
             {
-                self.lower_modular_product(b, context, guard, *result, *lhs, *rhs, *modulus);
+                self.lower_modular_expression(
+                    b, context, guard, *result, products, linear, *modulus,
+                );
                 true
             }
             _ => false,
@@ -481,34 +486,67 @@ impl LowerWitnessIntegerArithOps {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn lower_modular_product(
+    #[allow(clippy::too_many_arguments)]
+    fn lower_modular_expression(
         &self,
         b: &mut HLBlockEmitter<'_>,
         context: &LoweringContext<'_>,
         guard: Option<ValueId>,
         result: ValueId,
-        lhs: ValueId,
-        rhs: ValueId,
+        products: &[(ValueId, ValueId)],
+        linear: &[ValueId],
         modulus: ValueId,
     ) {
         let types = context.types();
-        let bits = integer_bits(types.get_value_type(lhs)).unwrap();
-        let wide = 2 * bits;
-        let lhs_field = b.cast_to_field(lhs);
-        let rhs_field = b.cast_to_field(rhs);
-        let product_field = b.umul(lhs_field, rhs_field);
-        let product = b.cast_to(CastTarget::Int(wide), product_field);
+        let bits = integer_bits(types.get_value_type(modulus)).unwrap();
+        let max: BigInt = (BigInt::one() << bits) - 1;
+        let wide = usize::try_from(
+            (&max * &max * products.len() + max.clone() * linear.len())
+                .bits()
+                .max(1),
+        )
+        .unwrap();
+        let mut summands = vec![];
+        let mut ranges = vec![];
+        for &(lhs, rhs) in products {
+            let lhs_field = b.cast_to_field(lhs);
+            let rhs_field = b.cast_to_field(rhs);
+            summands.push(b.umul(lhs_field, rhs_field));
+            ranges.push(context.urange(lhs).mul(&context.urange(rhs)));
+        }
+        for &value in linear {
+            summands.push(b.cast_to_field(value));
+            ranges.push(context.urange(value));
+        }
+        let total_field = match summands.split_first() {
+            Some((&first, rest)) => rest
+                .iter()
+                .fold(first, |total, &summand| b.uadd(total, summand)),
+            None => {
+                let zero = b.int_const(IntBits::zero(bits));
+                b.cast_to_field(zero)
+            }
+        };
+        let total_range = ranges
+            .iter()
+            .fold(Interval::singleton(0), |total, range| total.add(range));
+        let total = b.cast_to(CastTarget::Int(wide), total_field);
         let divisor = b.cast_to(CastTarget::Int(wide), modulus);
         let guard_is_witness =
             guard.is_some_and(|condition| types.get_value_type(condition).is_witness_of());
+        let summand_is_witness = products
+            .iter()
+            .flat_map(|(lhs, rhs)| [lhs, rhs])
+            .chain(linear)
+            .any(|value| types.get_value_type(*value).is_witness_of());
         let divmod = lower_unsigned_divmod(
             b,
-            product,
+            total,
             divisor,
             wide,
-            types.get_value_type(lhs).is_witness_of() || types.get_value_type(rhs).is_witness_of(),
+            summand_is_witness,
             types.get_value_type(modulus).is_witness_of(),
-            &context.urange(lhs).mul(&context.urange(rhs)),
+            &total_range,
             &context.urange(modulus),
             guard,
             guard_is_witness,

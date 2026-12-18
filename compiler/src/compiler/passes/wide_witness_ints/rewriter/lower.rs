@@ -26,7 +26,7 @@ impl Rewriter<'_, '_> {
         if self.lower_through_chain(op)
             || self.lower_product(op)
             || self.lower_division(op)
-            || self.lower_modular_product(op)
+            || self.lower_modular_expression(op)
             || self.lower_shift(op)
         {
             return;

@@ -75,7 +75,7 @@ impl LimbConfig {
 }
 
 /// An identity the program lowers to, with the width of its operands.
-type Identity = (usize, &'static dyn IdentityShape);
+type Identity = (usize, Box<dyn IdentityShape>);
 
 /// Every identity the program's products and divisions lower to.
 fn required_identities(ssa: &HLSSA, type_info: &TypeInfo, cfg: &FlowAnalysis) -> Vec<Identity> {
@@ -98,11 +98,11 @@ fn required_identities(ssa: &HLSSA, type_info: &TypeInfo, cfg: &FlowAnalysis) ->
 
 /// The widest candidate limb up to `max_limb_bits` at which every one of the identities holds, or
 /// the narrowest candidate with an identity it refuses.
-fn choose_limb_bits_for_modulus(
+fn choose_limb_bits_for_modulus<'r>(
     modulus: &BigInt,
-    required: &[Identity],
+    required: &'r [Identity],
     max_limb_bits: usize,
-) -> Result<usize, (usize, Identity)> {
+) -> Result<usize, (usize, &'r Identity)> {
     let injective = widest_injective_int_bits_for_modulus(modulus);
     let mut refused = None;
     for limb_bits in limb_candidates(modulus, max_limb_bits) {
@@ -110,7 +110,7 @@ fn choose_limb_bits_for_modulus(
             |(bits, shape): &&Identity| !shape.does_identity_hold(*bits, limb_bits, injective);
         match required.iter().find(is_unsound) {
             None => return Ok(limb_bits),
-            Some(identity) => refused = Some((limb_bits, *identity)),
+            Some(identity) => refused = Some((limb_bits, identity)),
         }
     }
     Err(refused.expect("a field has a limb"))
@@ -142,7 +142,7 @@ mod tests {
         let get_limb_width = |modulus_bits: usize, widest: Option<usize>| {
             let required: Vec<Identity> = widest
                 .into_iter()
-                .map(|bits| (bits, &EuclideanDivision as &'static dyn IdentityShape))
+                .map(|bits| (bits, Box::new(EuclideanDivision) as Box<dyn IdentityShape>))
                 .collect();
             let modulus = BigInt::from(1) << (modulus_bits - 1);
             choose_limb_bits_for_modulus(&modulus, &required, limb_bits_for_modulus(&modulus)).ok()

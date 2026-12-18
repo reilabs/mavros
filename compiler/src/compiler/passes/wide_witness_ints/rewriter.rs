@@ -25,7 +25,7 @@ use crate::compiler::{
 use chain::{CarryOut, chained};
 use division::{Answer, Division};
 use lower::unguarded;
-use modular_product::{ModularProduct, modular_multiplied};
+use modular_expression::modular_expression;
 use product::UnsignedProduct;
 use shift::shifted;
 use sign::SignedProduct;
@@ -36,7 +36,7 @@ mod division;
 mod gadgets;
 mod identity;
 mod lower;
-mod modular_product;
+mod modular_expression;
 mod product;
 mod shift;
 mod sign;
@@ -655,34 +655,34 @@ pub(super) fn lowers_a_gadget(op: &OpCode, fti: &FunctionTypeInfo, field: FieldC
     chained(op, fti, field).is_some()
         || multiplied(op, fti, field).is_some()
         || divided(op, fti, field).is_some()
-        || modular_multiplied(op, fti, field).is_some()
+        || modular_expression(op, fti, field).is_some()
         || shifted(op, fti, field).is_some()
 }
 
 /// The identity `op` lowers to, if it lowers to one, at the width of its operands.
 ///
 /// A signed division divides the magnitudes, so it is the unsigned division's identity. A modular
-/// product's quotient is twice the operands' width, which its template lays out itself.
+/// expression's quotient is as wide as its sum, which its template lays out itself.
 pub(super) fn lowered_identity(
     op: &OpCode,
     types: &FunctionTypeInfo,
     field: FieldConfig,
-) -> Option<(usize, &'static dyn IdentityShape)> {
-    if let Some(bits) = modular_multiplied(op, types, field) {
-        return Some((bits, &ModularProduct));
+) -> Option<(usize, Box<dyn IdentityShape>)> {
+    if let Some((bits, shape)) = modular_expression(op, types, field) {
+        return Some((bits, Box::new(shape)));
     }
     let Operands { bits, .. } =
         multiplied(op, types, field).or_else(|| divided(op, types, field))?;
     let OpCode::BinaryArithOp { kind, .. } = unguarded(op) else {
         ice_unreachable!("`multiplied` and `divided` match only a binary operation");
     };
-    let shape: &'static dyn IdentityShape = match kind {
-        BinaryArithOpKind::UMul => &UnsignedProduct,
-        BinaryArithOpKind::SMul => &SignedProduct,
+    let shape: Box<dyn IdentityShape> = match kind {
+        BinaryArithOpKind::UMul => Box::new(UnsignedProduct),
+        BinaryArithOpKind::SMul => Box::new(SignedProduct),
         BinaryArithOpKind::UDiv
         | BinaryArithOpKind::URem
         | BinaryArithOpKind::SDiv
-        | BinaryArithOpKind::SRem => &EuclideanDivision,
+        | BinaryArithOpKind::SRem => Box::new(EuclideanDivision),
         _ => ice_unreachable!("`multiplied` and `divided` match only products and divisions"),
     };
     Some((bits, shape))
