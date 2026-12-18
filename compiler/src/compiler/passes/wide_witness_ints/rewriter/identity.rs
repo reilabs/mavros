@@ -4,7 +4,7 @@ use crate::compiler::ssa::ValueId;
 use num_traits::{One, Zero};
 
 use mavros_int_semantics::IntBits;
-use num_bigint::BigUint;
+use num_bigint::{BigInt, BigUint};
 
 mod lower;
 
@@ -280,8 +280,8 @@ pub(super) struct Factor {
     /// read. A witnessed operand can still have known limbs, which are [`Limb::Constant`]s.
     pub(super) is_witnessed: bool,
 
-    /// The largest value each limb can take: the largest its width holds, or a constant limb's value.
-    pub(super) bounds: Vec<BigUint>,
+    /// The values each limb can take: what its width holds, or a constant limb's value.
+    pub(super) ranges: Vec<LimbRange>,
 
     /// `L = 2^(w−1)` for a signed factor where `w` is the top limb width.
     pub(super) signed_offset: Option<BigUint>,
@@ -302,19 +302,19 @@ impl Factor {
                 layout.num_limbs()
             );
         }
-        let bounds = limbs
+        let ranges = limbs
             .iter()
             .enumerate()
             .map(|(index, limb)| match limb {
-                Limb::Constant(pattern) => BigUint::from(pattern),
-                Limb::Value(_) => max_limb_value(layout.width(index)),
+                Limb::Constant(pattern) => LimbRange::point(BigInt::from(BigUint::from(pattern))),
+                Limb::Value(_) => LimbRange::full(layout.width(index)),
             })
             .collect();
         Factor {
             layout,
             limbs,
             is_witnessed,
-            bounds,
+            ranges,
             signed_offset,
         }
     }
@@ -327,9 +327,9 @@ impl Factor {
         Factor::new(layout, limbs, true, None)
     }
 
-    /// It with each limb bounded by `bounds`, narrower than its width.
-    pub(super) fn with_bounds(self, bounds: Vec<BigUint>) -> Self {
-        Factor { bounds, ..self }
+    /// Set each limb in `ranges`.
+    pub(super) fn with_ranges(self, ranges: Vec<LimbRange>) -> Self {
+        Factor { ranges, ..self }
     }
 
     /// `L` where `limb` is the top limb and the factor is signed.
@@ -339,9 +339,10 @@ impl Factor {
             .filter(|_| limb + 1 == self.limbs.len())
     }
 
-    /// Whether coefficient `limb` is zero by construction: its limb's bound is zero and is not offset.
+    /// Whether coefficient `limb` is zero by construction: its limb's range is zero and is not
+    /// offset.
     pub(super) fn vanishes(&self, limb: usize) -> bool {
-        self.bounds[limb].is_zero() && self.top_offset(limb).is_none()
+        self.ranges[limb].is_zero() && self.top_offset(limb).is_none()
     }
 
     /// The degree of the factor's polynomial
@@ -351,25 +352,52 @@ impl Factor {
             .find(|limb| !self.vanishes(*limb))
     }
 
-    /// The largest value the whole operand can take, from its limbs' bounds at their places.
-    pub(super) fn largest(&self) -> BigUint {
-        self.bounds
+    /// The largest value the whole operand can take, from its limbs' ranges at their places.
+    pub(super) fn largest(&self) -> BigInt {
+        self.ranges
             .iter()
             .enumerate()
-            .map(|(index, bound)| bound << self.layout.place(index))
+            .map(|(index, range)| &range.max << self.layout.place(index))
             .sum()
     }
 
-    /// The smallest value the whole operand can take: its known limbs, with every other at zero.
-    pub(super) fn smallest(&self) -> BigUint {
-        self.limbs
+    /// The smallest value the whole operand can take, from its limbs' ranges at their places.
+    pub(super) fn smallest(&self) -> BigInt {
+        self.ranges
             .iter()
             .enumerate()
-            .filter_map(|(index, limb)| match limb {
-                Limb::Constant(pattern) => Some(BigUint::from(pattern) << self.layout.place(index)),
-                Limb::Value(_) => None,
-            })
+            .map(|(index, range)| &range.min << self.layout.place(index))
             .sum()
+    }
+}
+
+/// The values one limb of a [`Factor`] can take, `min..=max`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LimbRange {
+    pub(super) min: BigInt,
+    pub(super) max: BigInt,
+}
+
+impl LimbRange {
+    /// What a limb range-checked to `width` holds.
+    pub(super) fn full(width: usize) -> Self {
+        LimbRange {
+            min: BigInt::zero(),
+            max: (BigInt::one() << width) - 1,
+        }
+    }
+
+    /// A range containing a single `value`.
+    pub(super) fn point(value: BigInt) -> Self {
+        LimbRange {
+            min: value.clone(),
+            max: value,
+        }
+    }
+
+    /// Whether the limb is zero.
+    pub(super) fn is_zero(&self) -> bool {
+        self.min.is_zero() && self.max.is_zero()
     }
 }
 
