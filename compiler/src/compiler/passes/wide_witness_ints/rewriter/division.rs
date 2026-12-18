@@ -10,14 +10,23 @@ use crate::compiler::{
 use super::{
     super::types::limb_widths,
     CarryOut, Operands, Rewriter,
-    identity::{ChainLayout, Factor, IdentityTemplate, Limb, LimbLayout, Polarity, Target, Term},
+    identity::{
+        ChainLayout, Factor, IdentityTemplate, Limb, LimbLayout, LimbRange, Polarity, Target, Term,
+    },
     lower::exceeds_single_cell_product,
     sign::Sign,
 };
 use mavros_artifacts::FieldConfig;
 use mavros_int_semantics::IntBits;
-use num_bigint::BigUint;
+use num_bigint::{BigInt, BigUint};
 use num_traits::{One, Zero};
+
+/// A bound on an unsigned operand, which its limbs' ranges keep non-negative.
+pub(super) fn unsigned_bound(bound: BigInt) -> BigUint {
+    bound
+        .to_biguint()
+        .unwrap_or_else(|| ice_unreachable!("an unsigned operand is bounded by {bound}"))
+}
 
 /// What decides both answers of a division: dividend, divisor, guard, and whether it is signed.
 pub(super) type Division = (ValueId, ValueId, Option<ValueId>, bool);
@@ -192,9 +201,9 @@ impl Rewriter<'_, '_> {
         // Bound the answers by `q <= n / d` and `r < d`; only known limbs, and most of all a
         // constant divisor, tighten the width's bound. The chain below refuses a zero divisor, so
         // the bounds need only hold for `d >= 1`.
-        let dividend_max = n.largest();
-        let divisor_max = d.largest();
-        let divisor_min = d.smallest().max(BigUint::one());
+        let dividend_max = unsigned_bound(n.largest());
+        let divisor_max = unsigned_bound(d.largest());
+        let divisor_min = unsigned_bound(d.smallest()).max(BigUint::one());
         let quotient_max = &dividend_max / divisor_min;
         let remainder_max = if divisor_max.is_zero() {
             BigUint::zero()
@@ -234,7 +243,7 @@ impl Rewriter<'_, '_> {
     ) {
         let reached = (0..widths.len())
             .rev()
-            .find(|index| !lhs.bounds[*index].is_zero() || !rhs.bounds[*index].is_zero())
+            .find(|index| !lhs.ranges[*index].is_zero() || !rhs.ranges[*index].is_zero())
             .map_or(1, |top| top + 1);
         let lhs_limbs = self.chain_limbs_of(lhs, reached);
         let rhs_limbs = self.chain_limbs_of(rhs, reached);
@@ -284,22 +293,22 @@ impl Rewriter<'_, '_> {
         max: &BigUint,
     ) -> Factor {
         let mut limbs = Vec::with_capacity(widths.len());
-        let mut bounds = Vec::with_capacity(widths.len());
+        let mut ranges = Vec::with_capacity(widths.len());
         for (index, width) in widths.iter().enumerate() {
             let low = index * self.limb_bits();
             let checked = ((max >> low).bits() as usize).min(*width);
             if checked == 0 {
                 limbs.push(Limb::Constant(IntBits::zero(*width)));
-                bounds.push(BigUint::zero());
+                ranges.push(LimbRange::point(BigInt::zero()));
                 continue;
             }
 
             let (limb, _) = self.witness_limb(hint, bits, index, *width, checked);
             limbs.push(Limb::Value(limb));
-            bounds.push((BigUint::one() << checked) - 1u8);
+            ranges.push(LimbRange::full(checked));
         }
         let layout = LimbLayout::new(bits, self.limb_bits());
-        Factor::new(layout, limbs, true, None).with_bounds(bounds)
+        Factor::new(layout, limbs, true, None).with_ranges(ranges)
     }
 
     /// A value as one pure integer of `bits`, which is what the pure side divides.

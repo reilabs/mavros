@@ -1,5 +1,6 @@
 use super::{
     Rewriter,
+    division::unsigned_bound,
     identity::{ChainLayout, Factor, IdentityTemplate, LimbLayout, Polarity, Target, Term},
     lower::unguarded,
 };
@@ -218,11 +219,11 @@ fn quotient_and_remainder_max(
 ) -> (BigUint, BigUint) {
     let total_max: BigUint = products
         .iter()
-        .map(|(a, b)| a.largest() * b.largest())
-        .chain(linear.iter().map(|c| c.largest()))
+        .map(|(a, b)| unsigned_bound(a.largest()) * unsigned_bound(b.largest()))
+        .chain(linear.iter().map(|c| unsigned_bound(c.largest())))
         .sum();
-    let modulus_max = m.largest();
-    let quotient_max = &total_max / m.smallest().max(BigUint::one());
+    let modulus_max = unsigned_bound(m.largest());
+    let quotient_max = &total_max / unsigned_bound(m.smallest()).max(BigUint::one());
     let remainder_max = if modulus_max.is_zero() {
         BigUint::zero()
     } else {
