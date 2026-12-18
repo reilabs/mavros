@@ -600,7 +600,7 @@ impl FnBuilder<'_> {
             OpCode::Cmp { .. }
             | OpCode::BinaryArithOp { .. }
             | OpCode::BlobRead { .. }
-            | OpCode::MulMod { .. }
+            | OpCode::ModularExpression { .. }
             | OpCode::ToBits { .. }
             | OpCode::ToRadix { .. }
             | OpCode::SliceLen { .. }

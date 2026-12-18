@@ -483,7 +483,7 @@ impl DCE {
             | OpCode::ReadGlobal { .. } => false,
             OpCode::BlobRead { .. } => self.config.preserve_entry_params,
             OpCode::Spread { .. } | OpCode::Unspread { .. } => self.rewrites_dead_partial_ops(),
-            OpCode::MulMod { .. } => true,
+            OpCode::ModularExpression { .. } => true,
             OpCode::TupleProj { .. } | OpCode::TupleRefProj { .. } | OpCode::MkTuple { .. } => {
                 ice_non_elided_tuple()
             }

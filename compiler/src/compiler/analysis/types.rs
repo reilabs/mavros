@@ -1012,33 +1012,36 @@ impl Types {
                 function_info.values.insert(*result_even, even_type);
                 Ok(())
             }
-            OpCode::MulMod {
+            OpCode::ModularExpression {
                 result,
-                lhs,
-                rhs,
+                products,
+                linear,
                 modulus,
             } => {
-                let get_operand_type = |v: &ValueId| {
-                    function_info.values.get(v).ok_or_else(|| {
-                        format!("MulMod operand {:?} not found in type assignments", v)
+                let operands = products
+                    .iter()
+                    .flat_map(|(lhs, rhs)| [lhs, rhs])
+                    .chain(linear)
+                    .chain([modulus]);
+                let operand_types = operands
+                    .map(|v| {
+                        function_info.values.get(v).ok_or_else(|| {
+                            format!("ModularExpression operand {:?} not found in type assignments", v)
+                        })
                     })
-                };
-                let lhs_type = get_operand_type(lhs)?;
-                let rhs_type = get_operand_type(rhs)?;
-                let modulus_type = get_operand_type(modulus)?;
-                if !lhs_type.eq_ignoring_witness(rhs_type)
-                    || !lhs_type.eq_ignoring_witness(modulus_type)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let modulus_type = *operand_types.last().unwrap();
+                if let Some(other) = operand_types
+                    .iter()
+                    .find(|t| !t.eq_ignoring_witness(modulus_type))
                 {
                     return Err(format!(
-                        "mul_mod operands must share one type, not {lhs_type}, {rhs_type} and {modulus_type}"
+                        "mod_expr operands must share one type, not {other} and {modulus_type}"
                     ));
                 }
                 // The operands' shared type, witnessed if any operand is.
-                let base = lhs_type.strip_witness();
-                let result_type = if [lhs_type, rhs_type, modulus_type]
-                    .iter()
-                    .any(|t| t.is_witness_of())
-                {
+                let base = modulus_type.strip_witness();
+                let result_type = if operand_types.iter().any(|t| t.is_witness_of()) {
                     Type::witness_of(base)
                 } else {
                     base

@@ -667,7 +667,7 @@ impl<R: PipelineSimplifier> Simplifier<R> {
 ///     product: Int(2N) := a * b
 ///     r: Int(2N) := product % m  
 ///     cast r: Int(2N) -> Int(N)          
-/// Replaces this patten with r = MulMod_m(a, b)
+/// Replaces this patten with r = ModularExpression_m(a·b)
 fn fuse_modular_product(
     instruction: &OpCode,
     defs: &FunctionValueDefinitions,
@@ -721,10 +721,10 @@ fn fuse_modular_product(
     let [lhs, rhs, modulus] = [lhs?, rhs?, modulus?]
         .map(|narrow| narrow.unwrap_or_else(|pattern| fb.ssa.add_const(Constant::Int(pattern))));
     let narrow = fb.ssa.fresh_value();
-    let fused = OpCode::MulMod {
+    let fused = OpCode::ModularExpression {
         result: narrow,
-        lhs,
-        rhs,
+        products: vec![(lhs, rhs)],
+        linear: vec![],
         modulus,
     };
     Some(Rewrite::Replace(vec![
