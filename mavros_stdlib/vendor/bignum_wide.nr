@@ -1,6 +1,6 @@
 // Non-native prime fields on native wide integers: an element is one `u256`, and the compiler
 // lowers its arithmetic for the configured field. Only `layout` depends on that field. This is
-// the second implementation of `bignum::BigNum`, beside the vendored 120-bit limbs of `bignum`.
+// the implementation of `bignum::BigNum`.
 //
 // An element is any `u256` standing for its residue: arithmetic returns the residue below the
 // modulus, while bytes and hints may bring in a value at or above it. Every modulus is above
@@ -708,7 +708,8 @@ pub mod fields {
     }
 }
 
-// The curve parameters are those of `bigcurve::curves`, as the integers its limbs encode.
+// The curves of the ECDSA replacements. `offset_generator_final` is `offset_generator * 2^256`, as
+// `ecdsa::SCALAR_SLICES` needs.
 pub mod curves {
     pub mod secp256k1 {
         use crate::mavros::vendor::bigcurve::bigcurve::{BigCurve, BigCurveParams, derive_curve_impl};

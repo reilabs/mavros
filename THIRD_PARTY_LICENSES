@@ -28,8 +28,8 @@ SOFTWARE.
 ECDSA secp256k1 and secp256r1 Noir arithmetic
 ================================================================================
 
-`mavros_stdlib/vendor/bignum.nr` contains an adapted subset of `zkpassport/noir-bignum` v0.10.0-1
-at commit `675378b1622a2b125ae6927803c79e6bd7ed2b61`.
+`mavros_stdlib/vendor/bignum.nr` contains the `BigNum` trait adapted from `zkpassport/noir-bignum`
+v0.10.0-1 at commit `675378b1622a2b125ae6927803c79e6bd7ed2b61`.
 
 `mavros_stdlib/vendor/bigcurve.nr` contains an adapted subset of `AztecProtocol/aztec-packages` at
 commit
@@ -39,10 +39,10 @@ commit
 The ECDSA verification flow is adapted from `zkpassport/noir-ecdsa` v0.4.0 at commit
 `6ec6dc9458211587cb3059a38a1dac2300702273`.
 
-The subset retains only the bignum operations, secp256k1 and secp256r1 curve arithmetic, and
-transcript checks reachable from ECDSA verification. It removes tests, benchmarks, unrelated curves
-and fields, seed derivation, square roots, integer division, standalone curve-operation wrappers,
-upstream API documentation, and the upstream bignum debugging assertion. Paths are adjusted so the
-code can live inside Mavros' injected Noir standard-library module.
+The subset retains only the bignum interface, secp256k1 and secp256r1 curve arithmetic, and
+transcript checks reachable from ECDSA verification. It removes the limbed bignum implementation,
+tests, benchmarks, unrelated curves and fields, seed derivation, square roots, integer division,
+standalone curve-operation wrappers, and upstream API documentation. Paths are adjusted so the code
+can live inside Mavros' injected Noir standard-library module.
 
 These sources are licensed under the Apache License 2.0. The full license text is in `LICENSE`.

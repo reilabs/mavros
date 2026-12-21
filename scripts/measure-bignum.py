@@ -38,12 +38,8 @@ NATIVE_STAGES = [
 MAX_RSS_GIB = 5
 MAX_SECONDS = 150
 
-# The limbed fields of `vendor/bignum.nr` are gated to BN254.
-LIMBED_FIELDS = ["bn254"]
-
 # What each backend's secp256k1 base field is called, for the chains.
 FQ = {
-    "limbed": "std::mavros::vendor::bignum::fields::Secp256k1_Fq",
     "wide": "std::mavros::vendor::bignum_wide::Secp256k1_Fq",
 }
 
@@ -81,10 +77,10 @@ fn main(a: [u8; 32], b: [u8; 32]) {
 """
 
 OPERATIONS = {
-    "mul": ("`x = x * b`", ["limbed", "wide"], "x = x * b;"),
+    "mul": ("`x = x * b`", ["wide"], "x = x * b;"),
     "chk": (
         "a hinted product pinned by `evaluate_quadratic_expression`, as the curve gadgets do",
-        ["limbed", "wide"],
+        ["wide"],
         """// Safety: the hint is constrained right below.
         let r = unsafe { x.__mul(b) };
         r.validate_in_range();
@@ -143,8 +139,6 @@ fn main(a: [u8; 32], b: [u8; 32], c: [u8; 32], d: [u8; 32]) {
 """
 
 # Only the slope is hinted; `x3` and `y3` come out of the type's `*` and `-`.
-#
-# Not measured on the limbed fields: 330 steps there take 11.7 GiB and 5 minutes in R1CS.
 STEP_OPERATORS = """use std::mavros::vendor::bignum::BigNum;
 use __FQ__;
 
@@ -243,7 +237,7 @@ fn main(a: [u8; 32], b: [u8; 32], c: [u8; 32], d: [u8; 32]) {
 STEPS = {
     "gadget": (
         "`incomplete_add_with_hint` of `vendor/bigcurve.nr`: three hinted values, three checks",
-        ["limbed", "wide"],
+        ["wide"],
         STEP_GADGET,
     ),
     "operators": (
@@ -260,26 +254,20 @@ STEPS = {
 
 CURVES = ["secp256k1", "secp256r1"]
 ECDSA_BACKENDS = {
-    "std": "`std::ecdsa_*::verify_signature`, with the backend the stdlib selects",
-    "limbed": "`verify_ecdsa` on the 120-bit limbs of `vendor/bignum.nr`",
-    "wide": "`verify_ecdsa` on the `u256` elements of `vendor/bignum_wide.nr`",
+    "std": "`std::ecdsa_*::verify_signature`",
+    "wide": "the same wrapper as a program of its own, calling `verify_ecdsa` on the `u256` "
+    "elements of `vendor/bignum_wide.nr`",
 }
 
 
-def ecdsa_source(curve, backend):
-    """The stdlib's ECDSA wrapper for `curve`, as a program with its backend fixed."""
+def ecdsa_source(curve):
+    """The stdlib's ECDSA wrapper for `curve`, as a program on the wide backend."""
     name = curve.capitalize()
     param = f"SECP256{curve[-2:]}_PARAM"
-    if backend == "limbed":
-        imports = [
-            f"std::mavros::vendor::bigcurve::curves::{curve}::{{{param}, {name}}}",
-            f"std::mavros::vendor::bignum::fields::{{{name}_Fq, {name}_Fr}}",
-        ]
-    else:
-        imports = [
-            f"std::mavros::vendor::bignum_wide::curves::{curve}::{{{param}, {name}}}",
-            f"std::mavros::vendor::bignum_wide::{{{name}_Fq, {name}_Fr}}",
-        ]
+    imports = [
+        f"std::mavros::vendor::bignum_wide::curves::{curve}::{{{param}, {name}}}",
+        f"std::mavros::vendor::bignum_wide::{{{name}_Fq, {name}_Fr}}",
+    ]
     wrapper = (REPO / f"mavros_stdlib/replacements/ecdsa_{curve}.nr").read_text()
     marker = "/// Pure-Noir implementation"
     if marker not in wrapper:
@@ -312,20 +300,15 @@ def byte_array(hex_string):
 
 def programs(fields, runs):
     """Every program to run, as `(key, package path, fields, runs)`."""
-    limbed = [field for field in fields if field in LIMBED_FIELDS]
-    fields_of = {"std": fields, "limbed": limbed, "wide": fields, "u256": fields}
     result = []
 
     for curve in CURVES:
         test = REPO / f"noir_tests/ecdsa_{curve}_constrained"
         result.append((("ecdsa", curve, "std"), test, fields, runs))
-        for backend in ("limbed", "wide"):
-            package = write_package(
-                f"ecdsa_{curve}_{backend}",
-                ecdsa_source(curve, backend),
-                (test / "Prover.toml").read_text(),
-            )
-            result.append((("ecdsa", curve, backend), package, fields_of[backend], runs))
+        package = write_package(
+            f"ecdsa_{curve}_wide", ecdsa_source(curve), (test / "Prover.toml").read_text()
+        )
+        result.append((("ecdsa", curve, "wide"), package, fields, runs))
 
     operands = f"a = {byte_array(POINT_2G[0])}\nb = {byte_array(POINT_2G[1])}\n"
     points = operands + f"c = {byte_array(POINT_G[0])}\nd = {byte_array(POINT_G[1])}\n"
@@ -338,13 +321,13 @@ def programs(fields, runs):
                     .replace("__K__", str(size))
                 )
                 package = write_package(f"{operation}_{backend}_{size}", source, operands)
-                result.append((("operation", operation, backend, size), package, fields_of[backend], 1))
+                result.append((("operation", operation, backend, size), package, fields, 1))
     for form, (_, backends, template) in STEPS.items():
         for backend in backends:
             for size in STEP_SIZES:
                 source = template.replace("__FQ__", FQ.get(backend, "")).replace("__K__", str(size))
                 package = write_package(f"step_{form}_{backend}_{size}", source, points)
-                result.append((("step", form, backend, size), package, fields_of[backend], 1))
+                result.append((("step", form, backend, size), package, fields, 1))
     return result
 
 
