@@ -1,7 +1,8 @@
 // The limbed implementation keeps 120-bit limbs in a `Field` and sums limb products of up to 246
 // bits there, which needs a field wider than that. It also hashes with Poseidon2, which exists on
 // bn254 only, so it is gated to bn254. Every other field gets `small_limbs`, which provides
-// `RuntimeBigNum` and `BigNumParams` on limbs of 24 bits.
+// `RuntimeBigNum` and `BigNumParams` on the limbs and the product check of the Mavros standard
+// library.
 #[field(bn254)]
 pub mod bignum;
 #[field(bn254)]
