@@ -14,7 +14,7 @@ limbs the compiler holds that integer in, which `bignum_wide::layout` names for 
 ones on BN254 and BLS12-381, 16-bit ones on Goldilocks. The identity, `fns::assert_quadratic_zero`,
 is not tied to them: it takes integers of any number of limbs, at a limb width its caller picks, and
 a modulus that may be witnessed. `fns::modular_product` is a product reduced through it, which the
-RSA of the passport tests uses off BN254.
+RSA of the passport tests uses.
 
 The embedded-curve and Poseidon2 implementations are field-gated too, and calls to them on any other
 field produce unresolved-item compile-time errors. Porting those requires suitable parameters,

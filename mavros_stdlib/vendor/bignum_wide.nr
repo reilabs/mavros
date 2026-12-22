@@ -154,13 +154,20 @@ pub mod fns {
         sum
     }
 
-    // The polynomial with these coefficients, lowest first, at `x`.
-    fn evaluate<let D: u32>(coefficients: [Field; D], x: Field) -> Field {
-        let mut result = coefficients[D - 1];
-        for i in 1..D {
-            result = result * x + coefficients[D - 1 - i];
+    // The polynomial with these coefficients, lowest first, at `x` and at `-x`, given `square`,
+    // which is `x * x`. Its terms of even degree are the same at both points and those of odd
+    // degree are opposite, so each half is evaluated once, in `square`.
+    fn evaluate_pair<let D: u32>(coefficients: [Field; D], x: Field, square: Field) -> (Field, Field) {
+        let mut even: Field = 0;
+        for i in 0..(D + 1) / 2 {
+            even = even * square + coefficients[2 * ((D + 1) / 2 - 1 - i)];
         }
-        result
+        let mut odd: Field = 0;
+        for i in 0..D / 2 {
+            odd = odd * square + coefficients[2 * (D / 2 - 1 - i) + 1];
+        }
+        odd *= x;
+        (even + odd, even - odd)
     }
 
     // 2^n, for `n` below 128 and below the bits of the proving field's modulus.
@@ -184,7 +191,7 @@ pub mod fns {
     unconstrained fn integer_of<let W: u32, let L: u32>(limbs: [Field; L]) -> u<2 * W * L + 32> {
         let mut result: u<2 * W * L + 32> = 0;
         for i in 0..L {
-            let limb = u64::unsafe_from(limbs[L - 1 - i]);
+            let limb = u128::unsafe_from(limbs[L - 1 - i]);
             result = (result << (W as u::<2 * W * L + 32>)) + (limb as u::<2 * W * L + 32>);
         }
         result
@@ -315,7 +322,8 @@ pub mod fns {
     // the value of at `X = 2^W`. The expression less a hinted quotient times the modulus is then
     // a polynomial `F` of `2 * L` coefficients, and it must be zero at `2^W`: with hinted carries
     // `H`, `F == (2^W - X) * H`. Both sides have `2 * L` coefficients, so asserting the equality
-    // at as many points makes them the same polynomial over the proving field.
+    // at as many points makes them the same polynomial over the proving field. The points are
+    // `L` integers and their opposites, which lets one evaluation serve both points of a pair.
     //
     // It then has to hold in the integers. With `K` products of two terms and linear terms, a
     // coefficient of `F` is below `L * (K + 1) * 2^(2 * W)` in magnitude and an honest carry below
@@ -339,8 +347,12 @@ pub mod fns {
         modulus: [Field; L],
     ) {
         crate::static_assert(NUM_PRODUCTS > 0, "The expression has no product");
-        // The hints read a limb as a `u64`, and the quotient's top limb has 16 bits.
-        crate::static_assert((16 <= W) & (W <= 64), "A limb has 16 to 64 bits");
+        // The quotient's top limb has 16 bits, which a limb's bound has to cover. The hints read
+        // a limb as a `u128` and take powers of two below 2^128.
+        crate::static_assert(
+            (16 <= W) & (C <= 128),
+            "A limb has 16 bits or more, and a carry 128 or fewer",
+        );
         crate::static_assert(
             (S >= 1) & (W + 2 <= C) & (C <= W + 33),
             "The carries are not checked as the limbs need",
@@ -373,18 +385,29 @@ pub mod fns {
             lhs_limbs[i] = limb_sum(lhs[i], lhs_flags[i]);
             rhs_limbs[i] = limb_sum(rhs[i], rhs_flags[i]);
         }
-        for t in 0..2 * L {
-            // The points 0, 1, -1, 2, -2, ...
-            // TODO: Could slightly optimize witgen by evaluating polynomial's even and odd parts once
-            //       and reusing it for both signs.
-            let x = if t % 2 == 1 { Field::from((t + 1) / 2) } else { 0 - Field::from(t / 2) };
-            let mut rest = evaluate(quotient, x) * evaluate(modulus, x)
-                + (base - x) * evaluate(carries, x)
-                - evaluate(linear_limbs, x);
+        // The points are 1, -1, 2, -2, up to `L` and `-L`, taken a pair at a time. Each value
+        // below is a pair: at the point and at its opposite.
+        for j in 1..L + 1 {
+            let x = Field::from(j);
+            let square = x * x;
+            let quotient_at = evaluate_pair(quotient, x, square);
+            let modulus_at = evaluate_pair(modulus, x, square);
+            let carries_at = evaluate_pair(carries, x, square);
+            let linear_at = evaluate_pair(linear_limbs, x, square);
+            let mut rest =
+                (
+                    quotient_at.0 * modulus_at.0 + (base - x) * carries_at.0 - linear_at.0,
+                    quotient_at.1 * modulus_at.1 + (base + x) * carries_at.1 - linear_at.1,
+                );
             for i in 1..NUM_PRODUCTS {
-                rest -= evaluate(lhs_limbs[i], x) * evaluate(rhs_limbs[i], x);
+                let lhs_at = evaluate_pair(lhs_limbs[i], x, square);
+                let rhs_at = evaluate_pair(rhs_limbs[i], x, square);
+                rest = (rest.0 - lhs_at.0 * rhs_at.0, rest.1 - lhs_at.1 * rhs_at.1);
             }
-            assert(evaluate(lhs_limbs[0], x) * evaluate(rhs_limbs[0], x) == rest);
+            let lhs_at = evaluate_pair(lhs_limbs[0], x, square);
+            let rhs_at = evaluate_pair(rhs_limbs[0], x, square);
+            assert(lhs_at.0 * rhs_at.0 == rest.0);
+            assert(lhs_at.1 * rhs_at.1 == rest.1);
         }
     }
 

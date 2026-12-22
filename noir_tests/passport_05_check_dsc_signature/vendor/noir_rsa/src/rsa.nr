@@ -30,10 +30,10 @@ fn compare_signature_sha256<let N: u32>(padded_sha256_hash: [u8; N], msg_hash: [
     true
 }
 
-fn exponentiate_signature<let NumLimbs: u32, let ModBits: u32>(
-    sig: RuntimeBigNum<NumLimbs, ModBits>,
+fn exponentiate_signature<let ModBits: u32>(
+    sig: RuntimeBigNum<ModBits>,
     exponent: u32,
-) -> RuntimeBigNum<NumLimbs, ModBits> {
+) -> RuntimeBigNum<ModBits> {
     assert((exponent > 0) & (exponent < 131072), "Exponent must be positive and less than 2^17");
 
     let mut result = RuntimeBigNum::one(sig.params);
@@ -53,9 +53,9 @@ fn exponentiate_signature<let NumLimbs: u32, let ModBits: u32>(
     result
 }
 
-pub fn verify_sha256_pkcs1v15<let NumLimbs: u32, let ModBits: u32>(
+pub fn verify_sha256_pkcs1v15<let ModBits: u32>(
     msg_hash: [u8; 32],
-    sig: RuntimeBigNum<NumLimbs, ModBits>,
+    sig: RuntimeBigNum<ModBits>,
     exponent: u32,
 ) -> bool {
     let exponentiated = exponentiate_signature(sig, exponent);
