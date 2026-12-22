@@ -7,14 +7,13 @@ use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
 pub mod bignum {
 
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
-    use crate::ops::{Add, Mul, Neg, Sub};
+    use crate::ops::{Add, Mul, Neg};
 
     // An element of a non-native prime field of `MOD_BITS` bits. The trait says nothing of how an
     // implementor represents the element, so the curve gadgets hold on any representation.
-    pub trait BigNum: Neg + Add + Sub + Mul + crate::cmp::Eq {
+    pub trait BigNum: Neg + Add + Mul + crate::cmp::Eq {
         let MOD_BITS: u32;
 
-        fn modulus_bits(_: Self) -> u32;
         fn modulus() -> Self;
         fn zero() -> Self;
         fn one() -> Self;
@@ -29,8 +28,7 @@ pub mod bignum {
         unconstrained fn __mul(self, other: Self) -> Self;
         unconstrained fn __invmod(self) -> Self;
         unconstrained fn __batch_invert<let M: u32>(x: [Self; M]) -> [Self; M];
-        // The quotient and remainder of the expression `evaluate_quadratic_expression` constrains.
-        // ONLY THE REMAINDER IS SPECIFIED! Quotient currently has no consumers.
+        // The residue of the expression `evaluate_quadratic_expression` constrains.
         unconstrained fn __compute_quadratic_expression<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
             lhs_terms: [[Self; LHS_N]; NUM_PRODUCTS],
             lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
@@ -38,7 +36,7 @@ pub mod bignum {
             rhs_flags: [[bool; RHS_N]; NUM_PRODUCTS],
             linear_terms: [Self; ADD_N],
             linear_flags: [bool; ADD_N],
-        ) -> (Self, Self);
+        ) -> Self;
 
         fn assert_is_not_equal(self: Self, other: Self);
         fn validate_in_range(self);

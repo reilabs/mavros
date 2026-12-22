@@ -524,7 +524,7 @@ pub mod curve_jac {
                 let R = S2.__sub(S1);
 
                 // PP = (U2 - U1)^2
-                let (_, PP): (BN, BN) = BN::__compute_quadratic_expression(
+                let PP: BN = BN::__compute_quadratic_expression(
                     [[U2, U1]],
                     [[false, true]],
                     [[U2, U1]],
@@ -534,7 +534,7 @@ pub mod curve_jac {
                 );
 
                 // X3 = -PP * (U1 + U2) + R * R
-                let (_, X3): (BN, BN) = BN::__compute_quadratic_expression(
+                let X3: BN = BN::__compute_quadratic_expression(
                     [[BN::zero(), PP], [R, BN::zero()]],
                     [[false, true], [false, false]],
                     [[U1, U2], [R, BN::zero()]],
@@ -544,7 +544,7 @@ pub mod curve_jac {
                 );
 
                 // U1S2_minus_U2S1 = U1 * S2 - U2 * S1
-                let (_, U1S2_minus_U2S1): (BN, BN) = BN::__compute_quadratic_expression(
+                let U1S2_minus_U2S1: BN = BN::__compute_quadratic_expression(
                     [[U1], [U2]],
                     [[false], [true]],
                     [[S2], [S1]],
@@ -554,7 +554,7 @@ pub mod curve_jac {
                 );
 
                 // Y3 = PP * (U1 * S2 - U2 * S1) + X3 * (-R)
-                let (_, Y3): (BN, BN) = BN::__compute_quadratic_expression(
+                let Y3: BN = BN::__compute_quadratic_expression(
                     [[PP], [X3]],
                     [[false], [false]],
                     [[U1S2_minus_U2S1], [R]],
@@ -566,7 +566,7 @@ pub mod curve_jac {
                 let Z1Z2 = Z1.__mul(Z2);
 
                 // Z3 = Z1*Z2 * (U2 - U1)
-                let (_, Z3): (BN, BN) = BN::__compute_quadratic_expression(
+                let Z3: BN = BN::__compute_quadratic_expression(
                     [[Z1Z2, BN::zero()]],
                     [[false, false]],
                     [[U2, U1]],
@@ -597,7 +597,7 @@ pub mod curve_jac {
                 let Z = self.z;
 
                 // YY_mul_2 = Y * (Y + Y)
-                let (_, YY_mul_2): (BN, BN) = BN::__compute_quadratic_expression(
+                let YY_mul_2: BN = BN::__compute_quadratic_expression(
                     [[Y]],
                     [[false]],
                     [[Y, Y]],
@@ -607,7 +607,7 @@ pub mod curve_jac {
                 );
 
                 // XX_mul_3 = X * (X + X + X)
-                let mut (_, XX_mul_3): (BN, BN) = BN::__compute_quadratic_expression(
+                let mut XX_mul_3: BN = BN::__compute_quadratic_expression(
                     [[X]],
                     [[false]],
                     [[X, X, X]],
@@ -623,7 +623,7 @@ pub mod curve_jac {
                 }
 
                 // D = (X + X) * YY_mul_2
-                let (_, D): (BN, BN) = BN::__compute_quadratic_expression(
+                let D: BN = BN::__compute_quadratic_expression(
                     [[X, X]],
                     [[false, false]],
                     [[YY_mul_2]],
@@ -633,7 +633,7 @@ pub mod curve_jac {
                 );
 
                 // X3 = XX_mul_3 * XX_mul_3 - D - D
-                let (_, X3): (BN, BN) = BN::__compute_quadratic_expression(
+                let X3: BN = BN::__compute_quadratic_expression(
                     [[XX_mul_3]],
                     [[false]],
                     [[XX_mul_3]],
@@ -643,7 +643,7 @@ pub mod curve_jac {
                 );
 
                 // Y3 = XX_mul_3 * (D - X3) + YY_mul_2 * (YY_mul_2 + YY_mul_2)
-                let (_, Y3): (BN, BN) = BN::__compute_quadratic_expression(
+                let Y3: BN = BN::__compute_quadratic_expression(
                     [[XX_mul_3], [YY_mul_2]],
                     [[false], [true]],
                     [[D, X3], [YY_mul_2, YY_mul_2]],
@@ -653,7 +653,7 @@ pub mod curve_jac {
                 );
 
                 // Z3 = Y * (Z + Z)
-                let (_, Z3): (BN, BN) = BN::__compute_quadratic_expression(
+                let Z3: BN = BN::__compute_quadratic_expression(
                     [[Y]],
                     [[false]],
                     [[Z, Z]],
