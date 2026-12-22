@@ -62,8 +62,10 @@ wasmtime = { version = "31" }
 
 [dev-dependencies]
 anyhow.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 walkdir.workspace = true
+wycheproof = { version = "0.7.0", default-features = false, features = ["ecdsa"] }
 
 [[bin]]
 name = "mavros"
