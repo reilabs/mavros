@@ -75,6 +75,8 @@ pub mod layout {
 pub mod fns {
     use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
     use crate::convert::UnsafeFrom;
+    use crate::runtime::is_unconstrained;
+    use crate::static_assert;
     use super::layout::{BASE, CARRY_BITS, CARRY_STRIDE, LIMB_BITS, LIMBS, limbs_of};
 
     // Bytes and base-16 digits enter 64 bits at a time: a `u64` is a whole number of limbs on
@@ -119,7 +121,7 @@ pub mod fns {
     // negative terms across, `val + skew + 16^M - 1` is twice the integer whose digits are the
     // slices.
     pub fn assert_wnaf_slices<let M: u32>(val: u256, slices: [u8; M], skew: bool) {
-        crate::static_assert(M == 256 / 4 + 1, "The slices do not cover the element");
+        static_assert(M == 256 / 4 + 1, "The slices do not cover the element");
         let offset: u272 = ((1 as u272) << ((4 * M) as u272)) - 1;
         assert((val as u272) + (skew as u272) + offset == 2 * from_be_nibbles(slices));
     }
@@ -372,27 +374,27 @@ pub mod fns {
         linear_flags: [bool; ADD_N],
         modulus: [Field; L],
     ) {
-        crate::static_assert(NUM_PRODUCTS > 0, "The expression has no product");
+        static_assert(NUM_PRODUCTS > 0, "The expression has no product");
         // The quotient's top limb has 16 bits, which a limb's bound has to cover. The hints read
         // a limb as a `u128` and take powers of two below 2^128.
-        crate::static_assert(
+        static_assert(
             (16 <= W) & (C <= 128),
             "A limb has 16 bits or more, and a carry 128 or fewer",
         );
-        crate::static_assert(
+        static_assert(
             (S >= 1) & (W + 2 <= C) & (C <= W + 33),
             "The carries are not checked as the limbs need",
         );
-        crate::static_assert(
+        static_assert(
             L * (NUM_PRODUCTS * LHS_N * RHS_N + ADD_N + 1) <= 1 << (C - W - 2),
             "The expression has too many terms for the carries' bounds",
         );
-        crate::static_assert(
+        static_assert(
             S * W + C + 1 <= crate::field::MODULUS_BITS,
             "The proving field is too narrow for these limbs",
         );
 
-        if crate::runtime::is_unconstrained() {
+        if is_unconstrained() {
             // Integers are checked as they are
             // Safety: nothing is constrained in this branch.
             let is_zero = unsafe {
@@ -502,7 +504,7 @@ pub mod fns {
         linear_flags: [bool; ADD_N],
         modulus: u256,
     ) {
-        if crate::runtime::is_unconstrained() {
+        if is_unconstrained() {
             // Integers are checked as they are
             let total = quadratic_expression(
                 lhs, lhs_flags, rhs, rhs_flags, linear, linear_flags, modulus,

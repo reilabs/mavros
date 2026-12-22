@@ -3,6 +3,7 @@
 // the RSA signature check needs is ported: construction, bytes and multiplication.
 
 use std::mavros::vendor::bignum_wide::fns::modular_product;
+use std::static_assert;
 use limbs::{CARRY_BITS, CARRY_STRIDE, LIMB_BITS};
 
 // What `modular_product` is given: limbs of `LIMB_BITS` bits, and one carry in every
@@ -37,7 +38,7 @@ impl<let MOD_BITS: u32> BigNumParams<MOD_BITS> {
     // Takes the modulus as its bytes, most significant first. The product check needs neither the
     // packed limbs nor the `redc_param` of upstream noir-bignum.
     pub fn from_be_bytes<let B: u32>(modulus: [u8; B]) -> Self {
-        std::static_assert(B == (MOD_BITS + 7) / 8, "The bytes do not match MOD_BITS");
+        static_assert(B == (MOD_BITS + 7) / 8, "The bytes do not match MOD_BITS");
         Self { modulus: limbs_of_le_bytes(reversed(modulus)) }
     }
 }
