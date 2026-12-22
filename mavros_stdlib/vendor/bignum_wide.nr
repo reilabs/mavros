@@ -310,6 +310,32 @@ pub mod fns {
         (quotient_limbs, quotient_top, bounded, others)
     }
 
+    // Whether the expression of `assert_quadratic_zero` is zero modulo `modulus`, on the integers
+    // the limbs stand for.
+    unconstrained fn quadratic_is_zero<let W: u32, let L: u32, let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
+        lhs: [[[Field; L]; LHS_N]; NUM_PRODUCTS],
+        lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
+        rhs: [[[Field; L]; RHS_N]; NUM_PRODUCTS],
+        rhs_flags: [[bool; RHS_N]; NUM_PRODUCTS],
+        linear: [[Field; L]; ADD_N],
+        linear_flags: [bool; ADD_N],
+        modulus: [Field; L],
+    ) -> bool {
+        let mut positive: u<2 * W * L + 32> = 0;
+        let mut negative: u<2 * W * L + 32> = 0;
+        for i in 0..NUM_PRODUCTS {
+            let (lhs_positive, lhs_negative) = split_sum::<W, L, LHS_N>(lhs[i], lhs_flags[i]);
+            let (rhs_positive, rhs_negative) = split_sum::<W, L, RHS_N>(rhs[i], rhs_flags[i]);
+            positive += lhs_positive * rhs_positive + lhs_negative * rhs_negative;
+            negative += lhs_positive * rhs_negative + lhs_negative * rhs_positive;
+        }
+        let (linear_positive, linear_negative) = split_sum::<W, L, ADD_N>(linear, linear_flags);
+        positive += linear_positive;
+        negative += linear_negative;
+        let modulus_integer = integer_of::<W, L>(modulus);
+        positive % modulus_integer == negative % modulus_integer
+    }
+
     // Asserts that the sum of the products of each `lhs[i]` sum and `rhs[i]` sum, plus the
     // `linear` sum, is zero modulo `modulus`. A set flag negates its term. Every integer, the
     // modulus too, is `L` limbs below 2^W, least significant first. The modulus may be
@@ -366,53 +392,107 @@ pub mod fns {
             "The proving field is too narrow for these limbs",
         );
 
-        // Safety: the identity below pins the quotient and the carries, and what must be bounded
-        // comes in its own width.
-        let (quotient_limbs, quotient_top, bounded_carries, other_carries) = unsafe {
-            quadratic_hint::<W, C, S, L, LHS_N, RHS_N, NUM_PRODUCTS, ADD_N>(
-                lhs, lhs_flags, rhs, rhs_flags, linear, linear_flags, modulus,
-            )
-        };
-        let quotient = quotient_coefficients(quotient_limbs, quotient_top);
-        // The carry out of each `S` coefficients is a bounded one.
-        let carries = merge_carries::<C, S, L>(bounded_carries, other_carries);
-        let base = power_of_two(W);
+        if crate::runtime::is_unconstrained() {
+            // Integers are checked as they are
+            // Safety: nothing is constrained in this branch.
+            let is_zero = unsafe {
+                quadratic_is_zero::<W, L, LHS_N, RHS_N, NUM_PRODUCTS, ADD_N>(
+                    lhs, lhs_flags, rhs, rhs_flags, linear, linear_flags, modulus,
+                )
+            };
+            assert(is_zero);
+        } else {
+            // Optimize for the number of constraints
+            // Safety: the identity below pins the quotient and the carries, and what must be
+            // bounded comes in its own width.
+            let (quotient_limbs, quotient_top, bounded_carries, other_carries) = unsafe {
+                quadratic_hint::<W, C, S, L, LHS_N, RHS_N, NUM_PRODUCTS, ADD_N>(
+                    lhs, lhs_flags, rhs, rhs_flags, linear, linear_flags, modulus,
+                )
+            };
+            let quotient = quotient_coefficients(quotient_limbs, quotient_top);
+            // The carry out of each `S` coefficients is a bounded one.
+            let carries = merge_carries::<C, S, L>(bounded_carries, other_carries);
+            let base = power_of_two(W);
 
-        let linear_limbs = limb_sum(linear, linear_flags);
-        let mut lhs_limbs: [[Field; L]; NUM_PRODUCTS] = [[0; L]; NUM_PRODUCTS];
-        let mut rhs_limbs: [[Field; L]; NUM_PRODUCTS] = [[0; L]; NUM_PRODUCTS];
-        for i in 0..NUM_PRODUCTS {
-            lhs_limbs[i] = limb_sum(lhs[i], lhs_flags[i]);
-            rhs_limbs[i] = limb_sum(rhs[i], rhs_flags[i]);
-        }
-        // The points are 1, -1, 2, -2, up to `L` and `-L`, taken a pair at a time. Each value
-        // below is a pair: at the point and at its opposite.
-        for j in 1..L + 1 {
-            let x = Field::from(j);
-            let square = x * x;
-            let quotient_at = evaluate_pair(quotient, x, square);
-            let modulus_at = evaluate_pair(modulus, x, square);
-            let carries_at = evaluate_pair(carries, x, square);
-            let linear_at = evaluate_pair(linear_limbs, x, square);
-            let mut rest =
-                (
-                    quotient_at.0 * modulus_at.0 + (base - x) * carries_at.0 - linear_at.0,
-                    quotient_at.1 * modulus_at.1 + (base + x) * carries_at.1 - linear_at.1,
-                );
-            for i in 1..NUM_PRODUCTS {
-                let lhs_at = evaluate_pair(lhs_limbs[i], x, square);
-                let rhs_at = evaluate_pair(rhs_limbs[i], x, square);
-                rest = (rest.0 - lhs_at.0 * rhs_at.0, rest.1 - lhs_at.1 * rhs_at.1);
+            let linear_limbs = limb_sum(linear, linear_flags);
+            let mut lhs_limbs: [[Field; L]; NUM_PRODUCTS] = [[0; L]; NUM_PRODUCTS];
+            let mut rhs_limbs: [[Field; L]; NUM_PRODUCTS] = [[0; L]; NUM_PRODUCTS];
+            for i in 0..NUM_PRODUCTS {
+                lhs_limbs[i] = limb_sum(lhs[i], lhs_flags[i]);
+                rhs_limbs[i] = limb_sum(rhs[i], rhs_flags[i]);
             }
-            let lhs_at = evaluate_pair(lhs_limbs[0], x, square);
-            let rhs_at = evaluate_pair(rhs_limbs[0], x, square);
-            assert(lhs_at.0 * rhs_at.0 == rest.0);
-            assert(lhs_at.1 * rhs_at.1 == rest.1);
+            // The points are 1, -1, 2, -2, up to `L` and `-L`, taken a pair at a time. Each value
+            // below is a pair: at the point and at its opposite.
+            for j in 1..L + 1 {
+                let x = Field::from(j);
+                let square = x * x;
+                let quotient_at = evaluate_pair(quotient, x, square);
+                let modulus_at = evaluate_pair(modulus, x, square);
+                let carries_at = evaluate_pair(carries, x, square);
+                let linear_at = evaluate_pair(linear_limbs, x, square);
+                let mut rest =
+                    (
+                        quotient_at.0 * modulus_at.0 + (base - x) * carries_at.0 - linear_at.0,
+                        quotient_at.1 * modulus_at.1 + (base + x) * carries_at.1 - linear_at.1,
+                    );
+                for i in 1..NUM_PRODUCTS {
+                    let lhs_at = evaluate_pair(lhs_limbs[i], x, square);
+                    let rhs_at = evaluate_pair(rhs_limbs[i], x, square);
+                    rest = (rest.0 - lhs_at.0 * rhs_at.0, rest.1 - lhs_at.1 * rhs_at.1);
+                }
+                let lhs_at = evaluate_pair(lhs_limbs[0], x, square);
+                let rhs_at = evaluate_pair(rhs_limbs[0], x, square);
+                assert(lhs_at.0 * rhs_at.0 == rest.0);
+                assert(lhs_at.1 * rhs_at.1 == rest.1);
+            }
         }
     }
 
-    // `assert_quadratic_zero` for integers held as `u256`, on the limbs the compiler holds them
-    // in.
+    // One term of a sum: an integer below twice `modulus`, or a negated one, which enters as
+    // `2 * modulus` less it.
+    fn signed_term(term: u256, negated: bool, modulus: u256) -> u272 {
+        if negated {
+            2 * (modulus as u272) - (term as u272)
+        } else {
+            term as u272
+        }
+    }
+
+    // A sum of integers and of negated integers. `u272` holds up to 2^15 terms. The first term
+    // starts the sum: the zero is carried by the loop, so the lowering does not see it, and
+    // adding the term to it would cost a whole addition.
+    fn signed_sum<let M: u32>(terms: [u256; M], flags: [bool; M], modulus: u256) -> u272 {
+        let mut sum: u272 = 0;
+        for i in 0..M {
+            let term = signed_term(terms[i], flags[i], modulus);
+            sum = if i == 0 { term } else { sum + term };
+        }
+        sum
+    }
+
+    // The integer whose residue `assert_quadratic_zero_wide` holds to zero. A term is below
+    // 2^257, so `u544` holds it while `NUM_PRODUCTS * LHS_N * RHS_N` stays below 2^30.
+    pub fn quadratic_expression<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
+        lhs: [[u256; LHS_N]; NUM_PRODUCTS],
+        lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
+        rhs: [[u256; RHS_N]; NUM_PRODUCTS],
+        rhs_flags: [[bool; RHS_N]; NUM_PRODUCTS],
+        linear: [u256; ADD_N],
+        linear_flags: [bool; ADD_N],
+        modulus: u256,
+    ) -> u544 {
+        let mut total: u544 = signed_sum(linear, linear_flags, modulus) as u544;
+        for i in 0..NUM_PRODUCTS {
+            let lhs_sum = signed_sum(lhs[i], lhs_flags[i], modulus) as u544;
+            let rhs_sum = signed_sum(rhs[i], rhs_flags[i], modulus) as u544;
+            total += lhs_sum * rhs_sum;
+        }
+        total
+    }
+
+    // `assert_quadratic_zero` for integers held as `u256` and below twice `modulus`, on the limbs
+    // the compiler holds them in.
     pub fn assert_quadratic_zero_wide<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
         lhs: [[u256; LHS_N]; NUM_PRODUCTS],
         lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
@@ -422,15 +502,24 @@ pub mod fns {
         linear_flags: [bool; ADD_N],
         modulus: u256,
     ) {
-        assert_quadratic_zero::<LIMB_BITS, CARRY_BITS, CARRY_STRIDE, LIMBS, LHS_N, RHS_N, NUM_PRODUCTS, ADD_N>(
-            limbs_of_sums(lhs),
-            lhs_flags,
-            limbs_of_sums(rhs),
-            rhs_flags,
-            limbs_of_terms(linear),
-            linear_flags,
-            limbs_of(modulus),
-        );
+        if crate::runtime::is_unconstrained() {
+            // Integers are checked as they are
+            let total = quadratic_expression(
+                lhs, lhs_flags, rhs, rhs_flags, linear, linear_flags, modulus,
+            );
+            assert(total % (modulus as u544) == 0);
+        } else {
+            // Optimize for the number of constraints
+            assert_quadratic_zero::<LIMB_BITS, CARRY_BITS, CARRY_STRIDE, LIMBS, LHS_N, RHS_N, NUM_PRODUCTS, ADD_N>(
+                limbs_of_sums(lhs),
+                lhs_flags,
+                limbs_of_sums(rhs),
+                rhs_flags,
+                limbs_of_terms(linear),
+                linear_flags,
+                limbs_of(modulus),
+            );
+        }
     }
 
     // The product of `a` and `b` modulo `modulus`, all as `L` limbs below 2^W: some integer below
@@ -548,47 +637,6 @@ pub mod bignum {
                     (lhs == rhs) | (lhs == rhs + modulus) | (rhs == lhs + modulus)
                 }
 
-                // One term of a sum: an element, or a negated one, which enters as `2p - x`.
-                fn signed_term(term: u256, negated: bool) -> u272 {
-                    if negated {
-                        2 * ($modulus as u272) - (term as u272)
-                    } else {
-                        term as u272
-                    }
-                }
-
-                // A sum of elements and of negated elements. `u272` holds up to 2^15 terms. The
-                // first term starts the sum: the zero is carried by the loop, so the lowering does
-                // not see it, and adding the term to it would cost a whole addition.
-                fn signed_sum<let M: u32>(terms: [u256; M], flags: [bool; M]) -> u272 {
-                    let mut sum: u272 = 0;
-                    for i in 0..M {
-                        let term = Self::signed_term(terms[i], flags[i]);
-                        sum = if i == 0 { term } else { sum + term };
-                    }
-                    sum
-                }
-
-                // The integer whose residue `evaluate_quadratic_expression` holds to zero. A term
-                // is below 2^257, so `u544` holds it while `NUM_PRODUCTS * LHS_N * RHS_N` stays
-                // below 2^30.
-                fn quadratic_expression<let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
-                    lhs_terms: [[u256; LHS_N]; NUM_PRODUCTS],
-                    lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
-                    rhs_terms: [[u256; RHS_N]; NUM_PRODUCTS],
-                    rhs_flags: [[bool; RHS_N]; NUM_PRODUCTS],
-                    linear_terms: [u256; ADD_N],
-                    linear_flags: [bool; ADD_N],
-                ) -> u544 {
-                    let mut total: u544 = Self::signed_sum(linear_terms, linear_flags) as u544;
-                    for i in 0..NUM_PRODUCTS {
-                        let lhs = Self::signed_sum(lhs_terms[i], lhs_flags[i]) as u544;
-                        let rhs = Self::signed_sum(rhs_terms[i], rhs_flags[i]) as u544;
-                        total += lhs * rhs;
-                    }
-                    total
-                }
-
                 // Fermat: the inverse is `val^(p - 2)`, and the inverse of zero is zero.
                 unconstrained fn invert_value(val: u256) -> u256 {
                     let mut result: u256 = 1;
@@ -697,13 +745,14 @@ pub mod bignum {
                     linear_terms: [Self; ADD_N],
                     linear_flags: [bool; ADD_N],
                 ) -> Self {
-                    let total = Self::quadratic_expression(
+                    let total = $crate::mavros::vendor::bignum_wide::fns::quadratic_expression(
                         Self::values_of_sums(lhs_terms),
                         lhs_flags,
                         Self::values_of_sums(rhs_terms),
                         rhs_flags,
                         Self::values_of(linear_terms),
                         linear_flags,
+                        $modulus,
                     );
                     Self { value: (total % ($modulus as u544)) as u256 }
                 }
