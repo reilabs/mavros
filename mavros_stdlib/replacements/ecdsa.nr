@@ -38,8 +38,9 @@ where
     // prover could supply `x + p`, which fails the comparison below for a valid signature.
     result.x().validate_in_field();
 
-    // Match the native ACVM verifier: an x-coordinate outside the scalar field is invalid. Merely
-    // comparing it with `r` as an Fr would reduce it modulo the curve order and accept aliases.
+    // An x-coordinate in `[n, p)` is refused, though SEC 1 reduces it modulo the curve order `n`
+    // first, as ACVM does since Noir #14109: no signer holding the key can produce such a
+    // signature. Merely comparing `x` with `r` as an Fr would reduce it and accept those.
     let result_x = Fr::unreduced_from(result.x());
     (result_x < Fr::modulus()) & (result_x == r)
 }

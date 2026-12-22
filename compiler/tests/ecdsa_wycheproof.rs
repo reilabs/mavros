@@ -15,12 +15,14 @@ use wycheproof::{
     ecdsa::{TestName, TestSet},
 };
 
-/// A curve the vectors cover: its module in the standard library, its vector set and its order.
+/// A curve the vectors cover: its module in the standard library, its vector set, its order `n`
+/// and the `tcId`s of the valid vectors whose verification point has an x-coordinate in `[n, p)`.
 #[derive(Debug, Clone)]
 struct Curve {
     module: &'static str,
     vectors: TestName,
     order: &'static str,
+    large_x: &'static [usize],
 }
 
 const CURVES: [Curve; 2] = [
@@ -28,11 +30,17 @@ const CURVES: [Curve; 2] = [
         module: "ecdsa_secp256k1",
         vectors: TestName::EcdsaSecp256k1Sha256P1363,
         order: "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
+        // "k*G has a large x-coordinate" and "r = 2, x = n + 2 is the smallest possible x with a
+        // reduction".
+        large_x: &[115, 247],
     },
     Curve {
         module: "ecdsa_secp256r1",
         vectors: TestName::EcdsaSecp256r1Sha256P1363,
         order: "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+        // "k*G has a large x-coordinate" and "r = 3, x = n + 3 is the smallest possible x with a
+        // reduction".
+        large_x: &[115, 257],
     },
 ];
 
@@ -71,6 +79,12 @@ fn be_bytes(value: &BigUint) -> [u8; 32] {
 /// The standard library follows ACVM in refusing a signature whose `s` is above half the order,
 /// which Wycheproof accepts. So a valid vector with such an `s` must be refused, and its twin
 /// `(r, n - s)`, which is valid whenever the vector is, is added and must be accepted.
+///
+/// The standard library also refuses a signature whose verification point has an x-coordinate in
+/// `[n, p)`, which SEC 1 reduces modulo `n` first, as ACVM does since Noir #14109. No signer
+/// holding the key can produce one: about `2^-128` of the nonce points have such an x-coordinate.
+/// So the vectors of `curve.large_x` must be refused, and their twins too, whose point is the
+/// same one negated.
 fn vectors(curve: &Curve) -> (Vec<Vector>, usize) {
     let set = TestSet::load(curve.vectors).unwrap();
     let order = BigUint::parse_bytes(curve.order.as_bytes(), 16).unwrap();
@@ -94,19 +108,21 @@ fn vectors(curve: &Curve) -> (Vec<Vector>, usize) {
             };
             let s = BigUint::from_bytes_be(&signature[32..]);
             let high_s = s > half_order;
+            let large_x = curve.large_x.contains(&test.tc_id);
+            assert!(valid || !large_x, "tcId {}", test.tc_id);
             let vector = Vector {
                 name: format!("tcId {} ({}; {:?})", test.tc_id, test.comment, test.flags),
                 x,
                 y,
                 signature,
                 digest: Sha256::digest(&test.msg).into(),
-                expected: valid && !high_s,
+                expected: valid && !high_s && !large_x,
             };
             if valid && high_s {
                 let mut twin = vector.clone();
                 twin.name += ", s negated";
                 twin.signature[32..].copy_from_slice(&be_bytes(&(&order - &s)));
-                twin.expected = true;
+                twin.expected = !large_x;
                 vectors.push(twin);
             }
             vectors.push(vector);
@@ -153,7 +169,7 @@ fn check_vectors<F: MavrosField>(unconstrained: bool) {
 #[test]
 fn the_vectors_are_the_expected_ones() {
     for (curve, expressible, inexpressible, accepted) in
-        [(&CURVES[0], 234, 18, 167), (&CURVES[1], 241, 21, 173)]
+        [(&CURVES[0], 234, 18, 165), (&CURVES[1], 241, 21, 171)]
     {
         let (vectors, left_out) = vectors(curve);
         let twins = vectors
@@ -162,7 +178,7 @@ fn the_vectors_are_the_expected_ones() {
             .count();
         assert_eq!(vectors.len() - twins, expressible, "{}", curve.module);
         assert_eq!(left_out, inexpressible, "{}", curve.module);
-        // Each valid vector is accepted itself or through its twin.
+        // Each valid vector is accepted itself or through its twin, but for the two of `large_x`.
         let must_accept = vectors.iter().filter(|vector| vector.expected).count();
         assert_eq!(must_accept, accepted, "{}", curve.module);
     }
