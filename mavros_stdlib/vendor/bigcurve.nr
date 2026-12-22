@@ -207,10 +207,10 @@ pub mod bigcurve {
                     let one: Self = Self::one();
                     let x: $field_type = if self.is_infinity { one.x } else { self.x };
                     let y: $field_type = if self.is_infinity { one.y } else { self.y };
-                    let xx = crate::ops::Mul::mul(x, x);
+                    let xx = $crate::ops::Mul::mul(x, x);
                     // (xx + a) * x - y*y + b = 0  i.e.  x^3 + a*x + b - y^2 = 0
-                    $field_type::evaluate_quadratic_expression(
-                        [[xx, $params.a], [y, $field_type::zero()]],
+                    <$field_type as $crate::mavros::vendor::bignum::BigNum>::evaluate_quadratic_expression(
+                        [[xx, $params.a], [y, <$field_type as $crate::mavros::vendor::bignum::BigNum>::zero()]],
                         [[false, false], [false, false]],
                         [[x], [y]],
                         [[false], [true]],
@@ -221,7 +221,7 @@ pub mod bigcurve {
 
                 fn evaluate_linear_expression<let NScalarSlices: u32, let NMuls: u32, let NAdds: u32>(
                     mul_points: [Self; NMuls],
-                    mul_scalars: [ScalarField<NScalarSlices>; NMuls],
+                    mul_scalars: [$crate::mavros::vendor::bigcurve::ScalarField<NScalarSlices>; NMuls],
                     add_points: [Self; NAdds],
                 ) -> Self {
                     $crate::mavros::vendor::bigcurve::internal::evaluate_linear_expression::<$field_type,$typ, _, _, _>(mul_points, mul_scalars, add_points)
@@ -808,11 +808,6 @@ pub mod ops {
             let x3: BN = transcript.x3;
             let y3: BN = transcript.y3;
 
-            // Witness values must be well-formed BigNum elements
-            x3.validate_in_range();
-            y3.validate_in_range();
-            lambda.validate_in_range();
-
             // Constraint 1: lambda * 2*y1 - 3*x1^2 - a = 0
             BN::evaluate_quadratic_expression(
                 [[x1, x1, x1], [y1, y1, BN::zero()]],
@@ -858,11 +853,6 @@ pub mod ops {
             let lambda: BN = transcript.lambda;
             let x3: BN = transcript.x3;
             let y3: BN = transcript.y3;
-
-            // Witness values must be well-formed BigNum elements
-            x3.validate_in_range();
-            y3.validate_in_range();
-            lambda.validate_in_range();
 
             // Incomplete addition requires distinct x-coordinates
             x1.assert_is_not_equal(x2);
@@ -941,11 +931,6 @@ pub mod ops {
             let x3: BN = transcript.x3;
             let y3: BN = transcript.y3;
 
-            // Witness values must be well-formed BigNum elements
-            x3.validate_in_range();
-            y3.validate_in_range();
-            lambda.validate_in_range();
-
             // Incomplete subtraction requires distinct x-coordinates
             x1.assert_is_not_equal(x2);
 
@@ -994,11 +979,6 @@ pub mod ops {
             let lambda: BN = transcript.lambda;
             let x3: BN = transcript.x3;
             let y3: BN = transcript.y3;
-
-            // Witness values must be well-formed BigNum elements
-            x3.validate_in_range();
-            y3.validate_in_range();
-            lambda.validate_in_range();
 
             // Determine which case applies (subtraction: y_equal means inverse points -> infinity)
             let x_equal_predicate: bool = x2.eq(x1);

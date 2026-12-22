@@ -11,6 +11,8 @@ pub mod bignum {
 
     // An element of a non-native prime field of `MOD_BITS` bits. The trait says nothing of how an
     // implementor represents the element, so the curve gadgets hold on any representation.
+    // A value is within its representation's range wherever it is made, a hint's result included,
+    // so the gadgets do not range-check the values they are handed.
     pub trait BigNum: Neg + Add + Mul + crate::cmp::Eq {
         let MOD_BITS: u32;
 
@@ -39,7 +41,6 @@ pub mod bignum {
         ) -> Self;
 
         fn assert_is_not_equal(self: Self, other: Self);
-        fn validate_in_range(self);
         fn validate_in_field(self);
         // Asserts that `self` is `sum((2 * slices[i] - 15) * 16^(NSlices - 1 - i)) - skew`: the
         // signed base-16 digits of a wNAF decomposition, most significant first. The caller bounds

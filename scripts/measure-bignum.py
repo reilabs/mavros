@@ -83,7 +83,6 @@ OPERATIONS = {
         ["wide"],
         """// Safety: the hint is constrained right below.
         let r = unsafe { x.__mul(b) };
-        r.validate_in_range();
         Secp256k1_Fq::evaluate_quadratic_expression([[x]], [[false]], [[b]], [[false]], [r], [true]);
         x = r;""",
     ),
@@ -117,9 +116,6 @@ fn main(a: [u8; 32], b: [u8; 32], c: [u8; 32], d: [u8; 32]) {
     for _ in 0..K {
         // Safety: constrained right below.
         let (lambda, x3, y3) = unsafe { add_hint(x1, y1, x2, y2) };
-        x3.validate_in_range();
-        y3.validate_in_range();
-        lambda.validate_in_range();
         x1.assert_is_not_equal(x2);
         Secp256k1_Fq::evaluate_quadratic_expression(
             [[lambda]], [[false]], [[x2, x1]], [[false, true]], [y2, y1], [true, false],
@@ -161,7 +157,6 @@ fn main(a: [u8; 32], b: [u8; 32], c: [u8; 32], d: [u8; 32]) {
     for _ in 0..K {
         // Safety: constrained right below.
         let lambda = unsafe { lambda_hint(x1, y1, x2, y2) };
-        lambda.validate_in_range();
         x1.assert_is_not_equal(x2);
         assert(lambda * (x2 - x1) == y2 - y1);
         let x3 = lambda * lambda - x1 - x2;

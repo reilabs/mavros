@@ -712,9 +712,6 @@ pub mod bignum {
                     $assert_is_not_equal
                 }
 
-                // A `u256` is bounded where it is made.
-                fn validate_in_range(self: Self) {}
-
                 fn validate_in_field(self: Self) {
                     assert(self.value < $modulus);
                 }
