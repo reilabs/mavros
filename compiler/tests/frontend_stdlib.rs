@@ -325,3 +325,47 @@ fn decompositions_past_the_element_are_zero_padded() {
         }
     }
 }
+
+/// `BigNum::validate_in_field` takes the element below its modulus and refuses the modulus and
+/// what is above it, witnessed or pure, on every field.
+#[test]
+fn an_element_is_in_its_field_below_the_modulus_alone() {
+    for (element, modulus) in [
+        (
+            "Secp256k1_Fq",
+            "fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f",
+        ),
+        (
+            "Secp256r1_Fr",
+            "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+        ),
+    ] {
+        let modulus = num_bigint::BigUint::parse_bytes(modulus.as_bytes(), 16).unwrap();
+        let top = (num_bigint::BigUint::from(1u8) << 256) - 1u8;
+        let source = format!(
+            "use std::mavros::vendor::bignum::BigNum;
+            use std::mavros::vendor::bignum_wide::{element};
+
+            fn main(x: [u8; 32]) -> pub bool {{
+                {element}::from_be_bytes(x).validate_in_field();
+                true
+            }}"
+        );
+        for source in common::in_both_modes(&source) {
+            mavros_artifacts::for_each_field!(|F| {
+                let mut compiled = common::compile::<F>(&source);
+                // Every value here has its top bit set, so 32 bytes.
+                let mut validate = |value: &num_bigint::BigUint| {
+                    let inputs = format!("x = {:?}\nreturn = true\n", value.to_bytes_be());
+                    let (params, declared_return) = compiled.inputs(&inputs);
+                    compiled.run(&params, declared_return.as_ref())
+                };
+                validate(&(&modulus - 1u8))
+                    .unwrap_or_else(|error| panic!("{:?} {element}: {error}", F::ID));
+                for refused in [&modulus, &top] {
+                    assert!(validate(refused).is_err(), "{:?} {element}", F::ID);
+                }
+            });
+        }
+    }
+}

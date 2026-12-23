@@ -439,6 +439,10 @@ impl Debug for Project {
     }
 }
 
+/// Dishonest provers against the wide bignum of the standard library embedded above.
+#[cfg(test)]
+mod bignum_wide_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
