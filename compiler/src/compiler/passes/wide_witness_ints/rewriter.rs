@@ -38,6 +38,7 @@ mod identity;
 mod lower;
 mod modular_expression;
 mod product;
+mod shape;
 mod shift;
 mod sign;
 mod spread;
@@ -48,6 +49,7 @@ pub(super) use identity::IdentityShape;
 #[cfg(test)]
 pub(super) use product::division_carries;
 pub(super) use product::multiplied;
+pub(super) use shape::DefermentInfo;
 /// One instruction's worth of rewriting, plus the minting the gadgets need.
 struct Rewriter<'a, 'e> {
     emitter: &'a mut HLBlockEmitter<'e>,
@@ -81,8 +83,15 @@ struct Rewriter<'a, 'e> {
 
     /// Where each global's slots moved to.
     globals: &'a Globals,
+
+    /// Information anaylsed regarding deferent of normalising integers.
+    deferment_info: &'a DefermentInfo,
+
+    /// Each deferred value's limbs as field elements, each with whether it is witnessed.
+    combinations: &'a mut HashMap<ValueId, Vec<(ValueId, bool)>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn rewrite_function(
     ssa: &mut HLSSA,
     fid: FunctionId,
@@ -91,6 +100,7 @@ pub(super) fn rewrite_function(
     type_info: &TypeInfo,
     limb_config: &LimbConfig,
     globals: &Globals,
+    shapes: &DefermentInfo,
 ) {
     let mut function = ssa.take_function(fid);
     let fti = type_info.get_function(fid);
@@ -103,6 +113,7 @@ pub(super) fn rewrite_function(
     }
 
     let mut known = HashMap::default();
+    let mut combinations = HashMap::default();
     for bid in reachable {
         let block = function.get_block_mut(*bid);
 
@@ -142,6 +153,8 @@ pub(super) fn rewrite_function(
                 read_limbs: &mut read_limbs,
                 known: &mut known,
                 globals,
+                deferment_info: shapes,
+                combinations: &mut combinations,
             };
             rewriter.lower(instr.as_ref());
             current = emitter.block_id();
@@ -351,6 +364,8 @@ impl<'a, 'e> Rewriter<'a, 'e> {
             read_limbs,
             known,
             globals,
+            deferment_info,
+            combinations,
         } = self;
         emitter.build_counted_loop(count, state, |emitter, index, state| {
             let mut rewriter = Rewriter {
@@ -364,6 +379,8 @@ impl<'a, 'e> Rewriter<'a, 'e> {
                 read_limbs,
                 known,
                 globals,
+                deferment_info,
+                combinations,
             };
             body(&mut rewriter, index, state)
         })

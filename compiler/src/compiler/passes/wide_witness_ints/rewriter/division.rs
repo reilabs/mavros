@@ -292,22 +292,18 @@ impl Rewriter<'_, '_> {
         widths: &[usize],
         max: &BigUint,
     ) -> Factor {
+        let layout = LimbLayout::new(bits, self.limb_bits());
+        let ranges = LimbRange::below(max, layout);
         let mut limbs = Vec::with_capacity(widths.len());
-        let mut ranges = Vec::with_capacity(widths.len());
-        for (index, width) in widths.iter().enumerate() {
-            let low = index * self.limb_bits();
-            let checked = ((max >> low).bits() as usize).min(*width);
+        for (index, (width, range)) in widths.iter().zip(&ranges).enumerate() {
+            let checked = range.max.bits() as usize;
             if checked == 0 {
                 limbs.push(Limb::Constant(IntBits::zero(*width)));
-                ranges.push(LimbRange::point(BigInt::zero()));
                 continue;
             }
-
             let (limb, _) = self.witness_limb(hint, bits, index, *width, checked);
             limbs.push(Limb::Value(limb));
-            ranges.push(LimbRange::full(checked));
         }
-        let layout = LimbLayout::new(bits, self.limb_bits());
         Factor::new(layout, limbs, true, None).with_ranges(ranges)
     }
 
@@ -331,6 +327,7 @@ impl Rewriter<'_, '_> {
             Limb::Value(limb) => self.cast(*limb, CastTarget::Field),
             // A witness limb is never wider than the host word, so its pattern is one host limb.
             Limb::Constant(pattern) => self.field_const(self.field().constant(pattern.limbs()[0])),
+            Limb::Combination(limb, _) => *limb,
         }
     }
 
@@ -341,6 +338,9 @@ impl Rewriter<'_, '_> {
             .map(|limb| match limb {
                 Limb::Value(limb) => (*limb, factor.is_witnessed),
                 Limb::Constant(pattern) => (self.int_const(pattern.clone()), false),
+                Limb::Combination(..) => {
+                    ice_unreachable!("the carry chain reads only limbs within their width")
+                }
             })
             .collect()
     }

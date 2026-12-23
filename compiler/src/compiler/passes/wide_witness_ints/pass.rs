@@ -1,5 +1,8 @@
 use super::{
-    globals::Globals, limb_config::LimbConfig, plan::plan_function, rewriter::rewrite_function,
+    globals::Globals,
+    limb_config::LimbConfig,
+    plan::plan_function,
+    rewriter::{DefermentInfo, rewrite_function},
 };
 use crate::compiler::{
     analysis::{flow_analysis::FlowAnalysis, types::TypeInfo},
@@ -80,6 +83,7 @@ impl Pass for WideWitnessInts {
             {
                 continue;
             }
+            let shapes = DefermentInfo::of(ssa, fid, &reachable, type_info, limb_config);
             rewrite_function(
                 ssa,
                 fid,
@@ -88,6 +92,7 @@ impl Pass for WideWitnessInts {
                 type_info,
                 limb_config,
                 &globals,
+                &shapes,
             );
         }
         Ok(())

@@ -7,7 +7,8 @@
 //! points `0, ±1, ±2, …`.
 use super::super::Rewriter;
 use super::{
-    Factor, IdentityTemplate, Limb, LimbLayout, Polarity, PolynomialIdentity, Target, Term,
+    Factor, IdentityTemplate, Limb, LimbLayout, LimbRange, Polarity, PolynomialIdentity, Target,
+    Term,
 };
 use crate::compiler::{
     analysis::click_cooper::lattice::eval_binary,
@@ -20,8 +21,8 @@ use crate::compiler::{
     },
 };
 use mavros_int_semantics::IntBits;
-use num_bigint::BigUint;
-use num_traits::One;
+use num_bigint::{BigInt, BigUint};
+use num_traits::{One, Zero};
 
 /// A point a row is checked at.
 #[derive(Clone, Copy)]
@@ -101,12 +102,7 @@ impl Rewriter<'_, '_> {
         if let Some(constant) = self.ssa().get_const(value)
             && let Constant::Int(pattern) = constant.as_ref()
         {
-            let limbs = (0..layout.num_limbs())
-                .map(|index| {
-                    Limb::Constant(pattern.bit_range(layout.place(index), layout.width(index)))
-                })
-                .collect();
-            return Factor::new(layout, limbs, false, None);
+            return Factor::constant(layout, pattern);
         }
 
         let limbs = self
@@ -119,6 +115,39 @@ impl Rewriter<'_, '_> {
             })
             .collect();
         Factor::new(layout, limbs, self.is_witness(value), None)
+    }
+
+    /// An operand as a [`Factor`]: its field combinations, with the ranges the shape analysis gave
+    /// them, where it is deferred and `combinations` says to read them; [`Self::factor`] otherwise,
+    /// with its known ranges where the shape analysis admitted the consumer over them.
+    pub(in super::super) fn operand_factor(
+        &mut self,
+        value: ValueId,
+        bits: usize,
+        combinations: bool,
+    ) -> Factor {
+        let Some(ranges) = self
+            .deferment_info
+            .deferred_ranges(value)
+            .filter(|_| combinations)
+        else {
+            let factor = self.factor(value, bits);
+            return match self
+                .deferment_info
+                .canonical_ranges(value)
+                .filter(|_| combinations)
+            {
+                Some(known) => factor.with_ranges(known.to_vec()),
+                None => factor,
+            };
+        };
+        let ranges = ranges.to_vec();
+        let layout = LimbLayout::new(bits, self.limb_bits());
+        let limbs = self.combinations[&value]
+            .iter()
+            .map(|&(limb, witnessed)| Limb::Combination(limb, witnessed))
+            .collect();
+        Factor::new(layout, limbs, true, None).with_ranges(ranges)
     }
 
     /// Witnesses and checks `identity`, returning the answer's limbs. These are empty unless the
@@ -593,7 +622,12 @@ impl Rewriter<'_, '_> {
     }
 
     /// `lhs op rhs`, emitted as a compile-time constant if possible
-    fn field_op(&mut self, op: BinaryArithOpKind, lhs: ValueId, rhs: ValueId) -> ValueId {
+    pub(in super::super) fn field_op(
+        &mut self,
+        op: BinaryArithOpKind,
+        lhs: ValueId,
+        rhs: ValueId,
+    ) -> ValueId {
         if let (Some(lhs), Some(rhs)) = (self.ssa().get_const(lhs), self.ssa().get_const(rhs))
             && let Some(folded) = eval_binary(op, &lhs, &rhs, self.field())
         {
@@ -659,8 +693,44 @@ impl Rewriter<'_, '_> {
                 CastTarget::Int(bits) => self.int_const(pattern.cast(*bits)),
                 _ => ice_unreachable!("a pure limb is a field element or an integer"),
             },
+            Limb::Combination(value, witnessed) => {
+                let pure = self.pure_of(*value, *witnessed);
+                match hint_type {
+                    CastTarget::Field => pure,
+                    CastTarget::Int(bits) => self.signed_shadow(pure, &factor.ranges[limb], *bits),
+                    _ => ice_unreachable!("a pure limb is a field element or an integer"),
+                }
+            }
         };
         self.sub_offset(factor, limb, value, hint_type)
+    }
+
+    /// A pure field element standing for an integer in `range`, as that integer in `bits`-wide
+    /// two's complement.
+    ///
+    /// The element is raised by `lift` so that it stands for a non-negative integer, which reads
+    /// it as one, and lowered again in the integer.
+    fn signed_shadow(&mut self, pure: ValueId, range: &LimbRange, bits: usize) -> ValueId {
+        let lift = (-&range.min).max(BigInt::zero());
+        let lift = lift.to_biguint().expect("not negative");
+        let span = ((&range.max + BigInt::from(lift.clone())).bits() as usize).max(1);
+        assert!(
+            span <= bits,
+            "ICE: a limb ranging over {range:?} has no {bits}-bit two's complement shadow"
+        );
+        let raised = if lift.is_zero() {
+            pure
+        } else {
+            let lift = self.limb_const(&IntBits::from_biguint(lift.bits() as usize, &lift));
+            self.bin(BinaryArithOpKind::UAdd, pure, lift)
+        };
+        let narrow = self.cast(raised, CastTarget::Int(span));
+        let shadow = self.cast(narrow, CastTarget::Int(bits));
+        if lift.is_zero() {
+            return shadow;
+        }
+        let lift = self.int_const(IntBits::from_biguint(bits, &lift));
+        self.bin(BinaryArithOpKind::USub, shadow, lift)
     }
 
     /// `value`, limb `limb` of `factor` as `target`, less the limb's offset where it has one.
