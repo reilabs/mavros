@@ -19,6 +19,7 @@ use crate::{
     },
     forgery::{self, replace_hints},
 };
+use crate::compiler::util::biguint_of_limbs;
 
 pub(super) fn bn254() -> FieldConfig {
     FieldConfig::bn254()
@@ -126,6 +127,57 @@ pub(super) fn operation_with(
             rhs,
         });
         block.terminate_return(vec![result]);
+    });
+    ssa
+}
+
+/// `main(x, y) -> Field`:
+/// 1. `x` and `y` are `WitnessOf<int(half)>`, or fields cast to `int(half)` where `from_fields`.
+/// 2. `a = c − (x as int(bits))` and `d = c − (y as int(bits))`.
+/// 3. `p = a·d`, returned as a field.
+/// 4. Where given, assert `p == product` and `a == difference` as field elements.
+pub(super) fn program_multiplying_differences(
+    field: FieldConfig,
+    (half, bits): (usize, usize),
+    c: &BigUint,
+    from_fields: bool,
+    (product, difference): (Option<&BigUint>, Option<&BigUint>),
+) -> HLSSA {
+    let modulus = biguint_of_limbs(field.modulus_limbs());
+    let element = |value: &BigUint| {
+        field
+            .from_canonical_limbs(&(value % &modulus).to_u64_digits())
+            .expect("reduced")
+    };
+    let mut ssa = HLSSA::with_main(field, "main".to_string());
+    let main = ssa.get_unique_entrypoint_id();
+    HLSSABuilder::new(&mut ssa).modify_function(main, |builder| {
+        builder.function.add_return_type(Type::field());
+        let entry = builder.function.get_entry_id();
+        let mut emitter = builder
+            .block(entry)
+            .with_source_location(SourceLocation::synthetic("differences"));
+        let [a, d] = [(); 2].map(|_| {
+            let narrow = if from_fields {
+                let input = emitter.add_parameter(Type::field());
+                emitter.cast_to(CastTarget::Int(half), input)
+            } else {
+                emitter.add_parameter(Type::witness_of(Type::int(half)))
+            };
+            let wide = emitter.cast_to(CastTarget::Int(bits), narrow);
+            let c = emitter.int_const(IntBits::from_biguint(bits, c));
+            emitter.usub(c, wide)
+        });
+        let product_value = emitter.umul(a, d);
+        let result = emitter.cast_to(CastTarget::Field, product_value);
+        for (value, expected) in [(result, product), (a, difference)] {
+            if let Some(expected) = expected {
+                let value = emitter.cast_to(CastTarget::Field, value);
+                let expected = emitter.field_const(element(expected));
+                emitter.assert_eq(value, expected);
+            }
+        }
+        emitter.terminate_return(vec![result]);
     });
     ssa
 }

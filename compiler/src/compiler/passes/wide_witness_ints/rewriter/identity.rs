@@ -236,7 +236,7 @@ impl LimbLayout {
     }
 
     /// The number of limbs.
-    fn num_limbs(self) -> usize {
+    pub(super) fn num_limbs(self) -> usize {
         self.bits.div_ceil(self.low_limb_bits)
     }
 
@@ -290,7 +290,7 @@ impl Factor {
             .enumerate()
             .map(|(index, limb)| match limb {
                 Limb::Constant(pattern) => LimbRange::point(BigInt::from(BigUint::from(pattern))),
-                Limb::Value(_) => LimbRange::full(layout.width(index)),
+                Limb::Value(_) | Limb::Combination(..) => LimbRange::full(layout.width(index)),
             })
             .collect();
         Factor {
@@ -308,6 +308,16 @@ impl Factor {
             .map(|_| Limb::Value(ValueId(0)))
             .collect();
         Factor::new(layout, limbs, true, None)
+    }
+
+    /// A constant `pattern` cut as `layout`.
+    pub(super) fn constant(layout: LimbLayout, pattern: &IntBits) -> Self {
+        let limbs = (0..layout.num_limbs())
+            .map(|index| {
+                Limb::Constant(pattern.bit_range(layout.place(index), layout.width(index)))
+            })
+            .collect();
+        Factor::new(layout, limbs, false, None)
     }
 
     /// Set each limb in `ranges`.
@@ -382,6 +392,16 @@ impl LimbRange {
         }
     }
 
+    // Given to `max` value of the whole integer its `layout`, get the range for each limb.
+    pub(super) fn below(max: &BigUint, layout: LimbLayout) -> Vec<Self> {
+        (0..layout.num_limbs())
+            .map(|limb| {
+                let reached = (max >> layout.place(limb)).bits() as usize;
+                LimbRange::full(reached.min(layout.width(limb)))
+            })
+            .collect()
+    }
+
     /// A range containing a single `value`.
     pub(super) fn point(value: BigInt) -> Self {
         LimbRange {
@@ -396,7 +416,7 @@ impl LimbRange {
     }
 
     /// The range of a sum of two limb ranges.
-    fn plus(&self, other: &Self) -> Self {
+    pub(super) fn plus(&self, other: &Self) -> Self {
         LimbRange {
             min: &self.min + &other.min,
             max: &self.max + &other.max,
@@ -419,7 +439,7 @@ impl LimbRange {
 
     /// The range of its values with a given polarity.
     /// i.e unchanged if positive, negated if negative.
-    fn with_polarity(&self, polarity: Polarity) -> Self {
+    pub(super) fn with_polarity(&self, polarity: Polarity) -> Self {
         match polarity {
             Polarity::Positive => self.clone(),
             Polarity::Negative => LimbRange {
@@ -490,6 +510,9 @@ pub(super) enum Limb {
 
     /// A limb of a constant operand, interned only where the lowering reads it.
     Constant(IntBits),
+
+    /// A field combination of other limbs, and whether it is witnessed.
+    Combination(ValueId, bool),
 }
 
 /// How an identity is cut into blocks.
@@ -622,6 +645,14 @@ fn check_params(
     // Every carry is checked at one bit at least.
     let carry_bits = (max_carry.bits() as usize).max(1);
     let has_negative_carries = carries.iter().any(|carry| carry.min.is_negative());
+    // The pure side reads each coefficient as a two's complement integer of `hint_bits`.
+    let coefficient_bits = terms
+        .iter()
+        .flat_map(Term::factors)
+        .flat_map(Factor::coefficient_ranges)
+        .map(|range| range.magnitude().bits() as usize + 1)
+        .max()
+        .unwrap_or(0);
     let (carry_check_bits, carry_offset_bits, sign_bits) = if has_negative_carries {
         (carry_bits + 1, Some(carry_bits), 1)
     } else {
@@ -635,7 +666,8 @@ fn check_params(
             carry_offset_bits,
             group_size,
             t: target.layout().num_limbs(),
-            hint_bits: limb_bits + carry_bits.max(limb_bits + 1) + sign_bits,
+            hint_bits: (limb_bits + carry_bits.max(limb_bits + 1) + sign_bits)
+                .max(coefficient_bits),
         })
     } else {
         let group_size = injective_integer_width.saturating_sub(carry_check_bits) / limb_bits;
@@ -644,7 +676,7 @@ fn check_params(
             carry_offset_bits,
             group_size,
             t,
-            hint_bits: limb_bits + carry_bits.max(limb_bits) + sign_bits,
+            hint_bits: (limb_bits + carry_bits.max(limb_bits) + sign_bits).max(coefficient_bits),
         })
     }
 }

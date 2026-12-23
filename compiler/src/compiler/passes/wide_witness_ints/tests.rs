@@ -2,7 +2,7 @@ use super::{
     multi_cell_int_bits,
     test_utils::{
         FIELDS, bn254, constraints_run, emitted, guard_every_instruction, limbed_widths,
-        operation_with, run_pass,
+        operation_with, program_multiplying_differences, run_pass,
     },
     types::{limb_types, limb_widths},
 };
@@ -864,6 +864,42 @@ fn a_field_read_as_a_wide_integer_is_held_below_the_modulus() {
             );
         }
     }
+}
+
+/// Behavioral: a product of two deferred differences is witnessed honestly from their
+/// combinations.
+#[test]
+fn a_product_of_deferred_differences_holds_for_honest_values() {
+    mavros_artifacts::for_each_field!(|F| check_deferred_differences::<F>());
+}
+
+fn check_deferred_differences<F: MavrosField>() {
+    let field = F::CONFIG;
+    let id = field.id();
+    let half = limbed_widths(field)[0];
+    let widths = (half, 2 * half + 1);
+    let (x, y) = (3u128, 5u128);
+    let accepts = |c: &BigUint, checked: (Option<&BigUint>, Option<&BigUint>)| {
+        let ssa = program_multiplying_differences(field, widths, c, true, checked);
+        let input = |value: u128| InputValueOrdered::Field(F::from_element(field.constant(value)));
+        forgery::accepts_the_forgery::<F>(ssa, &[input(x), input(y)], |_| {})
+    };
+
+    let c = BigUint::one() << half;
+    let a = &c - x;
+    let product = &a * (&c - y);
+    assert!(
+        accepts(&c, (Some(&product), None)),
+        "{id:?}: the product of deferred differences is refused"
+    );
+    assert!(
+        accepts(&c, (Some(&product), Some(&a))),
+        "{id:?}: the product beside a twin is refused"
+    );
+    assert!(
+        !accepts(&BigUint::from(4u8), (None, None)),
+        "{id:?}: 4 − 5 is accepted"
+    );
 }
 
 /// Behavioral: the limbs of `v + p` sum to the element `v` and fit their range checks, so a

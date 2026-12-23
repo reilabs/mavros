@@ -148,13 +148,23 @@
 //! it. A right shift by any other amount is the unsigned one between two complements by the
 //! operand's sign.
 //!
+//! # Deferred Sums
+//!
+//! An unguarded sum or difference whose limbs' ranges prove it cannot overflow is not normalised:
+//! each limb is a field combination of its operands', with a signed range the shape analysis
+//! ([`rewriter::WideIntegerShapes`]) tracks. A product reads such an operand's
+//! combinations directly where its identity holds over their ranges. Any other use reads a twin
+//! of the combination, which is a canonical representation pinned to the unnormalised value with the
+//! relation unnormalised.1 = canonical.
+//!
 //! # Strategy
 //!
 //! Types come from a single [`TypeInfo`] snapshot of the original, type-consistent IR and are never
 //! recomputed mid-pass. Each function is handled in two phases, as `elide_tuples` does for tuples:
 //!
 //! 1. **Plan:** build a `value_map: ValueId -> Vec<ValueId>` from every value to its limbs. A value
-//!    with no wide witness integer in its type maps to itself, so nothing narrow is churned.
+//!    with no wide witness integer in its type maps to itself, so nothing narrow is churned. The
+//!    shape analysis then picks the deferred sums, the products that read them, and their twins.
 //! 2. **Rewrite:** flatten returns, block parameters, instructions and terminators through that
 //!    map, emitting the gadgets above where an instruction does more than move limbs.
 

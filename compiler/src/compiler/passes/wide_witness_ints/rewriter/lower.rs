@@ -20,7 +20,7 @@ use num_bigint::BigUint;
 impl Rewriter<'_, '_> {
     /// Rewrite one instruction into the limb-wise instructions that replace it.
     pub(super) fn lower(&mut self, op: &OpCode) {
-        if self.lower_global(op) {
+        if self.lower_global(op) || self.lower_deferred(op) {
             return;
         }
         if self.lower_through_chain(op)
