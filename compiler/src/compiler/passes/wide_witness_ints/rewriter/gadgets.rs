@@ -130,7 +130,7 @@ impl Rewriter<'_, '_> {
         self.relabel(sum, bits)
     }
 
-    /// Pure limbs shifted into place and or-ed together, as one pure value of `bits`.
+    /// Pure limbs shifted into place and summed in two's complement, as one pure value of `bits`.
     ///
     /// The **pure** counterpart of [`Self::recombine`], which sums field elements and so wraps once
     /// the value passes the modulus. This is integer arithmetic at the value's width, which both
@@ -149,7 +149,7 @@ impl Rewriter<'_, '_> {
             };
             sum = Some(match sum {
                 None => placed,
-                Some(acc) => self.bin(BinaryArithOpKind::Or, acc, placed),
+                Some(acc) => self.bin(BinaryArithOpKind::UAdd, acc, placed),
             });
         }
         sum.expect("an integer has at least one limb")

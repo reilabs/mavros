@@ -3,6 +3,7 @@ use mavros_int_semantics::IntBits;
 use num_bigint::{BigInt, BigUint};
 use num_traits::{One, Zero};
 
+use crate::compiler::util::biguint_of_limbs;
 use crate::{
     collections::{HashMap, HashSet},
     compiler::{
@@ -19,7 +20,6 @@ use crate::{
     },
     forgery::{self, replace_hints},
 };
-use crate::compiler::util::biguint_of_limbs;
 
 pub(super) fn bn254() -> FieldConfig {
     FieldConfig::bn254()
@@ -176,6 +176,53 @@ pub(super) fn program_multiplying_differences(
                 let expected = emitter.field_const(element(expected));
                 emitter.assert_eq(value, expected);
             }
+        }
+        emitter.terminate_return(vec![result]);
+    });
+    ssa
+}
+
+/// `main(x, y) -> Field`:
+/// 1. `x` and `y` are `WitnessOf<int(half)>`, or fields cast to `int(half)`.
+/// 2. `r = ((x as int(bits)) + 2p − (y as int(bits))) % p`.
+/// 3. Where given, assert `r == remainder` as field elements.
+pub(super) fn program_reducing_difference(
+    field: FieldConfig,
+    (half, bits): (usize, usize),
+    p: &BigUint,
+    from_fields: bool,
+    remainder: Option<&BigUint>,
+) -> HLSSA {
+    let mut ssa = HLSSA::with_main(field, "main".to_string());
+    let main = ssa.get_unique_entrypoint_id();
+    HLSSABuilder::new(&mut ssa).modify_function(main, |builder| {
+        builder.function.add_return_type(Type::field());
+        let entry = builder.function.get_entry_id();
+        let mut emitter = builder
+            .block(entry)
+            .with_source_location(SourceLocation::synthetic("reduced"));
+        let [x, y] = [(); 2].map(|_| {
+            let narrow = if from_fields {
+                let input = emitter.add_parameter(Type::field());
+                emitter.cast_to(CastTarget::Int(half), input)
+            } else {
+                emitter.add_parameter(Type::witness_of(Type::int(half)))
+            };
+            emitter.cast_to(CastTarget::Int(bits), narrow)
+        });
+        let twice = emitter.int_const(IntBits::from_biguint(bits, &(p * 2u8)));
+        let modulus = emitter.int_const(IntBits::from_biguint(bits, p));
+        let raised = emitter.uadd(x, twice);
+        let difference = emitter.usub(raised, y);
+        let reduced = emitter.urem(difference, modulus);
+        let result = emitter.cast_to(CastTarget::Field, reduced);
+        if let Some(remainder) = remainder {
+            let modulus = biguint_of_limbs(field.modulus_limbs());
+            let expected = field
+                .from_canonical_limbs(&(remainder % &modulus).to_u64_digits())
+                .expect("reduced");
+            let expected = emitter.field_const(expected);
+            emitter.assert_eq(result, expected);
         }
         emitter.terminate_return(vec![result]);
     });

@@ -2,7 +2,7 @@ use super::{
     multi_cell_int_bits,
     test_utils::{
         FIELDS, bn254, constraints_run, emitted, guard_every_instruction, limbed_widths,
-        operation_with, program_multiplying_differences, run_pass,
+        operation_with, program_multiplying_differences, program_reducing_difference, run_pass,
     },
     types::{limb_types, limb_widths},
 };
@@ -899,6 +899,28 @@ fn check_deferred_differences<F: MavrosField>() {
     assert!(
         !accepts(&BigUint::from(4u8), (None, None)),
         "{id:?}: 4 − 5 is accepted"
+    );
+}
+
+/// Behavioral: `((x + 2p) − y) % p` where the dividend is a deferred sum, is
+/// witnessed honestly from them on every field.
+#[test]
+fn a_division_of_a_deferred_dividend_holds_for_honest_values() {
+    mavros_artifacts::for_each_field!(|F| check_deferred_dividend::<F>());
+}
+
+fn check_deferred_dividend<F: MavrosField>() {
+    let field = F::CONFIG;
+    let id = field.id();
+    let half = limbed_widths(field)[0];
+    let p = (BigUint::one() << half) - 1u8;
+    let (x, y) = (3u128, 5u128);
+    let remainder = (&p * 2u8 + x - y) % &p;
+    let ssa = program_reducing_difference(field, (half, half + 2), &p, true, Some(&remainder));
+    let input = |value: u128| InputValueOrdered::Field(F::from_element(field.constant(value)));
+    assert!(
+        forgery::accepts_the_forgery::<F>(ssa, &[input(x), input(y)], |_| {}),
+        "{id:?}: the remainder of a deferred dividend is refused"
     );
 }
 

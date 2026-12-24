@@ -28,7 +28,7 @@ pub(super) trait IdentityTemplate: Copy + Debug + Sync {
     type Factors<'a>;
 
     /// Its terms over `factors`, and the target they are held to.
-    fn terms<'a>(factors: Self::Factors<'a>) -> (Vec<Term<'a>>, Option<Target<'a>>);
+    fn terms<'a>(factors: Self::Factors<'a>) -> (Vec<Term<'a>>, Option<Target>);
 
     /// Its layout at its largest, or [`None`] where the field cannot hold it.
     fn largest_layout(self, bits: usize, limb_bits: usize, injective: usize)
@@ -55,15 +55,10 @@ pub(super) trait IdentityTemplate: Copy + Debug + Sync {
 ///
 /// A factor's known-zero limbs are zero coefficients, so they lower its degree, and with it the
 /// number of points `F` is evaluated at.
-fn degree_of(
-    terms: &[Term<'_>],
-    target: Option<Target<'_>>,
-    num_committed_carries: usize,
-) -> usize {
+fn degree_of(terms: &[Term<'_>], target: Option<Target>, num_committed_carries: usize) -> usize {
     let target = match target {
         Some(Target::Witnessed(layout)) => layout.num_limbs().checked_sub(1),
-        Some(Target::Given(given)) => given.degree(),
-        None => None,
+        Some(Target::Zero(_)) | None => None,
     };
     let carries = (num_committed_carries > 0).then_some(num_committed_carries);
     terms
@@ -85,7 +80,7 @@ pub(super) struct PolynomialIdentity<'a> {
 
     /// What a polynomial identity solves for: e.g C(x) when the identity of the `A(x)B(x) - C(x) = 0`;
     /// or [`None`] where every term of the polynomial is given, and the identity can be of any shape.
-    pub(super) target: Option<Target<'a>>,
+    pub(super) target: Option<Target>,
 
     /// How the carry chain is represented in R1CS.
     layout: ChainLayout,
@@ -100,7 +95,7 @@ impl PolynomialIdentity<'_> {
     pub(super) fn carry_chain_len(&self) -> usize {
         let target_limbs = match self.target {
             Some(Target::Witnessed(answer)) => answer.num_limbs(),
-            Some(Target::Given(_)) | None => 0,
+            Some(Target::Zero(_)) | None => 0,
         };
         self.num_committed_carries().max(target_limbs)
     }
@@ -197,22 +192,21 @@ impl Polarity {
     }
 }
 
-/// What a checked polynomial is held to: a value it witnesses, or a given factor.
+/// The layout a checked polynomial is held within.
 #[derive(Clone, Copy)]
-pub(super) enum Target<'a> {
-    /// A value the carry chain witnesses.
+pub(super) enum Target {
+    /// The low limbs of the terms' sum, which the carry chain witnesses.
     Witnessed(LimbLayout),
 
-    /// A given factor, held to the columns by the polynomial.
-    Given(&'a Factor),
+    /// The terms sum to zero within the layout.
+    Zero(LimbLayout),
 }
 
-impl Target<'_> {
+impl Target {
     /// How the value the identity is held to is cut into limbs.
     fn layout(&self) -> LimbLayout {
         match *self {
-            Target::Witnessed(layout) => layout,
-            Target::Given(factor) => factor.layout,
+            Target::Witnessed(layout) | Target::Zero(layout) => layout,
         }
     }
 }
@@ -456,7 +450,7 @@ impl LimbRange {
 }
 
 /// The range of each column of `Σ ±terms − C`, where `C` is `target`.
-fn column_ranges(terms: &[Term<'_>], target: Option<Target<'_>>) -> Vec<LimbRange> {
+fn column_ranges(terms: &[Term<'_>], target: Option<Target>) -> Vec<LimbRange> {
     let mut columns: Vec<LimbRange> = Vec::new();
     let mut add = |column: usize, range: LimbRange| {
         if columns.len() <= column {
@@ -478,8 +472,7 @@ fn column_ranges(terms: &[Term<'_>], target: Option<Target<'_>>) -> Vec<LimbRang
         Some(Target::Witnessed(layout)) => (0..layout.num_limbs())
             .map(|limb| LimbRange::full(layout.width(limb)))
             .collect(),
-        Some(Target::Given(given)) => given.coefficient_ranges(),
-        None => Vec::new(),
+        Some(Target::Zero(_)) | None => Vec::new(),
     };
     for (column, limb) in answer.into_iter().enumerate() {
         add(column, limb.with_polarity(Polarity::Negative));
@@ -549,7 +542,7 @@ pub(super) struct Block {
 /// The layout of the identity of `terms` held to `target`; or [`None`] where it is inadmissible.
 fn chain_layout(
     terms: &[Term<'_>],
-    target: Option<Target<'_>>,
+    target: Option<Target>,
     injective: usize,
 ) -> Option<ChainLayout> {
     let params = check_params(terms, target, injective)?;
@@ -605,7 +598,7 @@ struct CheckParams {
 /// What the identity of `terms` held to `target` is checked with.
 fn check_params(
     terms: &[Term<'_>],
-    target: Option<Target<'_>>,
+    target: Option<Target>,
     injective_integer_width: usize,
 ) -> Option<CheckParams> {
     let limb_bits = terms
