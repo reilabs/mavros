@@ -1,8 +1,8 @@
 // The packed spread implementation requires more than 64 bits of field headroom.
 // The portable implementation uses u32 operations and explicit wrapping addition instead.
-#[field(bn254)]
+#[field(not(goldilocks))]
 mod bn254;
-#[field(not(bn254))]
+#[field(goldilocks)]
 mod portable;
 
 global K: [u32; 64] = [
@@ -16,12 +16,12 @@ global K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-#[field(bn254)]
+#[field(not(goldilocks))]
 pub fn sha256_compression(msg_block: [u32; 16], state: [u32; 8]) -> [u32; 8] {
     bn254::sha256_compression(msg_block, state)
 }
 
-#[field(not(bn254))]
+#[field(goldilocks)]
 pub fn sha256_compression(msg_block: [u32; 16], state: [u32; 8]) -> [u32; 8] {
     portable::sha256_compression(msg_block, state)
 }
