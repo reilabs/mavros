@@ -16,7 +16,6 @@ use mavros_compiler::compiler::ssa::{
     },
 };
 use mavros_compiler::compiler::util::biguint_of_limbs;
-use mavros_compiler::driver::Error as DriverError;
 use mavros_int_semantics::{CmpOp, IntBits, IntOp, corners};
 use num_bigint::BigUint;
 
@@ -435,30 +434,64 @@ fn a_field_element_decomposes_into_its_32_bytes() {
     }
 }
 
-/// An element has 255 bits, so a witnessed decomposition into 256 bits does not fit. With no
-/// branch around it, every run reaches it and fails, so the program is unsatisfiable. 32 bytes
-/// hold 256 bits, so the byte decomposition first runs out at 33.
+/// An element has 255 bits in 32 bytes. A witnessed decomposition into more digits holds the
+/// element's own and zeroes past them, in either order, and the zeroes are constrained. 32 bytes
+/// hold 256 bits, so the byte decomposition is first padded at 33.
 #[test]
-fn a_decomposition_wider_than_the_element_is_unsatisfiable_on_bls12_381() {
-    let bits = main_program(
-        FieldConfig::bls12_381(),
-        &[Type::field()],
-        &[Type::int(1).array_of(256)],
-        |e, p| vec![e.to_bits(p[0], Endianness::Little, 256)],
-    );
-    let bytes = main_program(
-        FieldConfig::bls12_381(),
-        &[Type::field()],
-        &[Type::int(8).array_of(33)],
-        |e, p| vec![e.to_radix(p[0], Radix::Bytes, Endianness::Little, 33)],
-    );
-    for (ssa, what) in [(bits, "256 bits"), (bytes, "33 bytes")] {
-        let Err(error) = Compiled::<Bls12_381>::compile(ssa) else {
-            panic!("a decomposition into {what} compiled");
-        };
-        assert!(
-            matches!(error, DriverError::UnsatisfiableProgram(_)),
-            "{what}: {error}"
-        );
+fn a_decomposition_wider_than_the_element_is_zero_padded_on_bls12_381() {
+    // (bytes rather than bits, digits)
+    for (bytes, digits) in [(false, 256usize), (false, 300), (true, 33), (true, 40)] {
+        let digit_bits = if bytes { 8 } else { 1 };
+        for endianness in [Endianness::Little, Endianness::Big] {
+            let compiled = compile(
+                &[Type::field()],
+                &[Type::int(digit_bits).array_of(digits)],
+                |e, p| {
+                    vec![if bytes {
+                        e.to_radix(p[0], Radix::Bytes, endianness, digits)
+                    } else {
+                        e.to_bits(p[0], endianness, digits)
+                    }]
+                },
+            );
+            let what = format!(
+                "{digits} {endianness:?} {}",
+                if bytes { "bytes" } else { "bits" }
+            );
+            // The digit past the element's own that is furthest from them.
+            let padding = match endianness {
+                Endianness::Little => digits - 1,
+                Endianness::Big => 0,
+            };
+            for &a in &operands() {
+                let digit = |index: usize| {
+                    let position = match endianness {
+                        Endianness::Little => index,
+                        Endianness::Big => digits - 1 - index,
+                    };
+                    let shift = digit_bits * position;
+                    let own = if shift < 256 {
+                        (a.value()[shift / 64] >> (shift % 64)) & ((1u64 << digit_bits) - 1)
+                    } else {
+                        0
+                    };
+                    Bls12_381::from(own)
+                };
+                let mut block = vec![input(a)];
+                block.extend((0..digits).map(|index| input(digit(index))));
+                for verdict in on_both_lanes(&compiled, &block) {
+                    assert!(verdict.is_accepted(), "{a} to {what}: {verdict:?}");
+                }
+
+                let mut wrong = block.clone();
+                wrong[1 + padding] = input(Bls12_381::ONE);
+                for verdict in on_both_lanes(&compiled, &wrong) {
+                    assert!(
+                        !verdict.is_accepted(),
+                        "{a} to {what} accepted a set digit past the element: {verdict:?}"
+                    );
+                }
+            }
+        }
     }
 }

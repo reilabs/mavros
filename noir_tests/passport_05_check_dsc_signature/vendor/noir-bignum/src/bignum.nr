@@ -69,7 +69,7 @@ pub comptime fn derive_bignum(
     quote {
 
         // implement BigNum for BigNum 
-        impl $crate::BigNum for $typ {
+        impl $crate::bignum::BigNum for $typ {
             let N: u32 = $N; 
             let MOD_BITS: u32 = $MOD_BITS;
             
