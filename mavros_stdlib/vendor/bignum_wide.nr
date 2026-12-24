@@ -512,6 +512,14 @@ pub mod fns {
         linear_flags: [bool; ADD_N],
         modulus: u256,
     ) {
+        // The quotient is witnessed raised by 2^264. A product of two elements is below 2^512 and
+        // below four times the modulus squared, so the raise covers 127 negated products for any
+        // modulus.
+        static_assert(
+            NUM_PRODUCTS * LHS_N * RHS_N < 128,
+            "The expression has too many products for the quotient's raise",
+        );
+
         if is_unconstrained() {
             // Integers are checked as they are
             let total = quadratic_expression(
