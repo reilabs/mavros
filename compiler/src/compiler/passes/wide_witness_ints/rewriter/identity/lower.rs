@@ -43,11 +43,12 @@ struct LoweredIdentity<'r> {
 /// The forms an identity's guard takes.
 #[derive(Clone, Copy)]
 struct IdentityFlags {
-    /// The guard on the range checks and on the pure side's columns. [`None`] for a
-    /// [`Target::Given`] identity: its witnesses are already zero where the guard is off, so its
-    /// checks hold unguarded.
+    /// The guard on the range checks. [`None`] for a [`Target::Zero`] identity: its witnesses
+    /// are already zero where the guard is off, so its checks hold unguarded.
     range_check_guard: Option<ValueId>,
-    /// The guard as a field element, scaling the gated terms and a given target's limbs.
+    /// The guard on the pure side at the hint width, scaling its columns.
+    pure_guard: Option<ValueId>,
+    /// The guard as a field element, scaling the gated terms.
     answer_flag: Option<ValueId>,
 }
 
@@ -55,24 +56,17 @@ impl IdentityFlags {
     fn new(
         rewriter: &mut Rewriter<'_, '_>,
         guard: Option<ValueId>,
-        target: Option<Target<'_>>,
+        target: Option<Target>,
+        hint: CastTarget,
     ) -> Self {
         Self {
-            range_check_guard: guard.filter(|_| !matches!(target, Some(Target::Given(_)))),
+            range_check_guard: guard.filter(|_| !matches!(target, Some(Target::Zero(_)))),
+            pure_guard: guard.map(|condition| {
+                let pure = rewriter.pure_of(condition, rewriter.is_witness(condition));
+                rewriter.cast(pure, hint)
+            }),
             answer_flag: guard.map(|condition| rewriter.cast(condition, CastTarget::Field)),
         }
-    }
-
-    /// The range check guard on the pure side at `hint`.
-    fn pure_range_check_guard(
-        &self,
-        rewriter: &mut Rewriter<'_, '_>,
-        hint: CastTarget,
-    ) -> Option<ValueId> {
-        self.range_check_guard.map(|condition| {
-            let pure = rewriter.pure_of(condition, rewriter.is_witness(condition));
-            rewriter.cast(pure, hint)
-        })
     }
 }
 
@@ -159,11 +153,10 @@ impl Rewriter<'_, '_> {
     ) -> Vec<ValueId> {
         let terms = &identity.terms[..];
         let hint_type = CastTarget::Int(identity.hint_bits());
-        let flags = IdentityFlags::new(self, guard, identity.target);
-        let pure_range_check_guard = flags.pure_range_check_guard(self, hint_type);
+        let flags = IdentityFlags::new(self, guard, identity.target, hint_type);
 
         let (witnessed_answer, carries) =
-            self.witness_columns(identity, flags.range_check_guard, pure_range_check_guard);
+            self.witness_columns(identity, flags.range_check_guard, flags.pure_guard);
 
         let rows_are_linear = !terms.iter().any(Term::is_witness_product);
         let (flag, row_guard) = match rows_are_linear {
@@ -171,7 +164,7 @@ impl Rewriter<'_, '_> {
             false => (flags.answer_flag, None),
         };
 
-        let answer_as_felts = self.answer_as_felts(identity.target, &witnessed_answer, flag);
+        let answer_as_felts = self.answer_as_felts(identity.target, &witnessed_answer);
 
         self.check_block_carries(identity, &carries, flags.range_check_guard);
         let terms_as_felts = self.terms_as_felts(&identity, flag);
@@ -181,7 +174,7 @@ impl Rewriter<'_, '_> {
             carries: &carries,
             answer: &answer_as_felts,
             guard: row_guard,
-            pure_guard: pure_range_check_guard,
+            pure_guard: flags.pure_guard,
         };
         self.check_lowered_identity(&lowered_identity, &identity.terms, identity.degree());
         witnessed_answer
@@ -231,7 +224,7 @@ impl Rewriter<'_, '_> {
         &mut self,
         identity: &PolynomialIdentity<'_>,
         range_check_guard: Option<ValueId>,
-        pure_range_check_guard: Option<ValueId>,
+        pure_guard: Option<ValueId>,
     ) -> (Vec<ValueId>, Vec<ValueId>) {
         let target = identity.target;
         let hint_bits = identity.hint_bits();
@@ -243,9 +236,9 @@ impl Rewriter<'_, '_> {
         let mut carry_in: Option<ValueId> = None;
         for column in 0..identity.carry_chain_len() {
             let mut running_sum = self.pure_column(&identity.terms, &factors, column, hint_bits);
-            // Where the guard is off, every hint is zero, so the guarded checks hold whatever the
-            // untaken branch left in the operands.
-            if let Some(pure_guard) = pure_range_check_guard {
+            // Where the guard is off, every hint is zero, so the checks hold whatever the untaken
+            // branch left in the operands.
+            if let Some(pure_guard) = pure_guard {
                 running_sum = self.bin(BinaryArithOpKind::SMul, pure_guard, running_sum);
             }
             if let Some(carry) = carry_in {
@@ -374,27 +367,14 @@ impl Rewriter<'_, '_> {
     /// The answer's limbs as field elements: the `C` of [`Self::check_at_point`].
     fn answer_as_felts(
         &mut self,
-        target: Option<Target<'_>>,
+        target: Option<Target>,
         witnessed_answer_limbs: &[ValueId],
-        flag: Option<ValueId>,
     ) -> Vec<ValueId> {
         match target {
             // The identity has no answer term.
-            None => Vec::new(),
+            Some(Target::Zero(_)) | None => Vec::new(),
             // The answer's limbs were witnessed by `witness_columns`.
             Some(Target::Witnessed(_)) => witnessed_answer_limbs.to_vec(),
-            // The answer is a given factor, zeroed by the guard where there is one.
-            Some(Target::Given(given)) => given
-                .limbs
-                .iter()
-                .map(|limb| {
-                    let limb = self.limb_field(limb);
-                    match flag {
-                        Some(flag) => self.bin(BinaryArithOpKind::UMul, flag, limb),
-                        None => limb,
-                    }
-                })
-                .collect(),
         }
     }
 
@@ -710,7 +690,12 @@ impl Rewriter<'_, '_> {
     ///
     /// The element is raised by `lift` so that it stands for a non-negative integer, which reads
     /// it as one, and lowered again in the integer.
-    fn signed_shadow(&mut self, pure: ValueId, range: &LimbRange, bits: usize) -> ValueId {
+    pub(in super::super) fn signed_shadow(
+        &mut self,
+        pure: ValueId,
+        range: &LimbRange,
+        bits: usize,
+    ) -> ValueId {
         let lift = (-&range.min).max(BigInt::zero());
         let lift = lift.to_biguint().expect("not negative");
         let span = ((&range.max + BigInt::from(lift.clone())).bits() as usize).max(1);

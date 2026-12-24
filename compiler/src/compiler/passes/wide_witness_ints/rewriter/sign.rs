@@ -24,7 +24,7 @@ impl IdentityTemplate for SignedProduct {
     /// `a`, `b` and `c`.
     type Factors<'a> = (&'a Factor, &'a Factor, &'a Factor);
 
-    fn terms<'a>((a, b, c): Self::Factors<'a>) -> (Vec<Term<'a>>, Option<Target<'a>>) {
+    fn terms<'a>((a, b, c): Self::Factors<'a>) -> (Vec<Term<'a>>, Option<Target>) {
         let terms = vec![
             Term {
                 polarity: Polarity::Positive,

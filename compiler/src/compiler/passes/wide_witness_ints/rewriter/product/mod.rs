@@ -85,9 +85,9 @@ pub(super) struct UnsignedProduct;
 
 impl IdentityTemplate for UnsignedProduct {
     /// `a`, `b`, and `c`.
-    type Factors<'a> = (&'a Factor, &'a Factor, Target<'a>);
+    type Factors<'a> = (&'a Factor, &'a Factor, Target);
 
-    fn terms<'a>((a, b, c): Self::Factors<'a>) -> (Vec<Term<'a>>, Option<Target<'a>>) {
+    fn terms<'a>((a, b, c): Self::Factors<'a>) -> (Vec<Term<'a>>, Option<Target>) {
         let product = Term {
             polarity: Polarity::Positive,
             lhs: a,

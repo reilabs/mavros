@@ -1,7 +1,9 @@
 use super::{
     Rewriter,
     division::unsigned_bound,
-    identity::{ChainLayout, Factor, IdentityTemplate, LimbLayout, Polarity, Target, Term},
+    identity::{
+        ChainLayout, Factor, IdentityTemplate, LimbLayout, LimbRange, Polarity, Target, Term,
+    },
     lower::unguarded,
 };
 use crate::compiler::{
@@ -51,7 +53,7 @@ impl IdentityTemplate for ModularExpression {
     /// to be.
     fn terms<'a>(
         (products, linear, q, m, r): Self::Factors<'a>,
-    ) -> (Vec<Term<'a>>, Option<Target<'a>>) {
+    ) -> (Vec<Term<'a>>, Option<Target>) {
         let products = products.iter().map(|&(a, b)| Term {
             polarity: Polarity::Positive,
             lhs: a,
@@ -96,6 +98,37 @@ impl IdentityTemplate for ModularExpression {
     }
 }
 
+impl ModularExpression {
+    /// Whether the field holds the expression over operands whose limbs lie in these ranges.
+    pub(super) fn admits(
+        self,
+        layout: LimbLayout,
+        injective: usize,
+        products: Vec<(Vec<LimbRange>, Vec<LimbRange>)>,
+        linear: Vec<Vec<LimbRange>>,
+        modulus: Vec<LimbRange>,
+    ) -> bool {
+        let LimbLayout {
+            bits,
+            low_limb_bits: limb_bits,
+        } = layout;
+        let factor = |ranges| Factor::full(layout).with_ranges(ranges);
+        let products: Vec<(Factor, Factor)> = products
+            .into_iter()
+            .map(|(lhs, rhs)| (factor(lhs), factor(rhs)))
+            .collect();
+        let linear: Vec<Factor> = linear.into_iter().map(factor).collect();
+        let m = factor(modulus);
+        let (quotient_max, remainder_max) = quotient_and_remainder_max(&products, &linear, &m);
+        let quotient = LimbLayout::new(self.quotient_bits(bits), limb_bits);
+        let q = Factor::full(quotient).with_ranges(LimbRange::below(&quotient_max, quotient));
+        let r = factor(LimbRange::below(&remainder_max, layout));
+        let product_refs: Vec<(&Factor, &Factor)> = products.iter().map(|(a, b)| (a, b)).collect();
+        let linear_refs: Vec<&Factor> = linear.iter().collect();
+        Self::instantiate(injective, (&product_refs, &linear_refs, &q, &m, &r)).is_some()
+    }
+}
+
 impl Rewriter<'_, '_> {
     /// A modular expression with a witnessed operand; returns `true` if `op` was one and was
     /// lowered.
@@ -128,15 +161,14 @@ impl Rewriter<'_, '_> {
         let widths = limb_widths(bits, self.limb_bits());
         let quotient_widths = limb_widths(wide, self.limb_bits());
 
+        let combinations = self.deferment_info.accepts(*result);
+        let mut factor = |value| self.operand_factor(value, bits, combinations);
         let products: Vec<(Factor, Factor)> = product_values
             .iter()
-            .map(|&(lhs, rhs)| (self.factor(lhs, bits), self.factor(rhs, bits)))
+            .map(|&(lhs, rhs)| (factor(lhs), factor(rhs)))
             .collect();
-        let linear: Vec<Factor> = linear_values
-            .iter()
-            .map(|&value| self.factor(value, bits))
-            .collect();
-        let m = self.factor(*modulus, bits);
+        let linear: Vec<Factor> = linear_values.iter().map(|&value| factor(value)).collect();
+        let m = factor(*modulus);
         let (quotient_hint, remainder_hint) = self.modular_expression_hints(
             product_values,
             linear_values,

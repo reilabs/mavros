@@ -1026,7 +1026,10 @@ impl Types {
                 let operand_types = operands
                     .map(|v| {
                         function_info.values.get(v).ok_or_else(|| {
-                            format!("ModularExpression operand {:?} not found in type assignments", v)
+                            format!(
+                                "ModularExpression operand {:?} not found in type assignments",
+                                v
+                            )
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()?;

@@ -31,7 +31,7 @@ pub(super) fn unsigned_bound(bound: BigInt) -> BigUint {
 /// What decides both answers of a division: dividend, divisor, guard, and whether it is signed.
 pub(super) type Division = (ValueId, ValueId, Option<ValueId>, bool);
 
-/// `q·d + r = n`, held to the dividend.
+/// `q·d + r − n = 0`.
 #[derive(Clone, Copy, Debug)]
 pub(in super::super) struct EuclideanDivision;
 
@@ -39,7 +39,7 @@ impl IdentityTemplate for EuclideanDivision {
     /// `q`, `d`, `r` and `n`.
     type Factors<'a> = (&'a Factor, &'a Factor, &'a Factor, &'a Factor);
 
-    fn terms<'a>((q, d, r, n): Self::Factors<'a>) -> (Vec<Term<'a>>, Option<Target<'a>>) {
+    fn terms<'a>((q, d, r, n): Self::Factors<'a>) -> (Vec<Term<'a>>, Option<Target>) {
         let terms = vec![
             Term {
                 polarity: Polarity::Positive,
@@ -53,8 +53,14 @@ impl IdentityTemplate for EuclideanDivision {
                 rhs: None,
                 gated: false,
             },
+            Term {
+                polarity: Polarity::Negative,
+                lhs: n,
+                rhs: None,
+                gated: true,
+            },
         ];
-        (terms, Some(Target::Given(n)))
+        (terms, Some(Target::Zero(n.layout)))
     }
 
     fn largest_layout(
@@ -67,6 +73,38 @@ impl IdentityTemplate for EuclideanDivision {
         let identity = Self::instantiate(injective, (&full, &full, &full, &full))?;
         Some(identity.into_layout())
     }
+}
+
+impl EuclideanDivision {
+    /// Whether the field can hold the division of a dividend whose limbs are in the ranges of `dividend`
+    ///  by a divisor whose limbs are in the ranges of `divisor`.
+    pub(super) fn admits(
+        layout: LimbLayout,
+        injective: usize,
+        dividend: Vec<LimbRange>,
+        divisor: Vec<LimbRange>,
+    ) -> bool {
+        let n = Factor::full(layout).with_ranges(dividend);
+        let d = Factor::full(layout).with_ranges(divisor);
+        let (quotient_max, remainder_max) = division_bounds(&n, &d);
+        let q = Factor::full(layout).with_ranges(LimbRange::below(&quotient_max, layout));
+        let r = Factor::full(layout).with_ranges(LimbRange::below(&remainder_max, layout));
+        Self::instantiate(injective, (&q, &d, &r, &n)).is_some()
+    }
+}
+
+/// The largest quotient and remainder of `n / d`: `q <= n / d` and `r < d`.
+fn division_bounds(n: &Factor, d: &Factor) -> (BigUint, BigUint) {
+    let dividend_max = unsigned_bound(n.largest());
+    let divisor_max = unsigned_bound(d.largest());
+    let divisor_min = unsigned_bound(d.smallest()).max(BigUint::one());
+    let quotient_max = &dividend_max / divisor_min;
+    let remainder_max = if divisor_max.is_zero() {
+        BigUint::zero()
+    } else {
+        (&divisor_max - 1u8).min(dividend_max)
+    };
+    (quotient_max, remainder_max)
 }
 
 /// One answer of a division, as far as it has been built.
@@ -88,8 +126,8 @@ impl Rewriter<'_, '_> {
     /// if `op` was one and was lowered.
     ///
     /// The quotient `q` and remainder `r` are witnessed as limbs from a pure-side division and
-    /// pinned by `q·d + r == n` and `r < d`. The first is one [`EuclideanDivision`] identity, with
-    /// `r` as a linear term and the dividend given as its answer; the second is the carry chain
+    /// pinned by `q·d + r - n == 0` and `r < d`. The first is one [`EuclideanDivision`] identity, with
+    /// `r` and the dividend as linear terms; the second is the carry chain
     /// with its top borrow forced out, which a zero divisor cannot pass. Together they admit
     /// exactly the Euclidean pair.
     ///
@@ -125,7 +163,8 @@ impl Rewriter<'_, '_> {
             }
             None if signed => self.divide_signed(dividend, divisor, bits, &widths, guard),
             None => {
-                let (q, r) = self.divide(dividend, divisor, bits, &widths, guard);
+                let combinations = self.deferment_info.accepts(*result);
+                let (q, r) = self.divide(dividend, divisor, bits, &widths, guard, combinations);
                 (Answer::Built(q), Answer::Built(r))
             }
         };
@@ -174,9 +213,10 @@ impl Rewriter<'_, '_> {
         bits: usize,
         widths: &[usize],
         guard: Option<ValueId>,
+        combinations: bool,
     ) -> (Vec<ValueId>, Vec<ValueId>) {
-        let n = self.factor(dividend, bits);
-        let d = self.factor(divisor, bits);
+        let n = self.operand_factor(dividend, bits, combinations);
+        let d = self.operand_factor(divisor, bits, combinations);
         let pure_dividend = self.pure_whole(dividend, bits);
         let pure_divisor = self.pure_whole(divisor, bits);
         let (q, r) = self.divide_factors(&n, &d, pure_dividend, pure_divisor, bits, widths, guard);
@@ -198,19 +238,7 @@ impl Rewriter<'_, '_> {
         widths: &[usize],
         guard: Option<ValueId>,
     ) -> (Factor, Factor) {
-        // Bound the answers by `q <= n / d` and `r < d`; only known limbs, and most of all a
-        // constant divisor, tighten the width's bound. The chain below refuses a zero divisor, so
-        // the bounds need only hold for `d >= 1`.
-        let dividend_max = unsigned_bound(n.largest());
-        let divisor_max = unsigned_bound(d.largest());
-        let divisor_min = unsigned_bound(d.smallest()).max(BigUint::one());
-        let quotient_max = &dividend_max / divisor_min;
-        let remainder_max = if divisor_max.is_zero() {
-            BigUint::zero()
-        } else {
-            (&divisor_max - 1u8).min(dividend_max)
-        };
-
+        let (quotient_max, remainder_max) = division_bounds(n, d);
         if let Some(condition) = guard {
             let condition = self.pure_of(condition, self.is_witness(condition));
             let zero = self.int_const(IntBits::zero(bits));
@@ -311,6 +339,19 @@ impl Rewriter<'_, '_> {
     pub(super) fn pure_whole(&mut self, value: ValueId, bits: usize) -> ValueId {
         if !self.is_witness(value) {
             return value;
+        }
+        if let Some(ranges) = self.deferment_info.deferred_ranges(value) {
+            let ranges = ranges.to_vec();
+            let limbs = self.combinations[&value].clone();
+            let shadows: Vec<ValueId> = limbs
+                .into_iter()
+                .zip(&ranges)
+                .map(|((limb, witnessed), range)| {
+                    let pure = self.pure_of(limb, witnessed);
+                    self.signed_shadow(pure, range, bits)
+                })
+                .collect();
+            return self.recombine_pure(&shadows, bits);
         }
         match self.wide_width(value) {
             Some(_) => {

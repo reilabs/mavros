@@ -1,8 +1,9 @@
 use super::{
     Operands, Rewriter,
-    division::unsigned_bound,
+    division::{EuclideanDivision, divided, unsigned_bound},
     identity::{Factor, LimbLayout, LimbRange, Polarity},
     lower::unguarded,
+    modular_expression::modular_expression,
     product::{UnsignedProduct, multiplied},
 };
 use crate::{
@@ -180,7 +181,7 @@ impl Analysis<'_> {
                 if inputs.is_empty() {
                     continue;
                 }
-                match self.accepting_operation(op, ranges) {
+                match self.accepting_operation(op, ranges, possibly_deferred_values) {
                     Some(consumer) => {
                         deferred_products.insert(consumer);
                         read_as_deferred.extend(inputs);
@@ -313,19 +314,71 @@ impl Analysis<'_> {
         &self,
         op: &OpCode,
         ranges: &HashMap<ValueId, Vec<LimbRange>>,
+        candidates: &HashSet<ValueId>,
     ) -> Option<ValueId> {
-        let Operands { bits, lhs, rhs } = multiplied(op, self.types, self.limb_config.field())?;
-        let OpCode::BinaryArithOp {
-            kind: BinaryArithOpKind::UMul,
+        let field = self.limb_config.field();
+        let injective = self.limb_config.injective_bits();
+        let limbs = |value, bits| self.ranges_of(ranges, value, bits);
+        if let Some(Operands { bits, lhs, rhs }) = multiplied(op, self.types, field) {
+            let OpCode::BinaryArithOp {
+                kind: BinaryArithOpKind::UMul,
+                result,
+                ..
+            } = unguarded(op)
+            else {
+                return None;
+            };
+            let layout = self.layout(bits);
+            return UnsignedProduct::admits(layout, injective, limbs(lhs, bits), limbs(rhs, bits))
+                .then_some(*result);
+        }
+        if let Some(Operands { bits, lhs, rhs }) = divided(op, self.types, field) {
+            let OpCode::BinaryArithOp {
+                kind: BinaryArithOpKind::UDiv | BinaryArithOpKind::URem,
+                result,
+                ..
+            } = unguarded(op)
+            else {
+                return None;
+            };
+            if candidates.contains(&rhs) {
+                return None;
+            }
+            let layout = self.layout(bits);
+            return EuclideanDivision::admits(
+                layout,
+                injective,
+                limbs(lhs, bits),
+                limbs(rhs, bits),
+            )
+            .then_some(*result);
+        }
+        let (bits, shape) = modular_expression(op, self.types, field)?;
+        let OpCode::ModularExpression {
             result,
-            ..
+            products,
+            linear,
+            modulus,
         } = unguarded(op)
         else {
-            return None;
+            ice_unreachable!("`modular_expression` matches only a modular expression");
         };
-        let limbs = |value| self.ranges_of(ranges, value, bits);
-        let injective = self.limb_config.injective_bits();
-        UnsignedProduct::admits(self.layout(bits), injective, limbs(lhs), limbs(rhs))
+        if candidates.contains(modulus) {
+            return None;
+        }
+        let products = products
+            .iter()
+            .map(|&(lhs, rhs)| (limbs(lhs, bits), limbs(rhs, bits)))
+            .collect();
+        let linear = linear.iter().map(|&value| limbs(value, bits)).collect();
+        shape
+            .admits(
+                self.layout(bits),
+                injective,
+                products,
+                linear,
+                limbs(*modulus, bits),
+            )
             .then_some(*result)
     }
 
@@ -458,17 +511,20 @@ mod tests {
         analysis::{flow_analysis::FlowAnalysis, types::Types},
         passes::wide_witness_ints::{
             limb_config::LimbConfig,
-            test_utils::{FIELDS, limbed_widths, program_multiplying_differences},
+            test_utils::{
+                FIELDS, limbed_widths, program_multiplying_differences, program_reducing_difference,
+            },
         },
         ssa::{
-            BlockId, SourceLocation,
+            BlockId, Located, SourceLocation,
             hlssa::{
-                CastTarget, HLSSA, Type,
+                BinaryArithOpKind, CastTarget, HLSSA, OpCode, Type,
                 builder::{HLEmitter, HLSSABuilder},
             },
         },
     };
     use mavros_artifacts::FieldConfig;
+    use mavros_int_semantics::IntBits;
     use num_bigint::BigUint;
     use num_traits::One;
 
@@ -593,6 +649,126 @@ mod tests {
                     .and_then(<[_]>::last)
                     .is_some_and(|limb| limb.is_zero()),
                 "{id:?}: the limbs above `y`'s source are zero"
+            );
+        }
+    }
+
+    /// `((x + 2p) − y) % p` cannot borrow, so both sums are deferred and the remainder's division
+    /// reads them as its dividend.
+    #[test]
+    fn a_deferred_dividend_is_read_by_its_division() {
+        for field in FIELDS {
+            let id = field.id();
+            let half = limbed_widths(field)[0];
+            let p = (BigUint::one() << half) - 1u8;
+            let ssa = program_reducing_difference(field, (half, half + 2), &p, false, None);
+            let shapes = shapes(&ssa);
+            assert_eq!(shapes.deferred_vals.len(), 2, "{id:?}: both sums deferred");
+            assert_eq!(
+                shapes.deferred_products.len(),
+                1,
+                "{id:?}: the division reads them"
+            );
+            assert!(
+                shapes.dual_use_vals.is_empty(),
+                "{id:?}: nothing needs them canonical"
+            );
+        }
+    }
+
+    /// The same division under a guard still reads the deferred sums as its dividend.
+    #[test]
+    fn a_guarded_division_reads_a_deferred_dividend() {
+        for field in FIELDS {
+            let id = field.id();
+            let half = limbed_widths(field)[0];
+            let p = (BigUint::one() << half) - 1u8;
+            let mut ssa = program_reducing_difference(field, (half, half + 2), &p, false, None);
+            let main = ssa.get_unique_entrypoint_id();
+            let condition = ssa.fresh_value();
+            let entry = ssa.get_function_mut(main).get_entry_mut();
+            entry.push_parameter(condition, Type::witness_of(Type::int(1)));
+            let instructions: Vec<_> = entry
+                .take_instructions()
+                .into_iter()
+                .map(|op| match op.as_ref() {
+                    OpCode::BinaryArithOp {
+                        kind: BinaryArithOpKind::URem,
+                        ..
+                    } => Located::new(
+                        OpCode::Guard {
+                            condition,
+                            inner: Box::new(op.as_ref().clone()),
+                        },
+                        op.location().clone(),
+                    ),
+                    _ => op,
+                })
+                .collect();
+            entry.put_instructions(instructions);
+            let shapes = shapes(&ssa);
+            assert_eq!(shapes.deferred_vals.len(), 2, "{id:?}: both sums deferred");
+            assert_eq!(
+                shapes.deferred_products.len(),
+                1,
+                "{id:?}: the guarded division reads them"
+            );
+            assert!(
+                shapes.dual_use_vals.is_empty(),
+                "{id:?}: nothing needs them canonical"
+            );
+        }
+    }
+
+    /// `mod_expr((c − x)·(c − y) + (c − x); m)` reads both differences as combinations, in its
+    /// product and as its linear term.
+    #[test]
+    fn a_modular_expression_reads_deferred_products_and_linear_terms() {
+        for field in FIELDS {
+            let id = field.id();
+            let half = limbed_widths(field)[0];
+            let bits = 2 * half + 2;
+            let c = BigUint::one() << half;
+            let mut ssa = HLSSA::with_main(field, "main".to_string());
+            let main = ssa.get_unique_entrypoint_id();
+            HLSSABuilder::new(&mut ssa).modify_function(main, |builder| {
+                builder
+                    .function
+                    .add_return_type(Type::witness_of(Type::int(bits)));
+                let entry = builder.function.get_entry_id();
+                let mut emitter = builder
+                    .block(entry)
+                    .with_source_location(SourceLocation::synthetic("expression"));
+                let [a, d] = [(); 2].map(|_| {
+                    let narrow = emitter.add_parameter(Type::witness_of(Type::int(half)));
+                    let wide = emitter.cast_to(CastTarget::Int(bits), narrow);
+                    let c = emitter.int_const(IntBits::from_biguint(bits, &c));
+                    emitter.usub(c, wide)
+                });
+                let modulus = emitter.int_const(IntBits::from_biguint(bits, &(&c - 3u8)));
+                let result = emitter.fresh_value();
+                emitter.emit(OpCode::ModularExpression {
+                    result,
+                    products: vec![(a, d)],
+                    linear: vec![a],
+                    modulus,
+                });
+                emitter.terminate_return(vec![result]);
+            });
+            let shapes = shapes(&ssa);
+            assert_eq!(
+                shapes.deferred_vals.len(),
+                2,
+                "{id:?}: both differences deferred"
+            );
+            assert_eq!(
+                shapes.deferred_products.len(),
+                1,
+                "{id:?}: the expression reads them"
+            );
+            assert!(
+                shapes.dual_use_vals.is_empty(),
+                "{id:?}: nothing needs them canonical"
             );
         }
     }
