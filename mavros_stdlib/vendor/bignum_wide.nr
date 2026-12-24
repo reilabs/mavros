@@ -11,6 +11,9 @@ use crate::prelude::{Eq, Ord, From, Into, Default, Option, panic};
 // The limbs of a `u256` as the compiler holds them on this field, least significant first:
 // `LIMBS` of `LIMB_BITS` bits, so reading one costs nothing. `fns::assert_quadratic_zero_wide`
 // works on them, checking one carry in every `CARRY_STRIDE` to `CARRY_BITS`.
+//
+// TODO: Remove with `fns::assert_quadratic_zero`, keeping only what
+// `fns::assert_different_residues` reads.
 #[field(goldilocks)]
 pub mod layout {
     use crate::prelude::From;
@@ -365,6 +368,11 @@ pub mod fns {
     // The quotient is witnessed raised by 2^(L * W + 8), so it has no sign: `L` limbs and a
     // 16-bit top limb hold it. An honest one fits while the expression is below 2^(L * W + 8)
     // times the modulus in magnitude.
+    //
+    // TODO: Remove, with the hints and helpers above, once the compiler lowers the remainder of a
+    // sum of products as one polynomial identity, as it lowers `(a * b) % m`. The check is then
+    // `quadratic_expression(..) % modulus == 0`, which `assert_quadratic_zero_wide` asserts
+    // already when unconstrained, and `modular_product` is a native `%`.
     pub fn assert_quadratic_zero<let W: u32, let C: u32, let S: u32, let L: u32, let LHS_N: u32, let RHS_N: u32, let NUM_PRODUCTS: u32, let ADD_N: u32>(
         lhs: [[[Field; L]; LHS_N]; NUM_PRODUCTS],
         lhs_flags: [[bool; LHS_N]; NUM_PRODUCTS],
