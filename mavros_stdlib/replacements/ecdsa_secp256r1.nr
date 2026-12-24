@@ -6,8 +6,8 @@ use backend::{SECP256r1_PARAM, Secp256r1, Secp256r1_Fq, Secp256r1_Fr};
 // constraints than the wide ones there. Every other field takes the wide ones.
 #[field(bn254)]
 mod backend {
-    pub use crate::mavros::vendor::bigcurve::curves::secp256r1::{SECP256r1_PARAM, Secp256r1};
-    pub use crate::mavros::vendor::bignum::fields::{Secp256r1_Fq, Secp256r1_Fr};
+    pub use crate::mavros::vendor::bignum_wide::curves::secp256r1::{SECP256r1_PARAM, Secp256r1};
+    pub use crate::mavros::vendor::bignum_wide::{Secp256r1_Fq, Secp256r1_Fr};
 }
 
 #[field(not(bn254))]
