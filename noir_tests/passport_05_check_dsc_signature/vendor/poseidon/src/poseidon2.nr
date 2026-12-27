@@ -32,7 +32,7 @@ impl Poseidon2 {
                 self.state[i] += self.cache[i];
             }
         }
-        self.state = crate::poseidon2_permutation(self.state);
+        self.state = std::hash::poseidon2_permutation(self.state);
     }
 
     fn absorb(&mut self, input: Field) {

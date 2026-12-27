@@ -1,4 +1,4 @@
-use dep::bignum::RuntimeBigNum;
+use bignum::RuntimeBigNum;
 
 fn compare_signature_sha256<let N: u32>(padded_sha256_hash: [u8; N], msg_hash: [u8; 32]) -> bool {
     for i in 0..32 {
