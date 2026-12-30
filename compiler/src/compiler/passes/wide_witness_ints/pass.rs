@@ -4,11 +4,16 @@ use super::{
     plan::plan_function,
     rewriter::{DefermentInfo, rewrite_function},
 };
-use crate::compiler::{
-    analysis::{flow_analysis::FlowAnalysis, types::TypeInfo},
-    pass_manager::{Analysis, AnalysisId, AnalysisStore, Pass, PassResult},
-    passes::wide_witness_ints::rewriter::lowers_a_gadget,
-    ssa::{BlockId, FunctionId, hlssa::HLSSA},
+use crate::{
+    collections::HashMap,
+    compiler::{
+        analysis::{
+            flow_analysis::FlowAnalysis, types::TypeInfo, value_range_analysis::ValueRangeAnalysis,
+        },
+        pass_manager::{Analysis, AnalysisId, AnalysisStore, Pass, PassResult},
+        passes::wide_witness_ints::rewriter::lowers_a_gadget,
+        ssa::{BlockId, FunctionId, ValueId, hlssa::HLSSA},
+    },
 };
 pub struct WideWitnessInts {
     /// The widest limb a value may be cut at.
@@ -41,6 +46,7 @@ impl Pass for WideWitnessInts {
 
         let function_ids: Vec<FunctionId> = ssa.get_function_ids().collect();
 
+        let mut plans: Vec<(FunctionId, Vec<BlockId>, HashMap<ValueId, Vec<ValueId>>)> = Vec::new();
         for fid in function_ids {
             let reachable: Vec<BlockId> = cfg
                 .get_function_cfg(fid)
@@ -83,7 +89,22 @@ impl Pass for WideWitnessInts {
             {
                 continue;
             }
-            let shapes = DefermentInfo::of(ssa, fid, &reachable, type_info, limb_config);
+            plans.push((fid, reachable, value_map));
+        }
+        if plans.is_empty() {
+            return Ok(());
+        }
+
+        let mut value_ranges = ValueRangeAnalysis::tracking_wide_ints().run(ssa, cfg, type_info);
+        for (fid, reachable, value_map) in plans {
+            let shapes = DefermentInfo::of(
+                ssa,
+                fid,
+                &reachable,
+                type_info,
+                limb_config,
+                value_ranges.take_function(fid),
+            );
             rewrite_function(
                 ssa,
                 fid,

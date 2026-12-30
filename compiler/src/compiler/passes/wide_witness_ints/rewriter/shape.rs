@@ -1,42 +1,145 @@
 use super::{
-    Operands, Rewriter,
-    division::{EuclideanDivision, divided, unsigned_bound},
-    identity::{Factor, LimbLayout, LimbRange, Polarity},
+    Operands,
+    combination::Combination,
+    division::{divided, division_terms},
+    identity::{Bounds, IntegerRange, LimbLayout, Polarity},
     lower::unguarded,
-    modular_expression::modular_expression,
-    product::{UnsignedProduct, multiplied},
+    modular_expression::{ModularExpression, modular_expression, modular_terms, zero_remainders},
+    product::{multiplied, product_terms},
+    terms::{Reads, Terms},
 };
 use crate::{
     collections::{HashMap, HashSet},
     compiler::{
-        analysis::types::{FunctionTypeInfo, TypeInfo},
-        passes::wide_witness_ints::{
-            limb_config::LimbConfig,
-            types::{limb_widths, wide_witness_width},
+        analysis::{
+            types::{FunctionTypeInfo, TypeInfo},
+            value_range_analysis::{FunctionValueRanges, Interval, ValueRange},
         },
+        passes::wide_witness_ints::{limb_config::LimbConfig, types::int_width},
         ssa::{
             BlockId, FunctionId, Instruction, Terminator, ValueId,
-            hlssa::{BinaryArithOpKind, CastTarget, Constant, HLFunction, HLSSA, OpCode},
+            hlssa::{BinaryArithOpKind, CastTarget, HLFunction, HLSSA, OpCode},
         },
     },
 };
-use num_bigint::{BigInt, BigUint};
-use num_traits::{One, Signed, Zero};
+use num_bigint::BigInt;
+use num_traits::Zero;
 
 /// Information regarding the deferment of normalising wide integers.
-#[derive(Default)]
 pub(in super::super) struct DefermentInfo {
-    /// The range of each limb of every deferred value, widening and product, as it is held.
-    known_ranges: HashMap<ValueId, Vec<LimbRange>>,
+    /// How every deferred value is held.
+    shapes: HashMap<ValueId, Shape>,
 
-    /// The values held as field combinations.
-    deferred_vals: HashSet<ValueId>,
+    /// The range of every value of the function.
+    ranges: FunctionValueRanges,
+
+    /// The limb every value is cut at.
+    limb_bits: usize,
 
     /// The deferred values a use reads as canonical limbs.
     dual_use_vals: HashSet<ValueId>,
 
     /// Products that have deferred operands.
     deferred_products: HashSet<ValueId>,
+
+    /// The remainders of reduction by a constant other than zero whose every use asserts that they are zero.
+    zero_remainders: HashSet<ValueId>,
+}
+
+/// How a deferred value is held: i.e the signed sum of its operands.
+#[derive(Clone)]
+pub(super) struct Shape {
+    /// The operands and the polarity added linear terms.
+    pub(super) linear: Vec<(Polarity, ValueId)>,
+
+    /// The non-linear terms of the representation
+    pub(super) products: Vec<(Polarity, ValueId, ValueId)>,
+
+    /// The range of each limb of the sum of `linear`.
+    pub(super) linear_limb_ranges: Vec<IntegerRange>,
+
+    /// How a deferred value's canonical twin is produced, when needed.
+    pub(super) twin: Twin,
+}
+
+impl Shape {
+    pub(super) fn carries_products(&self) -> bool {
+        !self.products.is_empty()
+    }
+}
+
+/// How a deferred value's canonical limbs are produced.
+#[derive(Clone, Copy)]
+pub(super) enum Twin {
+    /// Witnessed, and held to its terms via the identity.
+    Combined,
+
+    /// The canonical limbs of the value it widens, padded with zeros, which costs nothing.
+    Padded(ValueId),
+}
+
+/// What an operation does with one of its inputs, for [`Analysis::scan_uses`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    /// Sums it, or takes a difference with it on either side.
+    LinearOp(ValueId),
+    /// Widens it to the result.
+    Widened(ValueId),
+    /// Divides it by a divisor, for its quotient or its remainder.
+    Divided,
+    Other,
+}
+
+/// Every use of a value in a function.
+pub(super) struct Uses<'f> {
+    /// Every instruction of the reachable blocks, in dominance order.
+    pub(super) ops: Vec<&'f OpCode>,
+
+    /// The indices into [`Self::ops`] of the instructions that read a value.
+    by_value: HashMap<ValueId, Vec<usize>>,
+
+    /// The values any terminator reads.
+    pub(super) read_by_a_terminator: HashSet<ValueId>,
+}
+
+impl<'f> Uses<'f> {
+    fn of(function: &'f HLFunction, reachable_blocks: &[BlockId]) -> Self {
+        let mut uses = Uses {
+            ops: vec![],
+            by_value: HashMap::default(),
+            read_by_a_terminator: HashSet::default(),
+        };
+        for bid in reachable_blocks {
+            let block = function.get_block(*bid);
+            for op in block.get_instructions() {
+                let index = uses.ops.len();
+                uses.ops.push(op);
+                for input in op.get_inputs() {
+                    uses.by_value.entry(*input).or_default().push(index);
+                }
+            }
+            match block.get_terminator() {
+                Some(Terminator::Jmp(_, args) | Terminator::Return(args)) => {
+                    uses.read_by_a_terminator.extend(args.iter().copied());
+                }
+                Some(Terminator::JmpIf(condition, ..)) => {
+                    uses.read_by_a_terminator.insert(*condition);
+                }
+                None => {}
+            }
+        }
+        uses
+    }
+
+    /// Th operation indices that read `value`.
+    pub(super) fn ops_reading(&self, value: ValueId) -> &[usize] {
+        self.by_value.get(&value).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether anything reads `value`.
+    pub(super) fn any(&self, value: ValueId) -> bool {
+        self.read_by_a_terminator.contains(&value) || !self.ops_reading(value).is_empty()
+    }
 }
 
 impl DefermentInfo {
@@ -47,218 +150,300 @@ impl DefermentInfo {
         reachable_blocks: &[BlockId],
         type_info: &TypeInfo,
         limb_config: &LimbConfig,
+        ranges: FunctionValueRanges,
     ) -> Self {
-        let function = ssa.get_function(fid);
-        let analysis = Analysis {
-            ssa,
+        let uses = Uses::of(ssa.get_function(fid), reachable_blocks);
+        let zero_remainders = zero_remainders(ssa, &uses);
+        let mut analysis = Analysis {
             types: type_info.get_function(fid),
             limb_config,
+            uses,
+            ranges: &ranges,
+            reduced_only: HashSet::default(),
+            zero_remainders,
         };
-        let (mut known_ranges, candidate_vals) =
-            analysis.analyse_deferment(function, reachable_blocks);
-        let (deferred_vals, canonical, deferred_products) =
-            analysis.finalise_deferred(function, reachable_blocks, &known_ranges, &candidate_vals);
-        // A candidate left canonical is ranged as its combinations, not as its limbs.
-        known_ranges
-            .retain(|value, _| deferred_vals.contains(value) || !candidate_vals.contains(value));
-        let dual_use_vals = canonical.intersection(&deferred_vals).copied().collect();
+        analysis.scan_uses();
+
+        let mut shapes = analysis.analyse_deferment();
+        let (deferred_vals, dual_use_vals, deferred_products) = analysis.finalise_deferred(&shapes);
+        shapes.retain(|value, _| deferred_vals.contains(value));
+        let zero_remainders = analysis.zero_remainders;
         DefermentInfo {
-            known_ranges,
-            deferred_vals,
+            shapes,
+            ranges,
+            limb_bits: limb_config.limb_bits(),
             dual_use_vals,
             deferred_products,
+            zero_remainders,
         }
     }
 
-    /// The range of each limb of a deferred value, or [`None`] where `value` is not deferred.
-    pub(super) fn deferred_ranges(&self, value: ValueId) -> Option<&[LimbRange]> {
-        self.ranges(value)
-            .filter(|_| self.deferred_vals.contains(&value))
+    /// How `value` is held where it is deferred.
+    pub(super) fn shape(&self, value: ValueId) -> Option<&Shape> {
+        self.shapes.get(&value)
     }
 
-    /// The known range of each limb of a value held only as canonical limbs.
-    pub(super) fn canonical_ranges(&self, value: ValueId) -> Option<&[LimbRange]> {
-        self.ranges(value)
-            .filter(|_| !self.deferred_vals.contains(&value))
+    /// Whether the value is a remainder of a non-zero constant modulus reduction,
+    /// and is only used as asserted to be zero.
+    pub(super) fn is_zero_remainder(&self, remainder: ValueId) -> bool {
+        self.zero_remainders.contains(&remainder)
     }
 
-    fn ranges(&self, value: ValueId) -> Option<&[LimbRange]> {
-        self.known_ranges.get(&value).map(Vec::as_slice)
+    /// The known range of each limb of a value of `bits` held only as canonical limbs: what its
+    /// whole bounds.
+    /// Returns [`None`] where `value` is deferred.
+    pub(super) fn canonical_ranges(
+        &self,
+        value: ValueId,
+        bits: usize,
+    ) -> Option<Vec<IntegerRange>> {
+        if self.shapes.contains_key(&value) {
+            return None;
+        }
+        let layout = LimbLayout::new(bits, self.limb_bits);
+        Some(IntegerRange::within(
+            &whole_range(&self.ranges.get(value), bits),
+            layout,
+        ))
     }
 
     /// Whether `consumer` reads its deferred operands as combinations.
     pub(super) fn accepts(&self, consumer: ValueId) -> bool {
         self.deferred_products.contains(&consumer)
     }
+
+    /// Whether some use reads the deferred `value` as canonical limbs too.
+    pub(super) fn is_dual_use(&self, value: ValueId) -> bool {
+        self.dual_use_vals.contains(&value)
+    }
 }
 
 /// What the analysis reads.
 struct Analysis<'s> {
-    ssa: &'s HLSSA,
     types: &'s FunctionTypeInfo,
     limb_config: &'s LimbConfig,
+
+    /// Every use of every value of the function.
+    uses: Uses<'s>,
+
+    /// The range of every value of the function.
+    ranges: &'s FunctionValueRanges,
+
+    /// The values whose every use is on the path to a reduced value.
+    reduced_only: HashSet<ValueId>,
+
+    /// The remainders whose `r` is the constant zero, from [`zero_remainders`].
+    zero_remainders: HashSet<ValueId>,
 }
 
 impl Analysis<'_> {
-    /// The range of each limb of every deferred value, every widened one and every product, and
-    /// the values whose ranges prove they fit, forward over `reachable_blocks`.
-    fn analyse_deferment(
-        &self,
-        function: &HLFunction,
-        reachable_blocks: &[BlockId],
-    ) -> (HashMap<ValueId, Vec<LimbRange>>, HashSet<ValueId>) {
-        let mut known_ranges = HashMap::default();
-        let mut deferred_values = HashSet::default();
-        for bid in reachable_blocks {
-            for op in function.get_block(*bid).get_instructions() {
-                if let Some(result) = self.deferred_result(op, &known_ranges, &deferred_values) {
-                    deferred_values.insert(result);
-                }
-                if let Some((result, limbs)) =
-                    self.result_ranges(op, &known_ranges, &deferred_values)
-                {
-                    known_ranges.insert(result, limbs);
+    /// [`Self::reduced_only`], from every value's uses.
+    fn scan_uses(&mut self) {
+        let mut reduced_only = HashMap::default();
+        for index in 0..self.uses.ops.len() {
+            let op = self.uses.ops[index];
+            for &result in op.get_results() {
+                if self.is_reduced_only(result, &mut reduced_only) {
+                    self.reduced_only.insert(result);
                 }
             }
         }
-        (known_ranges, deferred_values)
     }
 
-    /// Sort which candidates for deferment stay deferred and which of them become canonical.
-    ///
-    /// A deferred candidate will be placed in canonical list if it is needed as canonical value, due to
-    /// 1) being read from a non-accepting operation
-    /// 2) being used as a terminator
-    /// 3) being an operand of another candidate that nothing reads as deferred
-    /// 4) being the source of a widening cast result that is read as canonical.
-    ///
-    /// A deferred candidate that is never read as deferred will be removed from the deferred value list.
-    fn finalise_deferred(
-        &self,
-        function: &HLFunction,
-        reachable_blocks: &[BlockId],
-        ranges: &HashMap<ValueId, Vec<LimbRange>>,
-        possibly_deferred_values: &HashSet<ValueId>,
-    ) -> (HashSet<ValueId>, HashSet<ValueId>, HashSet<ValueId>) {
-        let mut finalised_deferred_values = HashSet::default();
-        let mut read_as_deferred = HashSet::default();
-        let mut read_as_canonical = HashSet::default();
-        let mut deferred_products = HashSet::default();
-        for bid in reachable_blocks.iter().rev() {
-            let block = function.get_block(*bid);
-            let read: Vec<ValueId> = match block.get_terminator() {
-                Some(Terminator::Jmp(_, args)) => args.clone(),
-                Some(Terminator::JmpIf(condition, ..)) => vec![*condition],
-                Some(Terminator::Return(values)) => values.clone(),
-                None => vec![],
-            };
-            read_as_canonical.extend(
-                read.into_iter()
-                    .filter(|value| possibly_deferred_values.contains(value)),
-            );
-
-            for op in block.get_instructions().rev() {
-                let inputs: Vec<ValueId> = op
-                    .get_inputs()
-                    .copied()
-                    .filter(|value| possibly_deferred_values.contains(value))
-                    .collect();
-                if let Some(&result) = op
-                    .get_results()
-                    .find(|value| possibly_deferred_values.contains(*value))
-                {
-                    if !read_as_deferred.contains(&result) {
-                        read_as_canonical.extend(inputs);
-                        continue;
-                    }
-                    finalised_deferred_values.insert(result);
-                    if matches!(op, OpCode::Cast { .. }) && read_as_canonical.contains(&result) {
-                        read_as_canonical.extend(inputs.iter().copied());
-                    }
-                    read_as_deferred.extend(inputs);
-                    continue;
-                }
-                if inputs.is_empty() {
-                    continue;
-                }
-                match self.accepting_operation(op, ranges, possibly_deferred_values) {
-                    Some(consumer) => {
-                        deferred_products.insert(consumer);
-                        read_as_deferred.extend(inputs);
-                    }
-                    None => read_as_canonical.extend(inputs),
-                }
-            }
+    /// Whether every use of `value` lies on the path towards a reduction.
+    fn is_reduced_only(&self, value: ValueId, memo: &mut HashMap<ValueId, bool>) -> bool {
+        if let Some(&known) = memo.get(&value) {
+            return known;
         }
-
-        (
-            finalised_deferred_values,
-            read_as_canonical,
-            deferred_products,
-        )
+        let reduced = self.uses.any(value)
+            && !self.uses.read_by_a_terminator.contains(&value)
+            && (self.uses.ops_reading(value).iter()).all(|&index| {
+                match self.use_of(self.uses.ops[index], value) {
+                    Use::LinearOp(result) | Use::Widened(result) => {
+                        self.is_reduced_only(result, memo)
+                    }
+                    Use::Divided => true,
+                    Use::Other => false,
+                }
+            });
+        memo.insert(value, reduced);
+        reduced
     }
 
-    /// Where `op` is a deferrable sum, difference or widening that is deferred, its result.
-    fn deferred_result(
-        &self,
-        op: &OpCode,
-        ranges: &HashMap<ValueId, Vec<LimbRange>>,
-        deferred: &HashSet<ValueId>,
-    ) -> Option<ValueId> {
-        if let Some((result, bits, limbs)) = self.sum_ranges(op, ranges) {
-            let layout = self.layout(bits);
-            let one = UnsignedProduct::one(layout).ranges;
-            let is_deferred = self.fits(&limbs, bits)
-                && UnsignedProduct::admits(layout, self.limb_config.injective_bits(), limbs, one);
-            return is_deferred.then_some(result);
+    /// What `op` does with `input`, for [`Self::scan_uses`].
+    fn use_of(&self, op: &OpCode, input: ValueId) -> Use {
+        if let Some((result, ..)) = self.widening(op) {
+            return Use::Widened(result);
         }
-        let (result, value, ..) = self.widening(op)?;
-        deferred.contains(&value).then_some(result)
+        match op {
+            OpCode::BinaryArithOp {
+                kind: BinaryArithOpKind::UAdd,
+                result,
+                ..
+            } => Use::LinearOp(*result),
+            OpCode::BinaryArithOp {
+                kind: BinaryArithOpKind::USub,
+                result,
+                lhs,
+                rhs,
+            } if *lhs != *rhs => Use::LinearOp(*result),
+            OpCode::BinaryArithOp {
+                kind: BinaryArithOpKind::UDiv | BinaryArithOpKind::URem,
+                lhs,
+                rhs,
+                ..
+            } if *lhs == input && *rhs != input => Use::Divided,
+            _ => Use::Other,
+        }
     }
 
-    /// The range of each limb of `op`'s result, where `op` is a deferred sum or difference, a
-    /// widening, or a wide unsigned product.
-    fn result_ranges(
-        &self,
-        op: &OpCode,
-        ranges: &HashMap<ValueId, Vec<LimbRange>>,
-        deferred: &HashSet<ValueId>,
-    ) -> Option<(ValueId, Vec<LimbRange>)> {
-        if let Some((result, _, limbs)) = self.sum_ranges(op, ranges) {
-            return deferred.contains(&result).then_some((result, limbs));
+    /// Whether the whole value `op` computes, where `op` is an integer sum, difference, unsigned
+    /// product or widening, stays within its width.
+    fn computes_within(&self, op: &OpCode) -> bool {
+        if self.widening(op).is_some() {
+            return true;
         }
-        if let Some((result, value, source_width, dest_width)) = self.widening(op) {
-            let mut limbs = self.ranges_of(ranges, value, source_width);
-            limbs.resize(
-                self.layout(dest_width).num_limbs(),
-                LimbRange::point(BigInt::zero()),
-            );
-            return Some((result, limbs));
-        }
-        let Operands { bits, lhs, rhs } = multiplied(op, self.types, self.limb_config.field())?;
         let OpCode::BinaryArithOp {
-            kind: BinaryArithOpKind::UMul,
+            kind,
             result,
-            ..
-        } = unguarded(op)
+            lhs,
+            rhs,
+        } = op
         else {
-            return None;
+            return false;
         };
-        self.width_of_wide_value(*result)?;
-        let largest =
-            |value| unsigned_bound(self.factor(self.ranges_of(ranges, value, bits)).largest());
-        let max = (largest(lhs) * largest(rhs)).min((BigUint::one() << bits) - 1u8);
-        Some((*result, LimbRange::below(&max, self.layout(bits))))
+        let Some(bits) = self.types.get_value_type(*result).int_width() else {
+            return false;
+        };
+        let (lhs, rhs) = (self.ranges.get(*lhs), self.ranges.get(*rhs));
+        let (lhs, rhs) = (lhs.unsigned(), rhs.unsigned());
+        let result_interval = match kind {
+            BinaryArithOpKind::UAdd => lhs.add(rhs),
+            BinaryArithOpKind::USub => lhs.sub(rhs),
+            BinaryArithOpKind::UMul => lhs.mul(rhs),
+            _ => return false,
+        };
+        result_interval.proves_fits_in_unsigned_bits(bits)
     }
 
-    /// Where `op` is a wide sum or difference, its result, its width and the ranges of its limbs.
-    fn sum_ranges(
+    /// The range of each limb of `value` read at `bits`.
+    fn limb_ranges(
+        &self,
+        shapes: &HashMap<ValueId, Shape>,
+        value: ValueId,
+        bits: usize,
+    ) -> Vec<IntegerRange> {
+        let layout = self.limb_config.layout(bits);
+        match shapes.get(&value) {
+            Some(shape) => {
+                let mut limbs = shape.linear_limb_ranges.clone();
+                limbs.resize(layout.num_limbs(), IntegerRange::point(BigInt::zero()));
+                limbs
+            }
+            None => IntegerRange::within(&whole_range(&self.ranges.get(value), bits), layout),
+        }
+    }
+
+    /// The products among the terms of `value`, where `value` is a candidate for deferment.
+    fn signed_products(
+        &self,
+        shapes: &HashMap<ValueId, Shape>,
+        value: ValueId,
+        sign: Polarity,
+    ) -> Vec<(Polarity, ValueId, ValueId)> {
+        let adjust_sign = |polarity: Polarity| match sign {
+            Polarity::Positive => polarity,
+            Polarity::Negative => polarity.flipped(),
+        };
+        (shapes.get(&value).into_iter())
+            .flat_map(|shape| shape.products.iter())
+            .map(|&(polarity, lhs, rhs)| (adjust_sign(polarity), lhs, rhs))
+            .collect()
+    }
+
+    /// Produce the shape for a value of `bits` held as the signed sum of `linear` and `products`,
+    /// its twin produced as `twin`.
+    /// Returns [`None`] where a product's limbs spill past the layout, whose columns are all the
+    /// identity certifies.
+    fn shape(
+        &self,
+        shapes: &HashMap<ValueId, Shape>,
+        linear: Vec<(Polarity, ValueId)>,
+        products: Vec<(Polarity, ValueId, ValueId)>,
+        bits: usize,
+        twin: Twin,
+    ) -> Option<Shape> {
+        let num_limbs = self.limb_config.layout(bits).num_limbs();
+        for &(_, lhs, rhs) in &products {
+            IntegerRange::product(
+                &self.limb_ranges(shapes, lhs, bits),
+                &self.limb_ranges(shapes, rhs, bits),
+                num_limbs,
+            )?;
+        }
+        let mut linear_limbs = vec![IntegerRange::point(BigInt::zero()); num_limbs];
+        for &(sign, operand) in &linear {
+            for (limb, range) in linear_limbs
+                .iter_mut()
+                .zip(self.limb_ranges(shapes, operand, bits))
+            {
+                *limb = limb.plus(&range.with_polarity(sign));
+            }
+        }
+        Some(Shape {
+            linear,
+            products,
+            linear_limb_ranges: linear_limbs,
+            twin,
+        })
+    }
+
+    /// How every candidate for deferment is held.
+    fn analyse_deferment(&self) -> HashMap<ValueId, Shape> {
+        let mut shapes = HashMap::default();
+        for &op in &self.uses.ops {
+            if let Some((result, shape)) = self.deferred(op, &shapes) {
+                shapes.insert(result, shape);
+            }
+        }
+        shapes
+    }
+
+    /// Where `op` can be deferred, its result and shape.
+    fn deferred(&self, op: &OpCode, shapes: &HashMap<ValueId, Shape>) -> Option<(ValueId, Shape)> {
+        let (result, bits, linear, products, twin) = self.deferred_data_of(op, shapes)?;
+        let shape = self.shape(shapes, linear, products, bits, twin)?;
+        // Products are read only as a dividend, so a value held with them must lead to a division.
+        if shape.carries_products() && !self.reduced_only.contains(&result) {
+            return None;
+        }
+        let admitted = self.computes_within(op) && self.twin_admits(bits, &shape, shapes);
+        admitted.then_some((result, shape))
+    }
+
+    /// The deferred data of a result of `op` where it can be held deferred:
+    /// its ValueId, width, summand terms, and how its twin is produced.
+    #[allow(clippy::type_complexity)]
+    fn deferred_data_of(
         &self,
         op: &OpCode,
-        ranges: &HashMap<ValueId, Vec<LimbRange>>,
-    ) -> Option<(ValueId, usize, Vec<LimbRange>)> {
+        shapes: &HashMap<ValueId, Shape>,
+    ) -> Option<(
+        ValueId,
+        usize,
+        Vec<(Polarity, ValueId)>,
+        Vec<(Polarity, ValueId, ValueId)>,
+        Twin,
+    )> {
+        // A widening carries its source's terms, padded to its width.
+        if let Some((result, value, _, to)) = self.widening(op) {
+            shapes.get(&value)?;
+            let linear = vec![(Polarity::Positive, value)];
+            let products = self.signed_products(shapes, value, Polarity::Positive);
+            return Some((result, to, linear, products, Twin::Padded(value)));
+        }
         let OpCode::BinaryArithOp {
-            kind: kind @ (BinaryArithOpKind::UAdd | BinaryArithOpKind::USub),
+            kind,
             result,
             lhs,
             rhs,
@@ -266,21 +451,106 @@ impl Analysis<'_> {
         else {
             return None;
         };
-        let result_width = self.width_of_wide_value(*result)?;
-        let polarity = match kind {
-            BinaryArithOpKind::UAdd => Polarity::Positive,
-            _ => Polarity::Negative,
+        let bits = self.wide_width(*result)?;
+        let (linear, products) = match kind {
+            BinaryArithOpKind::UAdd | BinaryArithOpKind::USub => {
+                let sign = match kind {
+                    BinaryArithOpKind::UAdd => Polarity::Positive,
+                    _ => Polarity::Negative,
+                };
+                let products = (self
+                    .signed_products(shapes, *lhs, Polarity::Positive)
+                    .into_iter())
+                .chain(self.signed_products(shapes, *rhs, sign))
+                .collect();
+                (vec![(Polarity::Positive, *lhs), (sign, *rhs)], products)
+            }
+            BinaryArithOpKind::UMul => {
+                // A factor of an identity is linear.
+                let carries_products =
+                    |value| shapes.get(value).is_some_and(Shape::carries_products);
+                if carries_products(lhs) || carries_products(rhs) {
+                    return None;
+                }
+                (vec![], vec![(Polarity::Positive, *lhs, *rhs)])
+            }
+            _ => return None,
         };
-        let limbs = self
-            .ranges_of(ranges, *lhs, result_width)
-            .iter()
-            .zip(self.ranges_of(ranges, *rhs, result_width))
-            .map(|(lhs, rhs)| lhs.plus(&rhs.with_polarity(polarity)))
-            .collect();
-        Some((*result, result_width, limbs))
+        Some((*result, bits, linear, products, Twin::Combined))
     }
 
-    /// Where `op` widens a wide value, its result, its source, and the widths from and to.
+    /// Whether the field can hold the twin of a value of `bits` held as `shape`.
+    fn twin_admits(&self, bits: usize, shape: &Shape, shapes: &HashMap<ValueId, Shape>) -> bool {
+        let injective = self.limb_config.injective_bits();
+        let terms = self.reads(shapes).terms_of_shape(bits, shape);
+        Combination::admits(self.limb_config.layout(bits), injective, &terms)
+    }
+
+    /// This analysis reading operands as their bounds, candidates by their `shapes`.
+    fn reads<'a>(&'a self, shapes: &'a HashMap<ValueId, Shape>) -> ShapeReader<'a> {
+        ShapeReader {
+            analysis: self,
+            shapes,
+        }
+    }
+
+    /// Which candidates for deferment are deferred, which of those are read as canonical too, and
+    /// the consumers that accept their deferred operands.
+    ///
+    /// Every reader of a value follows its definition in dominance order, so a walk of the
+    /// operations in reverse decides each candidate from readers already decided.
+    fn finalise_deferred(
+        &self,
+        shapes: &HashMap<ValueId, Shape>,
+    ) -> (HashSet<ValueId>, HashSet<ValueId>, HashSet<ValueId>) {
+        let ops = &self.uses.ops;
+        let candidate_of = |index: usize| {
+            (ops[index].get_results().copied()).find(|result| shapes.contains_key(result))
+        };
+        let mut deferred = HashSet::default();
+        let mut canonical = HashSet::default();
+        let mut consumers = HashSet::default();
+        // Whether each operation reads its deferred operands as combinations.
+        let mut accepting = vec![false; ops.len()];
+        for index in (0..ops.len()).rev() {
+            let op = ops[index];
+            let candidate = candidate_of(index);
+            if let Some(value) = candidate {
+                let readers = self.uses.ops_reading(value);
+                // Some reader is a deferred candidate, or accepts combinations.
+                let is_deferred = readers.iter().any(|&reader| {
+                    accepting[reader]
+                        || candidate_of(reader).is_some_and(|result| deferred.contains(&result))
+                });
+                if is_deferred {
+                    deferred.insert(value);
+                    let read_canonical = self.uses.read_by_a_terminator.contains(&value)
+                        || readers.iter().any(|&reader| match candidate_of(reader) {
+                            // A twin padded from this value's canonical limbs reads them.
+                            Some(result) if deferred.contains(&result) => {
+                                matches!(shapes[&result].twin, Twin::Padded(source) if source == value)
+                                    && canonical.contains(&result)
+                            }
+                            _ => !accepting[reader],
+                        });
+                    if read_canonical {
+                        canonical.insert(value);
+                    }
+                }
+            }
+            // An operation that reads a candidate and is not deferred itself is a consumer.
+            let reached = op.get_inputs().any(|input| shapes.contains_key(input))
+                && !candidate.is_some_and(|value| deferred.contains(&value));
+            if reached && let Some(consumer) = self.accepting_operation(op, shapes) {
+                accepting[index] = true;
+                consumers.insert(consumer);
+            }
+        }
+        (deferred, canonical, consumers)
+    }
+
+    /// Where `op` widens a wide value to a wide value, its result, its source, and the source
+    /// and target widths.
     fn widening(&self, op: &OpCode) -> Option<(ValueId, ValueId, usize, usize)> {
         let OpCode::Cast {
             result,
@@ -290,35 +560,20 @@ impl Analysis<'_> {
         else {
             return None;
         };
-        let dest_width = self.width_of_wide_value(*result)?;
-        let source_width = self
-            .width_of_wide_value(*value)
-            .filter(|from| *from <= dest_width)?;
-        Some((*result, *value, source_width, dest_width))
+        let to = self.wide_width(*result)?;
+        let from = self.wide_width(*value).filter(|from| *from <= to)?;
+        Some((*result, *value, from, to))
     }
 
-    /// How a value of `bits` is cut.
-    fn layout(&self, bits: usize) -> LimbLayout {
-        LimbLayout::new(bits, self.limb_config.limb_bits())
-    }
-
-    /// A value whose limbs take `ranges`, as a factor, which sums them.
-    fn factor(&self, ranges: Vec<LimbRange>) -> Factor {
-        let bits = ranges.len() * self.limb_config.limb_bits();
-        Factor::full(self.layout(bits)).with_ranges(ranges)
-    }
-
-    /// The consumer's result where `op` is an operation that can be admitted given its operands' known
-    /// ranges.
+    /// Return a consumer's result where `op` is an operation whose identity the field holds over its operands.
     fn accepting_operation(
         &self,
         op: &OpCode,
-        ranges: &HashMap<ValueId, Vec<LimbRange>>,
-        candidates: &HashSet<ValueId>,
+        shapes: &HashMap<ValueId, Shape>,
     ) -> Option<ValueId> {
         let field = self.limb_config.field();
         let injective = self.limb_config.injective_bits();
-        let limbs = |value, bits| self.ranges_of(ranges, value, bits);
+        let mut reads = self.reads(shapes);
         if let Some(Operands { bits, lhs, rhs }) = multiplied(op, self.types, field) {
             let OpCode::BinaryArithOp {
                 kind: BinaryArithOpKind::UMul,
@@ -328,32 +583,21 @@ impl Analysis<'_> {
             else {
                 return None;
             };
-            let layout = self.layout(bits);
-            return UnsignedProduct::admits(layout, injective, limbs(lhs, bits), limbs(rhs, bits))
-                .then_some(*result);
+            let terms = product_terms(lhs, rhs, &mut reads)?;
+            let layout = self.limb_config.layout(bits);
+            return Combination::admits(layout, injective, &terms).then_some(*result);
         }
         if let Some(Operands { bits, lhs, rhs }) = divided(op, self.types, field) {
-            let OpCode::BinaryArithOp {
-                kind: BinaryArithOpKind::UDiv | BinaryArithOpKind::URem,
-                result,
-                ..
-            } = unguarded(op)
-            else {
+            let OpCode::BinaryArithOp { kind, result, .. } = unguarded(op) else {
                 return None;
             };
-            if candidates.contains(&rhs) {
-                return None;
-            }
-            let layout = self.layout(bits);
-            return EuclideanDivision::admits(
-                layout,
-                injective,
-                limbs(lhs, bits),
-                limbs(rhs, bits),
-            )
-            .then_some(*result);
+            let exact = self.zero_remainders.contains(result);
+            let (terms, modulus) = division_terms(*kind, bits, lhs, rhs, &mut reads)?;
+            let layout = self.limb_config.layout(bits);
+            return ModularExpression::admits(layout, injective, &terms, &modulus, exact)
+                .then_some(*result);
         }
-        let (bits, shape) = modular_expression(op, self.types, field)?;
+        let (bits, _) = modular_expression(op, self.types, field)?;
         let OpCode::ModularExpression {
             result,
             products,
@@ -363,144 +607,79 @@ impl Analysis<'_> {
         else {
             ice_unreachable!("`modular_expression` matches only a modular expression");
         };
-        if candidates.contains(modulus) {
-            return None;
+        let (terms, modulus) = modular_terms(products, linear, *modulus, &mut reads)?;
+        ModularExpression::admits(
+            self.limb_config.layout(bits),
+            injective,
+            &terms,
+            &modulus,
+            self.zero_remainders.contains(result),
+        )
+        .then_some(*result)
+    }
+
+    /// The width of `value` where it is held as limbs.
+    fn wide_width(&self, value: ValueId) -> Option<usize> {
+        self.limb_config
+            .wide_width(self.types.get_value_type(value))
+    }
+}
+
+/// The analysis reading operands as their bounds.
+struct ShapeReader<'a> {
+    analysis: &'a Analysis<'a>,
+    shapes: &'a HashMap<ValueId, Shape>,
+}
+
+impl ShapeReader<'_> {
+    /// The terms of a value of `bits` held as `shape`: its products over their operands' bounds,
+    /// and its linear part.
+    fn terms_of_shape(&mut self, bits: usize, shape: &Shape) -> Terms<Bounds> {
+        let mut products = Vec::with_capacity(shape.products.len());
+        for &(sign, lhs, rhs) in &shape.products {
+            let mut operand = |value| {
+                (self.as_factor(value))
+                    .unwrap_or_else(|| ice_unreachable!("a product's operands are linear"))
+            };
+            products.push((sign, operand(lhs), operand(rhs)));
         }
-        let products = products
-            .iter()
-            .map(|&(lhs, rhs)| (limbs(lhs, bits), limbs(rhs, bits)))
-            .collect();
-        let linear = linear.iter().map(|&value| limbs(value, bits)).collect();
-        shape
-            .admits(
-                self.layout(bits),
-                injective,
-                products,
-                linear,
-                limbs(*modulus, bits),
-            )
-            .then_some(*result)
-    }
-
-    /// The width of a value held as limbs.
-    fn width_of_wide_value(&self, value: ValueId) -> Option<usize> {
-        wide_witness_width(self.types.get_value_type(value), self.limb_config.field())
-    }
-
-    /// Whether a value with limbs in `ranges` is in `[0, 2^bits)`.
-    fn fits(&self, ranges: &[LimbRange], bits: usize) -> bool {
-        let value = self.factor(ranges.to_vec());
-        !value.smallest().is_negative() && value.largest() < BigInt::one() << bits
-    }
-
-    /// The per-limb ranges of a value.
-    fn ranges_of(
-        &self,
-        ranges: &HashMap<ValueId, Vec<LimbRange>>,
-        value: ValueId,
-        bits: usize,
-    ) -> Vec<LimbRange> {
-        match ranges.get(&value) {
-            Some(ranges) => ranges.clone(),
-            None => self.default_ranges(value, bits),
-        }
-    }
-
-    /// A value's default per-limb ranges.
-    fn default_ranges(&self, value: ValueId, bits: usize) -> Vec<LimbRange> {
-        let layout = self.layout(bits);
-        match self.ssa.get_const(value).as_deref() {
-            Some(Constant::Int(pattern)) => Factor::constant(layout, pattern).ranges,
-            _ => Factor::full(layout).ranges,
+        let layout = self.analysis.limb_config.layout(bits);
+        let linear = Bounds::new(layout, shape.linear_limb_ranges.clone());
+        Terms {
+            products,
+            linear: vec![linear],
         }
     }
 }
 
-impl Rewriter<'_, '_> {
-    /// A deferred sum, difference or widening.
-    pub(super) fn lower_deferred(&mut self, op: &OpCode) -> bool {
-        let (result, limbs) = match op {
-            OpCode::BinaryArithOp {
-                kind,
-                result,
-                lhs,
-                rhs,
-            } if self.deferment_info.deferred_ranges(*result).is_some() => {
-                let bits = self.deferred_width(*result);
-                let count = limb_widths(bits, self.limb_bits()).len();
-                let lhs = self.combination_limbs(*lhs, bits, count);
-                let rhs = self.combination_limbs(*rhs, bits, count);
-                let limbs = (lhs.into_iter().zip(rhs))
-                    .map(|((lhs, lhs_witnessed), (rhs, rhs_witnessed))| {
-                        (
-                            self.field_op(*kind, lhs, rhs),
-                            lhs_witnessed || rhs_witnessed,
-                        )
-                    })
-                    .collect();
-                (*result, limbs)
-            }
-            OpCode::Cast { result, value, .. }
-                if self.deferment_info.deferred_ranges(*result).is_some() =>
-            {
-                let from = self.deferred_width(*value);
-                let to = self.deferred_width(*result);
-                let count = limb_widths(from, self.limb_bits()).len();
-                let mut limbs = self.combination_limbs(*value, from, count);
-                let zero = self.field_const(self.field().zero());
-                limbs.resize(limb_widths(to, self.limb_bits()).len(), (zero, false));
-                (*result, limbs)
-            }
-            _ => return false,
-        };
-        self.combinations.insert(result, limbs);
-        if self.deferment_info.dual_use_vals.contains(&result) {
-            match op {
-                OpCode::Cast {
-                    result,
-                    value,
-                    target,
-                } => self.lower_cast(*result, *value, target),
-                _ => self.normalise(result),
-            }
+impl Reads<Bounds> for ShapeReader<'_> {
+    fn canonical(&mut self, value: ValueId) -> Option<Bounds> {
+        if self.shapes.contains_key(&value) {
+            return None;
         }
-        true
+        let bits = int_width(self.analysis.types.get_value_type(value));
+        let ranges = self.analysis.limb_ranges(self.shapes, value, bits);
+        Some(Bounds::new(self.analysis.limb_config.layout(bits), ranges))
     }
 
-    fn deferred_width(&self, value: ValueId) -> usize {
-        self.wide_width(value)
-            .unwrap_or_else(|| ice!("a deferred value is held as limbs"))
+    fn deferred_terms(&mut self, value: ValueId) -> Option<Terms<Bounds>> {
+        let shapes = self.shapes;
+        let shape = shapes.get(&value)?;
+        let bits = int_width(self.analysis.types.get_value_type(value));
+        Some(self.terms_of_shape(bits, shape))
     }
+}
 
-    /// The limbs of an operand of a deferred value as field elements, each with whether it is
-    /// witnessed.
-    fn combination_limbs(
-        &mut self,
-        value: ValueId,
-        bits: usize,
-        count: usize,
-    ) -> Vec<(ValueId, bool)> {
-        if let Some(limbs) = self.combinations.get(&value) {
-            return limbs.clone();
-        }
-        self.chain_limbs(value, bits, count)
-            .into_iter()
-            .map(|(limb, witnessed)| match self.known(limb) {
-                Some(pattern) => (self.limb_const(&pattern), false),
-                None => (self.cast(limb, CastTarget::Field), witnessed),
-            })
-            .collect()
-    }
-
-    /// A deferred value's twin: its canonical limbs, witnessed and range-checked, and held to its
-    /// combinations by `a·1 = c`.
-    fn normalise(&mut self, result: ValueId) {
-        let bits = self.deferred_width(result);
-        let widths = limb_widths(bits, self.limb_bits());
-        let a = self.operand_factor(result, bits, true);
-        let one = UnsignedProduct::one(LimbLayout::new(bits, self.limb_bits()));
-        let answer = self.witnessed_product(&a, &one, bits, None);
-        self.deliver(result, answer, &widths, bits, None);
+/// The range of the whole of a value of `bits` whose range is `range`: its unsigned reading within
+/// its width, or all of the width where that is empty.
+fn whole_range(range: &ValueRange, bits: usize) -> IntegerRange {
+    let unsigned = range.unsigned().intersect(&Interval::unsigned_full(bits));
+    match (unsigned.lo(), unsigned.hi()) {
+        (Some(min), Some(max)) if !unsigned.is_empty() => IntegerRange {
+            min: min.clone(),
+            max: max.clone(),
+        },
+        _ => IntegerRange::full(bits),
     }
 }
 
@@ -508,11 +687,15 @@ impl Rewriter<'_, '_> {
 mod tests {
     use super::DefermentInfo;
     use crate::compiler::{
-        analysis::{flow_analysis::FlowAnalysis, types::Types},
+        analysis::{
+            flow_analysis::FlowAnalysis, types::Types, value_range_analysis::ValueRangeAnalysis,
+        },
         passes::wide_witness_ints::{
             limb_config::LimbConfig,
             test_utils::{
-                FIELDS, limbed_widths, program_multiplying_differences, program_reducing_difference,
+                FIELDS, limbed_widths, program_dividing_widened_product,
+                program_multiplying_differences, program_reducing_difference,
+                program_reducing_difference_of_product, program_reducing_widened_product,
             },
         },
         ssa::{
@@ -523,10 +706,30 @@ mod tests {
             },
         },
     };
-    use mavros_artifacts::FieldConfig;
+    use mavros_artifacts::{FieldConfig, FieldId};
     use mavros_int_semantics::IntBits;
     use num_bigint::BigUint;
     use num_traits::One;
+
+    /// Assert how many candidates `shapes` defers, how many consumers read them as combinations,
+    /// and how many of them a use needs canonical too.
+    fn assert_deferment(
+        shapes: &DefermentInfo,
+        id: FieldId,
+        (deferred, readers, twins): (usize, usize, usize),
+    ) {
+        assert_eq!(
+            shapes.shapes.len(),
+            deferred,
+            "{id:?}: {deferred} values deferred"
+        );
+        assert_eq!(
+            shapes.deferred_products.len(),
+            readers,
+            "{id:?}: {readers} consumers read them"
+        );
+        assert_eq!(shapes.dual_use_vals.len(), twins, "{id:?}: {twins} twins");
+    }
 
     /// The shapes of `main` in `ssa`, at the limb the pass would cut it at.
     fn shapes(ssa: &HLSSA) -> DefermentInfo {
@@ -538,7 +741,10 @@ mod tests {
             .get_domination_pre_order()
             .collect();
         let limb_config = LimbConfig::of(ssa, &types, &flow, ssa.field().witness_limb_bits());
-        DefermentInfo::of(ssa, main, &reachable, &types, &limb_config)
+        let ranges = ValueRangeAnalysis::tracking_wide_ints()
+            .run(ssa, &flow, &types)
+            .take_function(main);
+        DefermentInfo::of(ssa, main, &reachable, &types, &limb_config, ranges)
     }
 
     /// `(c − x)·(c − y)` at `2·half + 1` bits, with `x` and `y` of `half` bits.
@@ -562,20 +768,7 @@ mod tests {
             let id = field.id();
             let c = BigUint::one() << limbed_widths(field)[0];
             let shapes = differences(field, &c, false);
-            assert_eq!(
-                shapes.deferred_vals.len(),
-                2,
-                "{id:?}: both differences deferred"
-            );
-            assert_eq!(
-                shapes.deferred_products.len(),
-                1,
-                "{id:?}: the product reads them"
-            );
-            assert!(
-                shapes.dual_use_vals.is_empty(),
-                "{id:?}: nothing needs them canonical"
-            );
+            assert_deferment(&shapes, id, (2, 1, 0));
         }
     }
 
@@ -587,17 +780,7 @@ mod tests {
             let id = field.id();
             let c = BigUint::one() << limbed_widths(field)[0];
             let shapes = differences(field, &c, true);
-            assert_eq!(
-                shapes.deferred_vals.len(),
-                2,
-                "{id:?}: both differences deferred"
-            );
-            assert_eq!(
-                shapes.deferred_products.len(),
-                1,
-                "{id:?}: the product reads them"
-            );
-            assert_eq!(shapes.dual_use_vals.len(), 1, "{id:?}: one twin, for `a`");
+            assert_deferment(&shapes, id, (2, 1, 1));
         }
     }
 
@@ -632,22 +815,12 @@ mod tests {
                 emitter.terminate_return(vec![result]);
             });
             let shapes = shapes(&ssa);
-            assert_eq!(shapes.deferred_vals.len(), 1, "{id:?}: the sum is deferred");
-            assert_eq!(
-                shapes.deferred_products.len(),
-                1,
-                "{id:?}: the second product reads it"
-            );
-            assert!(
-                shapes.dual_use_vals.is_empty(),
-                "{id:?}: nothing needs it canonical"
-            );
+            assert_deferment(&shapes, id, (1, 1, 0));
             let y = widened_y.expect("built");
             assert!(
                 shapes
-                    .canonical_ranges(y)
-                    .and_then(<[_]>::last)
-                    .is_some_and(|limb| limb.is_zero()),
+                    .canonical_ranges(y, bits)
+                    .is_some_and(|ranges| ranges.last().is_some_and(|limb| limb.is_zero())),
                 "{id:?}: the limbs above `y`'s source are zero"
             );
         }
@@ -663,16 +836,93 @@ mod tests {
             let p = (BigUint::one() << half) - 1u8;
             let ssa = program_reducing_difference(field, (half, half + 2), &p, false, None);
             let shapes = shapes(&ssa);
-            assert_eq!(shapes.deferred_vals.len(), 2, "{id:?}: both sums deferred");
-            assert_eq!(
-                shapes.deferred_products.len(),
-                1,
-                "{id:?}: the division reads them"
+            assert_deferment(&shapes, id, (2, 1, 0));
+        }
+    }
+
+    /// `((x·y) as int(wide)) % p`t
+    /// The product should be deferred.
+    #[test]
+    fn a_widened_product_is_read_by_its_division() {
+        for field in FIELDS {
+            let id = field.id();
+            let half = limbed_widths(field)[0];
+            let bits = 2 * half + 1;
+            let p = (BigUint::one() << half) - 1u8;
+            let ssa =
+                program_reducing_widened_product(field, (half, bits, bits + half), &p, false, None);
+            let shapes = shapes(&ssa);
+            assert_deferment(&shapes, id, (2, 1, 0));
+        }
+    }
+
+    /// `((x·y) as int(wide)) / p`
+    /// The quotient fits the result, so the division reads the widened product as its dividend .
+    #[test]
+    fn a_widened_product_is_read_by_its_quotient() {
+        for field in FIELDS {
+            let id = field.id();
+            let half = limbed_widths(field)[0];
+            let bits = 2 * half + 1;
+            let p = (BigUint::one() << half) - 1u8;
+            let answers = [(BinaryArithOpKind::UDiv, None)];
+            let ssa = program_dividing_widened_product(
+                field,
+                (half, bits, bits + half),
+                &p,
+                false,
+                &answers,
             );
-            assert!(
-                shapes.dual_use_vals.is_empty(),
-                "{id:?}: nothing needs them canonical"
+            let shapes = shapes(&ssa);
+            assert_deferment(&shapes, id, (2, 1, 0));
+        }
+    }
+
+    /// Both `n / p` and `n % p` of the same widened product: both divisions read it, and neither
+    /// needs its canonical limbs.
+    #[test]
+    fn a_widened_product_is_read_by_both_its_answers() {
+        for field in FIELDS {
+            let id = field.id();
+            let half = limbed_widths(field)[0];
+            let bits = 2 * half + 1;
+            let p = (BigUint::one() << half) - 1u8;
+            let answers = [
+                (BinaryArithOpKind::UDiv, None),
+                (BinaryArithOpKind::URem, None),
+            ];
+            let ssa = program_dividing_widened_product(
+                field,
+                (half, bits, bits + half),
+                &p,
+                false,
+                &answers,
             );
+            let shapes = shapes(&ssa);
+            assert_deferment(&shapes, id, (2, 2, 0));
+        }
+    }
+
+    /// `(c − x·y) % p` with `c = 2^(2·half)`.
+    /// The product is deferred, the difference holds the deferral,
+    /// and the remainder's division reads the difference as its dividend.
+    #[test]
+    fn a_difference_of_a_product_is_read_by_its_division() {
+        for field in FIELDS {
+            let id = field.id();
+            let half = limbed_widths(field)[0];
+            let c = BigUint::one() << (2 * half);
+            let p = (BigUint::one() << half) - 1u8;
+            let ssa = program_reducing_difference_of_product(
+                field,
+                (half, 2 * half + 1),
+                &c,
+                &p,
+                false,
+                None,
+            );
+            let shapes = shapes(&ssa);
+            assert_deferment(&shapes, id, (2, 1, 0));
         }
     }
 
@@ -707,16 +957,7 @@ mod tests {
                 .collect();
             entry.put_instructions(instructions);
             let shapes = shapes(&ssa);
-            assert_eq!(shapes.deferred_vals.len(), 2, "{id:?}: both sums deferred");
-            assert_eq!(
-                shapes.deferred_products.len(),
-                1,
-                "{id:?}: the guarded division reads them"
-            );
-            assert!(
-                shapes.dual_use_vals.is_empty(),
-                "{id:?}: nothing needs them canonical"
-            );
+            assert_deferment(&shapes, id, (2, 1, 0));
         }
     }
 
@@ -756,20 +997,7 @@ mod tests {
                 emitter.terminate_return(vec![result]);
             });
             let shapes = shapes(&ssa);
-            assert_eq!(
-                shapes.deferred_vals.len(),
-                2,
-                "{id:?}: both differences deferred"
-            );
-            assert_eq!(
-                shapes.deferred_products.len(),
-                1,
-                "{id:?}: the expression reads them"
-            );
-            assert!(
-                shapes.dual_use_vals.is_empty(),
-                "{id:?}: nothing needs them canonical"
-            );
+            assert_deferment(&shapes, id, (2, 1, 0));
         }
     }
 
@@ -779,11 +1007,7 @@ mod tests {
         for field in FIELDS {
             let id = field.id();
             let shapes = differences(field, &BigUint::from(4u8), false);
-            assert!(shapes.deferred_vals.is_empty(), "{id:?}: nothing deferred");
-            assert!(
-                shapes.deferred_products.is_empty(),
-                "{id:?}: nothing reads combinations"
-            );
+            assert_deferment(&shapes, id, (0, 0, 0));
         }
     }
 }

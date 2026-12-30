@@ -3,9 +3,11 @@ use crate::compiler::{
         shared::limbs::{single_cell_product_fits, widest_injective_int_bits, witness_limb_bits},
         wide_witness_ints::{
             rewriter::{
-                division::EuclideanDivision,
-                identity::{Factor, IdentityTemplate, LimbLayout, PolynomialIdentity, Target},
-                product::UnsignedProduct,
+                combination::Combination,
+                identity::{
+                    Bounds, IdentityTemplate, LimbLayout, Polarity, PolynomialIdentity, Target,
+                },
+                modular_expression::ModularExpression,
             },
             test_utils::{
                 FIELDS, IdentityWitnesses, bn254, carries_over_the_field, coefficients,
@@ -53,10 +55,12 @@ fn product(field: FieldConfig, bits: usize) -> HLSSA {
 /// [`planned_written_checks`] of a product of full-range witnesses, or [`None`] if a field whose
 /// widest injective width is `injective` cannot hold it.
 fn product_checks(widths: &[usize], injective: usize) -> Option<Vec<Option<usize>>> {
-    let factor = Factor::full(layout_of(widths));
-    let identity = UnsignedProduct::instantiate(
+    let factor = Bounds::full(layout_of(widths));
+    let product = [(Polarity::Positive, &factor, &factor)];
+    let no_linear: [&Bounds; 0] = [];
+    let identity = Combination::instantiate(
         injective,
-        (&factor, &factor, Target::Witnessed(factor.layout)),
+        (&product, &no_linear, Target::Witnessed(factor.layout)),
     )?;
     Some(planned_written_checks(&identity, widths, false))
 }
@@ -70,7 +74,7 @@ fn layout_of(widths: &[usize]) -> LimbLayout {
 /// order they are written, [`None`] for one nothing checks. The answer's limbs are written too
 /// unless `pinned`.
 fn planned_written_checks(
-    identity: &PolynomialIdentity<'_>,
+    identity: &PolynomialIdentity<'_, Bounds>,
     widths: &[usize],
     pinned: bool,
 ) -> Vec<Option<usize>> {
@@ -292,10 +296,12 @@ fn a_product_the_single_cell_cannot_hold_takes_the_schoolbook() {
 
 /// The range check on each witness the division's schoolbook writes, in order, at full operand ranges.
 pub(crate) fn division_carries(field: FieldConfig, widths: &[usize]) -> Vec<Option<usize>> {
-    let factor = Factor::full(layout_of(widths));
-    let identity = EuclideanDivision::instantiate(
+    let factor = Bounds::full(layout_of(widths));
+    let no_products: [(Polarity, &Bounds, &Bounds); 0] = [];
+    let dividend = [&factor];
+    let identity = ModularExpression::instantiate(
         widest_injective_int_bits(field),
-        (&factor, &factor, &factor, &factor),
+        (&no_products, &dividend, &factor, &factor, &factor),
     )
     .expect("the field holds the division's identity");
     planned_written_checks(&identity, widths, true)

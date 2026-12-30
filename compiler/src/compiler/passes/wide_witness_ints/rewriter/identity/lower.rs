@@ -7,7 +7,7 @@
 //! points `0, ±1, ±2, …`.
 use super::super::Rewriter;
 use super::{
-    Factor, IdentityTemplate, Limb, LimbLayout, LimbRange, Polarity, PolynomialIdentity, Target,
+    Factor, IdentityTemplate, IntegerRange, Limb, LimbLayout, Polarity, PolynomialIdentity, Target,
     Term,
 };
 use crate::compiler::{
@@ -56,11 +56,11 @@ impl IdentityFlags {
     fn new(
         rewriter: &mut Rewriter<'_, '_>,
         guard: Option<ValueId>,
-        target: Option<Target>,
+        target: Target,
         hint: CastTarget,
     ) -> Self {
         Self {
-            range_check_guard: guard.filter(|_| !matches!(target, Some(Target::Zero(_)))),
+            range_check_guard: guard.filter(|_| !matches!(target, Target::Zero(_))),
             pure_guard: guard.map(|condition| {
                 let pure = rewriter.pure_of(condition, rewriter.is_witness(condition));
                 rewriter.cast(pure, hint)
@@ -78,21 +78,21 @@ impl Rewriter<'_, '_> {
     pub(in super::super) fn identity<'f, S: IdentityTemplate>(
         &self,
         shape: S,
-        factors: S::Factors<'f>,
+        factors: S::Factors<'f, Factor>,
     ) -> PolynomialIdentity<'f> {
         S::instantiate(self.injective_bits(), factors).unwrap_or_else(|| {
             ice_unreachable!("the limb config admits every identity it lowers, but not {shape:?}")
         })
     }
 
-    /// An operand of an identity as its limbs at `bits`, with their bounds.
+    /// An operand of an identity as its limbs, with their bounds.
     ///
     /// A constant is cut at compile time, so limbs it does not reach are known zeros and drop out
     /// of the polynomial. A witnessed operand can have known limbs too (above a widened value, emptied by
     /// a constant shift, or known from an earlier gadget); each is taken as its constant, which is
     /// pinned by being one.
-    pub(in super::super) fn factor(&mut self, value: ValueId, bits: usize) -> Factor {
-        let layout = LimbLayout::new(bits, self.limb_bits());
+    pub(in super::super) fn factor(&mut self, value: ValueId) -> Factor {
+        let layout = LimbLayout::new(self.width_of(value), self.limb_bits());
         if let Some(constant) = self.ssa().get_const(value)
             && let Constant::Int(pattern) = constant.as_ref()
         {
@@ -100,7 +100,7 @@ impl Rewriter<'_, '_> {
         }
 
         let limbs = self
-            .chain_operand(value, bits, layout.num_limbs())
+            .chain_operand(value, layout.bits, layout.num_limbs())
             .into_iter()
             .enumerate()
             .map(|(index, limb)| match self.known(limb) {
@@ -111,34 +111,14 @@ impl Rewriter<'_, '_> {
         Factor::new(layout, limbs, self.is_witness(value), None)
     }
 
-    /// An operand as a [`Factor`]: its field combinations, with the ranges the shape analysis gave
-    /// them, where it is deferred and `combinations` says to read them; [`Self::factor`] otherwise,
-    /// with its known ranges where the shape analysis admitted the consumer over them.
-    pub(in super::super) fn operand_factor(
+    /// A deferred value's field combinations as a [`Factor`], each limb in its range.
+    pub(in super::super) fn combination_factor(
         &mut self,
         value: ValueId,
-        bits: usize,
-        combinations: bool,
+        ranges: Vec<IntegerRange>,
     ) -> Factor {
-        let Some(ranges) = self
-            .deferment_info
-            .deferred_ranges(value)
-            .filter(|_| combinations)
-        else {
-            let factor = self.factor(value, bits);
-            return match self
-                .deferment_info
-                .canonical_ranges(value)
-                .filter(|_| combinations)
-            {
-                Some(known) => factor.with_ranges(known.to_vec()),
-                None => factor,
-            };
-        };
-        let ranges = ranges.to_vec();
-        let layout = LimbLayout::new(bits, self.limb_bits());
-        let limbs = self.combinations[&value]
-            .iter()
+        let layout = LimbLayout::new(self.width_of(value), self.limb_bits());
+        let limbs = (self.combinations[&value].limbs.iter())
             .map(|&(limb, witnessed)| Limb::Combination(limb, witnessed))
             .collect();
         Factor::new(layout, limbs, true, None).with_ranges(ranges)
@@ -244,7 +224,7 @@ impl Rewriter<'_, '_> {
             if let Some(carry) = carry_in {
                 running_sum = self.bin(BinaryArithOpKind::SAdd, running_sum, carry);
             }
-            if let Some(Target::Witnessed(answer)) = target
+            if let Target::Witnessed(answer) = target
                 && column < answer.num_limbs()
             {
                 let width = answer.width(column);
@@ -367,14 +347,14 @@ impl Rewriter<'_, '_> {
     /// The answer's limbs as field elements: the `C` of [`Self::check_at_point`].
     fn answer_as_felts(
         &mut self,
-        target: Option<Target>,
+        target: Target,
         witnessed_answer_limbs: &[ValueId],
     ) -> Vec<ValueId> {
         match target {
             // The identity has no answer term.
-            Some(Target::Zero(_)) | None => Vec::new(),
+            Target::Zero(_) | Target::Integers => Vec::new(),
             // The answer's limbs were witnessed by `witness_columns`.
-            Some(Target::Witnessed(_)) => witnessed_answer_limbs.to_vec(),
+            Target::Witnessed(_) => witnessed_answer_limbs.to_vec(),
         }
     }
 
@@ -561,7 +541,7 @@ impl Rewriter<'_, '_> {
             match (term.rhs, *factors) {
                 (Some(rhs_factor), Some((lhs, rhs))) => {
                     let (Some(lhs_degree), Some(rhs_degree)) =
-                        (term.lhs.degree(), rhs_factor.degree())
+                        (term.lhs.bounds.degree(), rhs_factor.bounds.degree())
                     else {
                         continue;
                     };
@@ -591,7 +571,7 @@ impl Rewriter<'_, '_> {
                     ice_unreachable!("a quadratic term must have its factors as arrays")
                 }
                 (None, _) => {
-                    if column_idx < term.lhs.limbs.len() && !term.lhs.vanishes(column_idx) {
+                    if column_idx < term.lhs.limbs.len() && !term.lhs.bounds.vanishes(column_idx) {
                         let value = self.factor_limb_pure(term.lhs, column_idx, &hint_type);
                         values.push((term.polarity, value));
                     }
@@ -677,7 +657,9 @@ impl Rewriter<'_, '_> {
                 let pure = self.pure_of(*value, *witnessed);
                 match hint_type {
                     CastTarget::Field => pure,
-                    CastTarget::Int(bits) => self.signed_shadow(pure, &factor.ranges[limb], *bits),
+                    CastTarget::Int(bits) => {
+                        self.signed_shadow(pure, &factor.bounds.ranges[limb], *bits)
+                    }
                     _ => ice_unreachable!("a pure limb is a field element or an integer"),
                 }
             }
@@ -693,7 +675,7 @@ impl Rewriter<'_, '_> {
     pub(in super::super) fn signed_shadow(
         &mut self,
         pure: ValueId,
-        range: &LimbRange,
+        range: &IntegerRange,
         bits: usize,
     ) -> ValueId {
         let lift = (-&range.min).max(BigInt::zero());
@@ -729,7 +711,7 @@ impl Rewriter<'_, '_> {
         value: ValueId,
         target: &CastTarget,
     ) -> ValueId {
-        let Some(offset) = factor.top_offset(limb) else {
+        let Some(offset) = factor.bounds.top_offset(limb) else {
             return value;
         };
         match target {

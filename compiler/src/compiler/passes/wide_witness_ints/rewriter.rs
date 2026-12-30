@@ -3,7 +3,7 @@ use mavros_int_semantics::IntBits;
 
 use super::globals::Globals;
 use super::limb_config::LimbConfig;
-use super::types::{flat_limbs, limb_types, limb_widths, limbs_of, single, wide_witness_width};
+use super::types::{flat_limbs, int_width, limb_types, limb_widths, limbs_of, single};
 use crate::collections::HashMap;
 use crate::compiler::{
     Field,
@@ -23,15 +23,17 @@ use crate::compiler::{
 };
 
 use chain::{CarryOut, chained};
+use combination::Combination;
 use division::{Answer, Division};
 use lower::unguarded;
 use modular_expression::modular_expression;
-use product::UnsignedProduct;
 use shift::shifted;
 use sign::SignedProduct;
 
 mod cast;
 mod chain;
+mod combination;
+mod deferred;
 mod division;
 mod gadgets;
 mod identity;
@@ -42,10 +44,12 @@ mod shape;
 mod shift;
 mod sign;
 mod spread;
+mod terms;
 
-pub(super) use division::EuclideanDivision;
+use deferred::DeferredValue;
 pub(super) use division::divided;
-pub(super) use identity::IdentityShape;
+pub(super) use identity::{IdentityShape, LimbLayout};
+pub(super) use modular_expression::ModularExpression;
 #[cfg(test)]
 pub(super) use product::division_carries;
 pub(super) use product::multiplied;
@@ -87,8 +91,8 @@ struct Rewriter<'a, 'e> {
     /// Information anaylsed regarding deferent of normalising integers.
     deferment_info: &'a DefermentInfo,
 
-    /// Each deferred value's limbs as field elements, each with whether it is witnessed.
-    combinations: &'a mut HashMap<ValueId, Vec<(ValueId, bool)>>,
+    /// How each deferred value is held: its limbs as field elements, and its pure value.
+    combinations: &'a mut HashMap<ValueId, DeferredValue>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -265,7 +269,13 @@ impl<'a, 'e> Rewriter<'a, 'e> {
 
     /// The declared width of a witnessed integer this pass represents as limbs.
     fn wide_width(&self, value: ValueId) -> Option<usize> {
-        wide_witness_width(self.types.get_value_type(value), self.field())
+        self.limb_config()
+            .wide_width(self.types.get_value_type(value))
+    }
+
+    /// The declared width of an integer operand.
+    fn width_of(&self, value: ValueId) -> usize {
+        int_width(self.types.get_value_type(value))
     }
 
     fn ssa(&self) -> &HLSSA {
@@ -694,12 +704,12 @@ pub(super) fn lowered_identity(
         ice_unreachable!("`multiplied` and `divided` match only a binary operation");
     };
     let shape: Box<dyn IdentityShape> = match kind {
-        BinaryArithOpKind::UMul => Box::new(UnsignedProduct),
+        BinaryArithOpKind::UMul => Box::new(Combination::product()),
         BinaryArithOpKind::SMul => Box::new(SignedProduct),
         BinaryArithOpKind::UDiv
         | BinaryArithOpKind::URem
         | BinaryArithOpKind::SDiv
-        | BinaryArithOpKind::SRem => Box::new(EuclideanDivision),
+        | BinaryArithOpKind::SRem => Box::new(ModularExpression::EUCLIDEAN),
         _ => ice_unreachable!("`multiplied` and `divided` match only products and divisions"),
     };
     Some((bits, shape))

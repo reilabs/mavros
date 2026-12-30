@@ -2,15 +2,16 @@
 use mavros_artifacts::{FieldConfig, field::limbs::witness_limb_candidates_within};
 use num_bigint::BigInt;
 
+use super::types::wide_witness_width;
 use crate::compiler::{
     analysis::{flow_analysis::FlowAnalysis, types::TypeInfo, value_range_analysis::field_modulus},
     passes::{
         shared::{
             limbs::widest_injective_int_bits_for_modulus, unreachable::unreachable_on_this_field,
         },
-        wide_witness_ints::rewriter::{IdentityShape, lowered_identity},
+        wide_witness_ints::rewriter::{IdentityShape, LimbLayout, lowered_identity},
     },
-    ssa::hlssa::HLSSA,
+    ssa::hlssa::{HLSSA, Type},
 };
 
 #[cfg(test)]
@@ -50,6 +51,16 @@ impl LimbConfig {
 
     pub(super) fn injective_bits(&self) -> usize {
         self.injective_bits
+    }
+
+    /// How a value of `bits` is cut into limbs.
+    pub(super) fn layout(&self, bits: usize) -> LimbLayout {
+        LimbLayout::new(bits, self.limb_bits)
+    }
+
+    /// The width of a value of `ty` held as limbs, or [`None`] where it is not.
+    pub(super) fn wide_width(&self, ty: &Type) -> Option<usize> {
+        wide_witness_width(ty, self.field)
     }
 
     /// The widest limb of `field`, up to `max_limb_bits`, at which every identity is sound.
@@ -130,7 +141,7 @@ mod tests {
         passes::{
             shared::limbs::{limb_bits_for_modulus, witness_limb_bits},
             wide_witness_ints::{
-                rewriter::EuclideanDivision,
+                rewriter::ModularExpression,
                 test_utils::{FIELDS, limbed_widths, operation_with, run_pass},
             },
         },
@@ -142,7 +153,10 @@ mod tests {
         let get_limb_width = |modulus_bits: usize, widest: Option<usize>| {
             let required: Vec<Identity> = widest
                 .into_iter()
-                .map(|bits| (bits, Box::new(EuclideanDivision) as Box<dyn IdentityShape>))
+                .map(|bits| {
+                    let shape = Box::new(ModularExpression::EUCLIDEAN) as Box<dyn IdentityShape>;
+                    (bits, shape)
+                })
                 .collect();
             let modulus = BigInt::from(1) << (modulus_bits - 1);
             choose_limb_bits_for_modulus(&modulus, &required, limb_bits_for_modulus(&modulus)).ok()

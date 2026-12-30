@@ -2,7 +2,9 @@ use super::{
     multi_cell_int_bits,
     test_utils::{
         FIELDS, bn254, constraints_run, emitted, guard_every_instruction, limbed_widths,
-        operation_with, program_multiplying_differences, program_reducing_difference, run_pass,
+        operation_with, program_dividing_widened_product, program_multiplying_differences,
+        program_reducing_difference, program_reducing_difference_of_product,
+        program_reducing_widened_product, run_pass,
     },
     types::{limb_types, limb_widths},
 };
@@ -921,6 +923,101 @@ fn check_deferred_dividend<F: MavrosField>() {
     assert!(
         forgery::accepts_the_forgery::<F>(ssa, &[input(x), input(y)], |_| {}),
         "{id:?}: the remainder of a deferred dividend is refused"
+    );
+}
+
+/// Behavioral: `((x·y) as int(wide)) % p` where the dividend is a widened deferred product, is
+/// witnessed honestly from them on every field.
+#[test]
+fn a_division_of_a_widened_product_holds_for_honest_values() {
+    mavros_artifacts::for_each_field!(|F| check_widened_product_dividend::<F>());
+}
+
+fn check_widened_product_dividend<F: MavrosField>() {
+    let field = F::CONFIG;
+    let id = field.id();
+    let half = limbed_widths(field)[0];
+    let bits = 2 * half + 1;
+    let p = (BigUint::one() << half) - 1u8;
+    let (x, y) = (3u128, 5u128);
+    let remainder = BigUint::from(x * y) % &p;
+    let ssa = program_reducing_widened_product(
+        field,
+        (half, bits, bits + half),
+        &p,
+        true,
+        Some(&remainder),
+    );
+    let input = |value: u128| InputValueOrdered::Field(F::from_element(field.constant(value)));
+    assert!(
+        forgery::accepts_the_forgery::<F>(ssa, &[input(x), input(y)], |_| {}),
+        "{id:?}: the remainder of a widened product is refused"
+    );
+}
+
+/// Behavioral: both `n / p` and `n % p` of a widened deferred product `n = x·y` are witnessed
+/// honestly on every field, with `x` and `y` the largest inputs that fit both `half` bits and
+/// the field, so the quotient is wide.
+#[test]
+fn both_answers_of_a_widened_product_hold_for_honest_values() {
+    mavros_artifacts::for_each_field!(|F| check_widened_product_answers::<F>());
+}
+
+fn check_widened_product_answers<F: MavrosField>() {
+    let field = F::CONFIG;
+    let id = field.id();
+    let half = limbed_widths(field)[0];
+    let bits = 2 * half + 1;
+    let p = (BigUint::one() << half) - 1u8;
+    let fitting = half.min(field.field_bit_size() as usize) - 1;
+    let largest = (BigUint::one() << fitting) - 1u8;
+    let (x, y) = (&largest - 1u8, &largest - 2u8);
+    let (quotient, remainder) = (&x * &y / &p, &x * &y % &p);
+    let answers = [
+        (BinaryArithOpKind::UDiv, Some(&quotient)),
+        (BinaryArithOpKind::URem, Some(&remainder)),
+    ];
+    let ssa =
+        program_dividing_widened_product(field, (half, bits, bits + half), &p, true, &answers);
+    let input = |value: &BigUint| {
+        let element = field
+            .from_canonical_limbs(&value.to_u64_digits())
+            .expect("below the modulus");
+        InputValueOrdered::Field(F::from_element(element))
+    };
+    assert!(
+        forgery::accepts_the_forgery::<F>(ssa, &[input(&x), input(&y)], |_| {}),
+        "{id:?}: the quotient and remainder of a widened product are refused"
+    );
+}
+
+/// Behavioral: `(c − x·y) % p` where the dividend is a deferred difference carrying a subtracted
+/// product, is witnessed honestly from them on every field.
+#[test]
+fn a_division_of_a_difference_of_a_product_holds_for_honest_values() {
+    mavros_artifacts::for_each_field!(|F| check_difference_of_product_dividend::<F>());
+}
+
+fn check_difference_of_product_dividend<F: MavrosField>() {
+    let field = F::CONFIG;
+    let id = field.id();
+    let half = limbed_widths(field)[0];
+    let c = BigUint::one() << (2 * half);
+    let p = (BigUint::one() << half) - 1u8;
+    let (x, y) = (3u128, 5u128);
+    let remainder = (&c - BigUint::from(x * y)) % &p;
+    let ssa = program_reducing_difference_of_product(
+        field,
+        (half, 2 * half + 1),
+        &c,
+        &p,
+        true,
+        Some(&remainder),
+    );
+    let input = |value: u128| InputValueOrdered::Field(F::from_element(field.constant(value)));
+    assert!(
+        forgery::accepts_the_forgery::<F>(ssa, &[input(x), input(y)], |_| {}),
+        "{id:?}: the remainder of a difference of a product is refused"
     );
 }
 

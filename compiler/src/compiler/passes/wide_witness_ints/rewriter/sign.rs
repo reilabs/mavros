@@ -2,7 +2,11 @@ use super::{
     super::types::limb_widths,
     CarryOut, Rewriter,
     division::Answer,
-    identity::{ChainLayout, Factor, IdentityTemplate, Limb, LimbLayout, Polarity, Target, Term},
+    identity::{
+        Bounded, Bounds, ChainLayout, Factor, IdentityTemplate, Limb, LimbLayout, Polarity, Target,
+        Term,
+    },
+    terms::Terms,
 };
 
 use crate::compiler::{
@@ -22,9 +26,9 @@ pub(super) struct SignedProduct;
 
 impl IdentityTemplate for SignedProduct {
     /// `a`, `b` and `c`.
-    type Factors<'a> = (&'a Factor, &'a Factor, &'a Factor);
+    type Factors<'a, F: 'a> = (&'a F, &'a F, &'a F);
 
-    fn terms<'a>((a, b, c): Self::Factors<'a>) -> (Vec<Term<'a>>, Option<Target>) {
+    fn terms<'a, F: Bounded>((a, b, c): Self::Factors<'a, F>) -> (Vec<Term<'a, F>>, Target) {
         let terms = vec![
             Term {
                 polarity: Polarity::Positive,
@@ -39,7 +43,7 @@ impl IdentityTemplate for SignedProduct {
                 gated: false,
             },
         ];
-        (terms, None)
+        (terms, Target::Integers)
     }
 
     fn largest_layout(
@@ -48,7 +52,7 @@ impl IdentityTemplate for SignedProduct {
         limb_bits: usize,
         injective: usize,
     ) -> Option<ChainLayout> {
-        let full = Factor::full(LimbLayout::new(bits, limb_bits));
+        let full = Bounds::full(LimbLayout::new(bits, limb_bits));
         let identity = Self::instantiate(injective, (&full, &full, &full))?;
         Some(identity.into_layout())
     }
@@ -81,9 +85,9 @@ impl Rewriter<'_, '_> {
         let b = b.as_ref().unwrap_or(&a);
 
         let wide_integer_type = CastTarget::Int(2 * bits);
-        let pure_lhs = self.pure_whole(lhs, bits);
+        let pure_lhs = self.pure_whole(lhs);
         let pure_wide_lhs = self.cast(pure_lhs, wide_integer_type.clone());
-        let pure_rhs = self.pure_whole(rhs, bits);
+        let pure_rhs = self.pure_whole(rhs);
         let pure_wide_rhs = self.cast(pure_rhs, wide_integer_type);
 
         let product = self.bin(BinaryArithOpKind::UMul, pure_wide_lhs, pure_wide_rhs);
@@ -131,6 +135,7 @@ impl Rewriter<'_, '_> {
     /// always fits, being below the divisor's magnitude and so below `2^(N - 1)`.
     pub(super) fn divide_signed(
         &mut self,
+        result: ValueId,
         dividend: ValueId,
         divisor: ValueId,
         bits: usize,
@@ -143,14 +148,18 @@ impl Rewriter<'_, '_> {
         let d = self.factor_of(&d, widths, None);
         let mut pure_side = |operand: ValueId, magnitude: Option<ValueId>| {
             magnitude.unwrap_or_else(|| {
-                let whole = self.pure_whole(operand, bits);
+                let whole = self.pure_whole(operand);
                 self.pure_magnitude(whole, bits).0
             })
         };
 
         let pure_dividend = pure_side(dividend, pure_dividend);
         let pure_divisor = pure_side(divisor, pure_divisor);
-        let (q, r) = self.divide_factors(&n, &d, pure_dividend, pure_divisor, bits, widths, guard);
+        let terms = Terms {
+            products: Vec::new(),
+            linear: vec![n],
+        };
+        let (q, r) = self.divide(result, bits, &terms, &d, pure_dividend, pure_divisor, guard);
         let q = self.chain_limbs_of(&q, widths.len());
         let r = self.chain_limbs_of(&r, widths.len());
 

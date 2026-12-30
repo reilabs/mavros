@@ -1,20 +1,28 @@
 use super::{
     Rewriter,
-    division::unsigned_bound,
+    division::{positive_part, unsigned_bound},
     identity::{
-        ChainLayout, Factor, IdentityTemplate, LimbLayout, LimbRange, Polarity, Target, Term,
+        AnswerShape, Bounded, Bounds, ChainLayout, Factor, IdentityTemplate, LimbLayout, Polarity,
+        PolynomialIdentity, Target, Term,
     },
     lower::unguarded,
+    shape::Uses,
+    terms::{Reads, Terms},
 };
-use crate::compiler::{
-    analysis::types::FunctionTypeInfo,
-    passes::{
-        shared::{divmod_guard::nonzero_hint_divisor, limbs::witness_limb_bits},
-        wide_witness_ints::types::limb_widths,
-    },
-    ssa::{
-        ValueId,
-        hlssa::{BinaryArithOpKind, CastTarget, OpCode, builder::HLEmitter},
+use crate::{
+    collections::HashSet,
+    compiler::{
+        analysis::types::FunctionTypeInfo,
+        passes::{
+            shared::{divmod_guard::nonzero_hint_divisor, limbs::witness_limb_bits},
+            wide_witness_ints::types::limb_widths,
+        },
+        ssa::{
+            Instruction, ValueId,
+            hlssa::{
+                BinaryArithOpKind, CastTarget, CmpKind, Constant, HLSSA, OpCode, builder::HLEmitter,
+            },
+        },
     },
 };
 use mavros_artifacts::FieldConfig;
@@ -22,17 +30,34 @@ use mavros_int_semantics::IntBits;
 use num_bigint::BigUint;
 use num_traits::{One, Zero};
 
-/// `Σ aᵢ·bᵢ + Σ cⱼ − q·m − r = 0`: a sum of products and linear terms reduced by a modulus in one
-/// identity, with `products` products and `linear` linear terms.
+/// `q·m + r − Σ ±aᵢ·bᵢ − Σ cⱼ = 0`: a sum of signed products and linear terms reduced by a modulus
+/// in one identity, with `products` products and `linear` linear terms.
 #[derive(Clone, Copy, Debug)]
 pub(in super::super) struct ModularExpression {
     pub(in super::super) products: usize,
     pub(in super::super) linear: usize,
+    pub(in super::super) remainder_is_zero: bool,
 }
 
 impl ModularExpression {
+    /// `n = q·m + r`
+    pub(in super::super) const EUCLIDEAN: Self = ModularExpression {
+        products: 0,
+        linear: 1,
+        remainder_is_zero: false,
+    };
+
+    /// The shape of the expression over `terms`.
+    pub(super) fn of<F>(terms: &Terms<F>, remainder_is_zero: bool) -> Self {
+        ModularExpression {
+            products: terms.products.len(),
+            linear: terms.linear.len(),
+            remainder_is_zero,
+        }
+    }
+
     /// The width of `q`.
-    fn quotient_bits(self, bits: usize) -> usize {
+    pub(super) fn quotient_bits(self, bits: usize) -> usize {
         let max = (BigUint::one() << bits) - 1u8;
         let max_total = &max * &max * self.products + max.clone() * self.linear;
         (max_total.bits() as usize).max(1)
@@ -40,47 +65,51 @@ impl ModularExpression {
 }
 
 impl IdentityTemplate for ModularExpression {
-    /// The `aᵢ·bᵢ`, the `cⱼ`, `q`, `m` and `r`.
-    type Factors<'a> = (
-        &'a [(&'a Factor, &'a Factor)],
-        &'a [&'a Factor],
-        &'a Factor,
-        &'a Factor,
-        &'a Factor,
+    /// The `±aᵢ·bᵢ`, the `cⱼ`, `q`, `m` and `r`.
+    type Factors<'a, F: 'a> = (
+        &'a [(Polarity, &'a F, &'a F)],
+        &'a [&'a F],
+        &'a F,
+        &'a F,
+        &'a F,
     );
 
     /// The summands are gated, so they are zero where the guard is off, as `q` and `r` are hinted
     /// to be.
-    fn terms<'a>(
-        (products, linear, q, m, r): Self::Factors<'a>,
-    ) -> (Vec<Term<'a>>, Option<Target>) {
-        let products = products.iter().map(|&(a, b)| Term {
-            polarity: Polarity::Positive,
+    fn terms<'a, F: Bounded>(
+        (products, linear, q, m, r): Self::Factors<'a, F>,
+    ) -> (Vec<Term<'a, F>>, Target) {
+        let target = match (products, linear) {
+            ([], [n]) => Target::Zero(n.bounds().layout),
+            _ => Target::Integers,
+        };
+        let products = products.iter().map(|&(polarity, a, b)| Term {
+            polarity: polarity.flipped(),
             lhs: a,
             rhs: Some(b),
             gated: true,
         });
         let linear = linear.iter().map(|&c| Term {
-            polarity: Polarity::Positive,
+            polarity: Polarity::Negative,
             lhs: c,
             rhs: None,
             gated: true,
         });
         let reduction = [
             Term {
-                polarity: Polarity::Negative,
+                polarity: Polarity::Positive,
                 lhs: q,
                 rhs: Some(m),
                 gated: false,
             },
             Term {
-                polarity: Polarity::Negative,
+                polarity: Polarity::Positive,
                 lhs: r,
                 rhs: None,
                 gated: false,
             },
         ];
-        (products.chain(linear).chain(reduction).collect(), None)
+        (products.chain(linear).chain(reduction).collect(), target)
     }
 
     fn largest_layout(
@@ -89,44 +118,91 @@ impl IdentityTemplate for ModularExpression {
         limb_bits: usize,
         injective: usize,
     ) -> Option<ChainLayout> {
-        let full = Factor::full(LimbLayout::new(bits, limb_bits));
-        let quotient = Factor::full(LimbLayout::new(self.quotient_bits(bits), limb_bits));
-        let products = vec![(&full, &full); self.products];
-        let linear = vec![&full; self.linear];
-        let identity = Self::instantiate(injective, (&products, &linear, &quotient, &full, &full))?;
-        Some(identity.into_layout())
+        let layout = LimbLayout::new(bits, limb_bits);
+        let full = || Bounds::full(layout);
+        let terms = Terms {
+            products: (0..self.products)
+                .map(|_| (Polarity::Positive, full(), full()))
+                .collect(),
+            linear: (0..self.linear).map(|_| full()).collect(),
+        };
+        self.over_ranges(injective, layout, &terms, &full())
     }
 }
 
 impl ModularExpression {
-    /// Whether the field holds the expression over operands whose limbs lie in these ranges.
-    pub(super) fn admits(
+    /// The shape of `q`, and `r` when `r` is not zero.
+    fn answer_shapes<F: Bounded>(
         self,
         layout: LimbLayout,
-        injective: usize,
-        products: Vec<(Vec<LimbRange>, Vec<LimbRange>)>,
-        linear: Vec<Vec<LimbRange>>,
-        modulus: Vec<LimbRange>,
-    ) -> bool {
-        let LimbLayout {
-            bits,
-            low_limb_bits: limb_bits,
-        } = layout;
-        let factor = |ranges| Factor::full(layout).with_ranges(ranges);
-        let products: Vec<(Factor, Factor)> = products
-            .into_iter()
-            .map(|(lhs, rhs)| (factor(lhs), factor(rhs)))
-            .collect();
-        let linear: Vec<Factor> = linear.into_iter().map(factor).collect();
-        let m = factor(modulus);
-        let (quotient_max, remainder_max) = quotient_and_remainder_max(&products, &linear, &m);
-        let quotient = LimbLayout::new(self.quotient_bits(bits), limb_bits);
-        let q = Factor::full(quotient).with_ranges(LimbRange::below(&quotient_max, quotient));
-        let r = factor(LimbRange::below(&remainder_max, layout));
-        let product_refs: Vec<(&Factor, &Factor)> = products.iter().map(|(a, b)| (a, b)).collect();
-        let linear_refs: Vec<&Factor> = linear.iter().collect();
-        Self::instantiate(injective, (&product_refs, &linear_refs, &q, &m, &r)).is_some()
+        terms: &Terms<F>,
+        m: &F,
+    ) -> (AnswerShape, Option<AnswerShape>) {
+        let (q_max, r_max) = quotient_and_remainder_max(terms, m);
+        let q_bits = self.quotient_bits(layout.bits);
+        let q_shape = AnswerShape {
+            layout: LimbLayout::new(q_bits, layout.low_limb_bits),
+            max: q_max,
+        };
+        let r_shape = (!self.remainder_is_zero).then_some(AnswerShape { layout, max: r_max });
+        (q_shape, r_shape)
     }
+
+    /// The layout of the identity over operands of the given ranges.
+    /// Returns [`None`] where the field cannot hold it.
+    fn over_ranges(
+        self,
+        injective: usize,
+        layout: LimbLayout,
+        terms: &Terms<Bounds>,
+        m: &Bounds,
+    ) -> Option<ChainLayout> {
+        let zero = || Bounds::constant(layout, &IntBits::zero(layout.bits));
+        let (q_shape, r_shape) = self.answer_shapes(layout, terms, m);
+        let q = q_shape.bounds();
+        let r = r_shape.map_or_else(zero, |remainder| remainder.bounds());
+        let (products, linear) = terms.refs();
+        Self::instantiate(injective, (&products, &linear, &q, m, &r))
+            .map(PolynomialIdentity::into_layout)
+    }
+
+    /// Whether the field holds the modular expression of `terms` reduced by `modulus`, with the
+    /// remainder cut as `layout`.
+    pub(super) fn admits(
+        layout: LimbLayout,
+        injective: usize,
+        terms: &Terms<Bounds>,
+        modulus: &Bounds,
+        remainder_is_zero: bool,
+    ) -> bool {
+        Self::of(terms, remainder_is_zero)
+            .over_ranges(injective, layout, terms, modulus)
+            .is_some()
+    }
+}
+
+/// The terms of the modular expression over `products`, `linear` and `modulus`.
+/// Returns [`None`] where an operand cannot be read as the identity needs it.
+pub(super) fn modular_terms<F: Bounded>(
+    products: &[(ValueId, ValueId)],
+    linear: &[ValueId],
+    modulus: ValueId,
+    reads: &mut impl Reads<F>,
+) -> Option<(Terms<F>, F)> {
+    let products = (products.iter())
+        .map(|&(lhs, rhs)| {
+            Some((
+                Polarity::Positive,
+                reads.as_factor(lhs)?,
+                reads.as_factor(rhs)?,
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let linear = (linear.iter())
+        .map(|&value| reads.as_factor(value))
+        .collect::<Option<Vec<_>>>()?;
+    let modulus = reads.canonical(modulus)?;
+    Some((Terms { products, linear }, modulus))
 }
 
 impl Rewriter<'_, '_> {
@@ -135,7 +211,7 @@ impl Rewriter<'_, '_> {
     ///
     /// The quotient `q` of the sum by `m`, as wide as the sum can be, and the remainder `r` are
     /// witnessed as limbs from a pure-side division at that width, and pinned by
-    /// `Σ aᵢ·bᵢ + Σ cⱼ − q·m − r == 0` and `r < m`, the latter refusing a zero modulus. Together
+    /// `q·m + r − Σ aᵢ·bᵢ − Σ cⱼ == 0` and `r < m`, the latter refusing a zero modulus. Together
     /// they admit exactly the Euclidean pair, and the answer is `r`.
     ///
     /// Under a guard, the pure side divides zero by one where the guard is off, so `q`, `r` and
@@ -157,103 +233,120 @@ impl Rewriter<'_, '_> {
             ice_unreachable!("`modular_expression` matches only a modular expression");
         };
 
-        let wide = shape.quotient_bits(bits);
-        let widths = limb_widths(bits, self.limb_bits());
-        let quotient_widths = limb_widths(wide, self.limb_bits());
-
         let combinations = self.deferment_info.accepts(*result);
-        let mut factor = |value| self.operand_factor(value, bits, combinations);
-        let products: Vec<(Factor, Factor)> = product_values
-            .iter()
-            .map(|&(lhs, rhs)| (factor(lhs), factor(rhs)))
-            .collect();
-        let linear: Vec<Factor> = linear_values.iter().map(|&value| factor(value)).collect();
-        let m = factor(*modulus);
-        let (quotient_hint, remainder_hint) = self.modular_expression_hints(
+        let (terms, m) = modular_terms(
             product_values,
             linear_values,
             *modulus,
-            bits,
-            wide,
-            guard,
-        );
-
-        let (quotient_max, remainder_max) = quotient_and_remainder_max(&products, &linear, &m);
-        let q = self.witness_hinted(quotient_hint, wide, &quotient_widths, &quotient_max);
-        let r = self.witness_hinted(remainder_hint, bits, &widths, &remainder_max);
-
-        let product_refs: Vec<(&Factor, &Factor)> = products.iter().map(|(a, b)| (a, b)).collect();
-        let linear_refs: Vec<&Factor> = linear.iter().collect();
-        let identity = self.identity(shape, (&product_refs, &linear_refs, &q, &m, &r));
-        self.lower_identity(&identity, guard);
-        self.constrain_below(&r, &m, &widths, guard);
-
+            &mut self.reads(combinations),
+        )
+        .unwrap_or_else(|| ice!("the analysis admitted the expression over these operands"));
+        let wide = shape.quotient_bits(bits);
+        let pure_sum = self.pure_sum(product_values, linear_values, wide);
+        let pure_modulus = self.pure_widened(*modulus, wide);
+        let (_, r) = self.divide(*result, bits, &terms, &m, pure_sum, pure_modulus, guard);
         let answer = r.limbs.iter().map(|limb| self.limb_field(limb)).collect();
+        let widths = limb_widths(bits, self.limb_bits());
         self.deliver(*result, answer, &widths, bits, None);
         true
     }
 
-    /// The pure-side quotient and remainder of the sum by `modulus`, at `wide` and `bits`.
-    ///
-    /// Under a guard it divides zero by one where the guard is off, so both are zero there. A zero
-    /// modulus is hinted as one, which the constraints refuse anyway.
-    fn modular_expression_hints(
+    /// `Σ aᵢ·bᵢ + Σ cⱼ` on the pure side at `wide`, from the operands' whole values.
+    pub(super) fn pure_sum(
         &mut self,
         products: &[(ValueId, ValueId)],
         linear: &[ValueId],
-        modulus: ValueId,
-        bits: usize,
         wide: usize,
-        guard: Option<ValueId>,
-    ) -> (ValueId, ValueId) {
-        let mut summands = vec![];
+    ) -> ValueId {
+        let mut total = self.int_const(IntBits::zero(wide));
         for &(lhs, rhs) in products {
-            let pure_lhs = self.pure_widened(lhs, bits, wide);
-            let pure_rhs = self.pure_widened(rhs, bits, wide);
-            summands.push(self.bin(BinaryArithOpKind::UMul, pure_lhs, pure_rhs));
+            let pure_lhs = self.pure_widened(lhs, wide);
+            let pure_rhs = self.pure_widened(rhs, wide);
+            let product = self.bin(BinaryArithOpKind::UMul, pure_lhs, pure_rhs);
+            total = self.bin(BinaryArithOpKind::UAdd, total, product);
         }
         for &value in linear {
-            summands.push(self.pure_widened(value, bits, wide));
+            let pure = self.pure_widened(value, wide);
+            total = self.bin(BinaryArithOpKind::UAdd, total, pure);
         }
-        let mut pure_total = match summands.split_first() {
-            Some((&first, rest)) => rest.iter().fold(first, |total, &summand| {
-                self.bin(BinaryArithOpKind::UAdd, total, summand)
-            }),
-            None => self.int_const(IntBits::zero(wide)),
-        };
-        let mut pure_modulus = self.pure_widened(modulus, bits, wide);
+        total
+    }
+
+    /// Return `q` and `r` of `Σ ±aᵢ·bᵢ + Σ cⱼ = q·m + r`.
+    ///
+    /// `q` and `r` are witnessed from a pure-side division, and pinned by the identity and
+    /// `r < m`, which rejects a zero modulus. When `result` is only ever asserted to be zero
+    /// and `m` is a known compile-time non-zero constant, `r` is not witnessed and we check that `m`
+    /// directly divides the sum.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn divide(
+        &mut self,
+        result: ValueId,
+        bits: usize,
+        terms: &Terms<Factor>,
+        m: &Factor,
+        mut pure_sum: ValueId,
+        mut pure_modulus: ValueId,
+        guard: Option<ValueId>,
+    ) -> (Factor, Factor) {
+        let remainder_is_zero = self.deferment_info.is_zero_remainder(result);
+        let shape = ModularExpression::of(terms, remainder_is_zero);
+        let widths = limb_widths(bits, self.limb_bits());
+        let layout = LimbLayout::new(bits, self.limb_bits());
+        let (quotient, remainder) = shape.answer_shapes(layout, terms, m);
+        let wide = quotient.layout.bits;
         if let Some(condition) = guard {
             let condition = self.pure_of(condition, self.is_witness(condition));
             let zero = self.int_const(IntBits::zero(wide));
             let one = self.int_const(IntBits::one(wide));
-            pure_total = self.select(condition, pure_total, zero);
+            pure_sum = self.select(condition, pure_sum, zero);
             pure_modulus = self.select(condition, pure_modulus, one);
         }
         let pure_modulus = nonzero_hint_divisor(self, pure_modulus, wide);
-        let quotient_hint = self.bin(BinaryArithOpKind::UDiv, pure_total, pure_modulus);
-        let remainder_hint = self.bin(BinaryArithOpKind::URem, pure_total, pure_modulus);
-        let remainder_hint = self.cast(remainder_hint, CastTarget::Int(bits));
-        (quotient_hint, remainder_hint)
+        let quotient_hint = self.bin(BinaryArithOpKind::UDiv, pure_sum, pure_modulus);
+        let q = self.witness_answer(quotient_hint, &quotient);
+        let r = match &remainder {
+            None => Factor::constant(layout, &IntBits::zero(bits)),
+            Some(remainder) => {
+                let hint = self.bin(BinaryArithOpKind::URem, pure_sum, pure_modulus);
+                let hint = if wide == bits {
+                    hint
+                } else {
+                    self.cast(hint, CastTarget::Int(bits))
+                };
+                self.witness_answer(hint, remainder)
+            }
+        };
+
+        let (products, linear) = terms.refs();
+        let identity = self.identity(shape, (&products, &linear, &q, m, &r));
+        self.lower_identity(&identity, guard);
+        if !shape.remainder_is_zero {
+            self.constrain_below(&r, m, &widths, guard);
+        }
+        (q, r)
     }
 
-    /// `value` of `bits` on the pure side, widened to `wide`.
-    fn pure_widened(&mut self, value: ValueId, bits: usize, wide: usize) -> ValueId {
-        let pure = self.pure_whole(value, bits);
+    /// `value` on the pure side, widened to `wide` where it is narrower.
+    pub(super) fn pure_widened(&mut self, value: ValueId, wide: usize) -> ValueId {
+        let pure = self.pure_whole(value);
+        if self.width_of(value) == wide {
+            return pure;
+        }
         self.cast(pure, CastTarget::Int(wide))
     }
 }
 
-/// The largest quotient and remainder of the sum by `m`, from the factors' bounds.
-fn quotient_and_remainder_max(
-    products: &[(Factor, Factor)],
-    linear: &[Factor],
-    m: &Factor,
-) -> (BigUint, BigUint) {
-    let total_max: BigUint = products
-        .iter()
-        .map(|(a, b)| unsigned_bound(a.largest()) * unsigned_bound(b.largest()))
-        .chain(linear.iter().map(|c| unsigned_bound(c.largest())))
+/// The largest quotient and remainder of the sum of `terms` by `m`, from the factors' bounds.
+fn quotient_and_remainder_max<F: Bounded>(terms: &Terms<F>, m: &F) -> (BigUint, BigUint) {
+    let total_max: BigUint = (terms.products.iter())
+        .filter(|(polarity, ..)| *polarity == Polarity::Positive)
+        .map(|(_, a, b)| {
+            unsigned_bound(a.bounds().largest()) * unsigned_bound(b.bounds().largest())
+        })
+        .chain((terms.linear.iter()).map(|c| positive_part(c.bounds().largest())))
         .sum();
+    let m = m.bounds();
     let modulus_max = unsigned_bound(m.largest());
     let quotient_max = &total_max / unsigned_bound(m.smallest()).max(BigUint::one());
     let remainder_max = if modulus_max.is_zero() {
@@ -262,6 +355,60 @@ fn quotient_and_remainder_max(
         (modulus_max - 1u8).min(total_max)
     };
     (quotient_max, remainder_max)
+}
+
+/// Whether the quotient of the sum of `terms` by `m` fits `bits`, from the factors' bounds.
+pub(super) fn quotient_fits<F: Bounded>(bits: usize, terms: &Terms<F>, m: &F) -> bool {
+    quotient_and_remainder_max(terms, m).0.bits() as usize <= bits
+}
+
+/// The remainders of reduction by a non-zero constant whose uses assert that the are zero.
+pub(super) fn zero_remainders(ssa: &HLSSA, uses: &Uses<'_>) -> HashSet<ValueId> {
+    (uses.ops.iter())
+        .filter(|op| has_constant_modulus(ssa, op))
+        .flat_map(|op| op.get_results().copied())
+        .filter(|&result| only_asserted_zero(ssa, uses, result))
+        .collect()
+}
+
+/// Whether `op` is an unguarded reduction by a non-zero constant.
+fn has_constant_modulus(ssa: &HLSSA, op: &OpCode) -> bool {
+    let modulus = match op {
+        OpCode::BinaryArithOp {
+            kind: BinaryArithOpKind::URem,
+            rhs,
+            ..
+        } => *rhs,
+        OpCode::ModularExpression { modulus, .. } => *modulus,
+        _ => return false,
+    };
+    matches!(
+        ssa.get_const(modulus).as_deref(),
+        Some(Constant::Int(pattern)) if !pattern.is_zero()
+    )
+}
+
+/// Whether every use of `value` asserts that it is zero.
+fn only_asserted_zero(ssa: &HLSSA, uses: &Uses<'_>, value: ValueId) -> bool {
+    let asserts_zero = |op: &OpCode| match op {
+        OpCode::AssertCmp {
+            kind: CmpKind::Eq,
+            lhs,
+            rhs,
+        } => [*lhs, *rhs].contains(&value) && (is_zero(ssa, *lhs) || is_zero(ssa, *rhs)),
+        _ => false,
+    };
+    uses.any(value)
+        && !uses.read_by_a_terminator.contains(&value)
+        && (uses.ops_reading(value).iter()).all(|&index| asserts_zero(uses.ops[index]))
+}
+
+/// Whether `value` is the integer constant zero.
+fn is_zero(ssa: &HLSSA, value: ValueId) -> bool {
+    matches!(
+        ssa.get_const(value).as_deref(),
+        Some(Constant::Int(pattern)) if pattern.is_zero()
+    )
 }
 
 /// The width and shape of the modular expression the representation lowers, if `op` is one:
@@ -288,9 +435,11 @@ pub(super) fn modular_expression(
         .chain(linear)
         .chain([modulus])
         .any(|value| types.get_value_type(*value).is_witness_of());
+    // Not exact, the largest it can be: the lowering may find `r` zero.
     let shape = ModularExpression {
         products: products.len(),
         linear: linear.len(),
+        remainder_is_zero: false,
     };
     (witnessed && bits > witness_limb_bits(field)).then_some((bits, shape))
 }

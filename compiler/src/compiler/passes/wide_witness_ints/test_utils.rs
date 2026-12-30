@@ -229,6 +229,122 @@ pub(super) fn program_reducing_difference(
     ssa
 }
 
+/// `main(x, y) -> Field`:
+/// 1. `x` and `y` are `WitnessOf<int(half)>`, or fields cast to `int(half)`.
+/// 2. `r = (((x as int(bits)) · (y as int(bits))) as int(wide)) % p`.
+/// 3. Where given, assert `r == remainder` as field elements.
+pub(super) fn program_reducing_widened_product(
+    field: FieldConfig,
+    dims: (usize, usize, usize),
+    p: &BigUint,
+    from_fields: bool,
+    remainder: Option<&BigUint>,
+) -> HLSSA {
+    let answers = [(BinaryArithOpKind::URem, remainder)];
+    program_dividing_widened_product(field, dims, p, from_fields, &answers)
+}
+
+/// `main(x, y) -> Field`:
+/// 1. `x` and `y` are `WitnessOf<int(half)>`, or fields cast to `int(half)`.
+/// 2. `n = ((x as int(bits)) · (y as int(bits))) as int(wide)`.
+/// 3. For each `(kind, expected)` of `answers`, `a = n <kind> p`, asserted equal to `expected`
+///    as field elements where given.
+/// 4. Returns the last answer as a field element.
+pub(super) fn program_dividing_widened_product(
+    field: FieldConfig,
+    (half, bits, wide): (usize, usize, usize),
+    p: &BigUint,
+    from_fields: bool,
+    answers: &[(BinaryArithOpKind, Option<&BigUint>)],
+) -> HLSSA {
+    let mut ssa = HLSSA::with_main(field, "main".to_string());
+    let main = ssa.get_unique_entrypoint_id();
+    HLSSABuilder::new(&mut ssa).modify_function(main, |builder| {
+        builder.function.add_return_type(Type::field());
+        let entry = builder.function.get_entry_id();
+        let mut emitter = builder
+            .block(entry)
+            .with_source_location(SourceLocation::synthetic("widened"));
+        let [x, y] = [(); 2].map(|_| {
+            let narrow = if from_fields {
+                let input = emitter.add_parameter(Type::field());
+                emitter.cast_to(CastTarget::Int(half), input)
+            } else {
+                emitter.add_parameter(Type::witness_of(Type::int(half)))
+            };
+            emitter.cast_to(CastTarget::Int(bits), narrow)
+        });
+        let product = emitter.umul(x, y);
+        let widened = emitter.cast_to(CastTarget::Int(wide), product);
+        let modulus = emitter.int_const(IntBits::from_biguint(wide, p));
+        let mut result = None;
+        for &(kind, expected) in answers {
+            let answer = emitter.bin(kind, widened, modulus);
+            let answer = emitter.cast_to(CastTarget::Field, answer);
+            if let Some(expected) = expected {
+                let modulus = biguint_of_limbs(field.modulus_limbs());
+                let expected = field
+                    .from_canonical_limbs(&(expected % &modulus).to_u64_digits())
+                    .expect("reduced");
+                let expected = emitter.field_const(expected);
+                emitter.assert_eq(answer, expected);
+            }
+            result = Some(answer);
+        }
+        let result = result.expect("a division asks for an answer");
+        emitter.terminate_return(vec![result]);
+    });
+    ssa
+}
+
+/// `main(x, y) -> Field`:
+/// 1. `x` and `y` are `WitnessOf<int(half)>`, or fields cast to `int(half)`.
+/// 2. `r = (c − (x as int(bits))·(y as int(bits))) % p`.
+/// 3. Where given, assert `r == remainder` as field elements.
+pub(super) fn program_reducing_difference_of_product(
+    field: FieldConfig,
+    (half, bits): (usize, usize),
+    c: &BigUint,
+    p: &BigUint,
+    from_fields: bool,
+    remainder: Option<&BigUint>,
+) -> HLSSA {
+    let mut ssa = HLSSA::with_main(field, "main".to_string());
+    let main = ssa.get_unique_entrypoint_id();
+    HLSSABuilder::new(&mut ssa).modify_function(main, |builder| {
+        builder.function.add_return_type(Type::field());
+        let entry = builder.function.get_entry_id();
+        let mut emitter = builder
+            .block(entry)
+            .with_source_location(SourceLocation::synthetic("difference_of_product"));
+        let [x, y] = [(); 2].map(|_| {
+            let narrow = if from_fields {
+                let input = emitter.add_parameter(Type::field());
+                emitter.cast_to(CastTarget::Int(half), input)
+            } else {
+                emitter.add_parameter(Type::witness_of(Type::int(half)))
+            };
+            emitter.cast_to(CastTarget::Int(bits), narrow)
+        });
+        let product = emitter.umul(x, y);
+        let c = emitter.int_const(IntBits::from_biguint(bits, c));
+        let difference = emitter.usub(c, product);
+        let modulus = emitter.int_const(IntBits::from_biguint(bits, p));
+        let reduced = emitter.urem(difference, modulus);
+        let result = emitter.cast_to(CastTarget::Field, reduced);
+        if let Some(remainder) = remainder {
+            let modulus = biguint_of_limbs(field.modulus_limbs());
+            let expected = field
+                .from_canonical_limbs(&(remainder % &modulus).to_u64_digits())
+                .expect("reduced");
+            let expected = emitter.field_const(expected);
+            emitter.assert_eq(result, expected);
+        }
+        emitter.terminate_return(vec![result]);
+    });
+    ssa
+}
+
 /// Wrap every instruction of `ssa`'s entry block in a guard on a new witnessed condition, which
 /// is returned.
 pub(super) fn guard_every_instruction(ssa: &mut HLSSA) -> ValueId {

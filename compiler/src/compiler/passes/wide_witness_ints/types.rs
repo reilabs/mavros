@@ -98,6 +98,12 @@ pub(super) fn wide_witness_width(ty: &Type, field: FieldConfig) -> Option<usize>
     }
 }
 
+/// The declared width of an integer operand.
+pub(super) fn int_width(ty: &Type) -> usize {
+    ty.int_width()
+        .unwrap_or_else(|| ice!("an operand of an identity is an integer"))
+}
+
 /// The limbs of a value; an unmapped value is one limb, the value itself.
 pub(super) fn limbs_of(value_map: &HashMap<ValueId, Vec<ValueId>>, value: ValueId) -> Vec<ValueId> {
     value_map

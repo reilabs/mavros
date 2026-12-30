@@ -62,7 +62,10 @@ use crate::{
 // VALUE RANGE ANALYSIS
 // ================================================================================================
 
-pub struct ValueRangeAnalysis;
+pub struct ValueRangeAnalysis {
+    /// Whether integers wider than a host word are tracked.
+    tracks_wide_ints: bool,
+}
 
 /// How many times a single value's range may be refined before the solver gives up on the descent
 /// terminating and widens it instead.
@@ -81,8 +84,19 @@ const WIDEN_AFTER: usize = 96;
 const ITER_LIMIT: usize = 256;
 
 impl ValueRangeAnalysis {
+    /// The analysis as the pipeline runs it, with integers wider than a host word left at their
+    /// full range.
     pub fn new() -> Self {
-        Self
+        Self {
+            tracks_wide_ints: false,
+        }
+    }
+
+    /// The analysis tracking integers of every width.
+    pub fn tracking_wide_ints() -> Self {
+        Self {
+            tracks_wide_ints: true,
+        }
     }
 
     #[instrument(skip_all, name = "ValueRangeAnalysis::run")]
@@ -330,8 +344,8 @@ impl ValueRangeAnalysis {
         field: FieldConfig,
         facts: &[BranchFact],
     ) {
-        // Precise tracking stops at a host word: a wider value keeps the full range its type
-        // seeds, and no transfer refines it.
+        // Precise tracking stops at a host word unless `tracks_wide_ints`: a wider value keeps
+        // the full range its type seeds, and no transfer refines it.
         //
         // **Widening a range is always sound here**, so this is a cost decision. Every consumer
         // acts only on a proof (`overflow_provably_impossible`, `shift_amount_provably_in_range`,
@@ -347,12 +361,13 @@ impl ValueRangeAnalysis {
         // The cost avoided: [`ValueRange`] bounds are [`BigInt`]s, so a range on an `int16384` is
         // arithmetic on 2 KB numbers and an interval multiply is four bignum multiplies. Both the
         // instruction count and the work per instruction grow with the width.
-        if instr.get_results().any(|v| {
+        let too_wide = |v: &ValueId| {
             matches!(
                 types.get_value_type(*v).strip_witness().expr,
                 TypeExpr::Int(bits) if bits > HOST_WORD_BITS
             )
-        }) {
+        };
+        if !self.tracks_wide_ints && instr.get_results().any(too_wide) {
             return;
         }
 
