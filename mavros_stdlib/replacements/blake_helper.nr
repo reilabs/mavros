@@ -1,5 +1,3 @@
-use crate::ops::WrappingAdd;
-
 pub global IV: [u32; 8] = [
     0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
 ];
@@ -40,23 +38,9 @@ pub fn le_bytes_from_words(words: [u32; 8]) -> [u8; 32] {
     out
 }
 
-#[field(bn254)]
-pub fn g(a: u32, b: u32, c: u32, d: u32, mx: u32, my: u32) -> (u32, u32, u32, u32) {
-    let a = a.wrapping_add(b).wrapping_add(mx);
-    let d = rotr16(d ^ a);
-    let c = c.wrapping_add(d);
-    let b = rotr12(b ^ c);
-    let a = a.wrapping_add(b).wrapping_add(my);
-    let d = rotr8(d ^ a);
-    let c = c.wrapping_add(d);
-    let b = rotr7(b ^ c);
-    (a, b, c, d)
-}
-
-// std's u32::wrapping_add converts through Field. Keep these sums in integers on every
-// field other than bn254, so the carry is truncated without a native-field bit decomposition.
-// At most three u32 words are added, so u34 holds the sum in one element on every field.
-#[field(not(bn254))]
+// std's u32::wrapping_add converts through Field. Keep these sums in integers, so the carry is
+// truncated without a native-field bit decomposition. At most three u32 words are added, so u34
+// holds the sum in one element on every field.
 pub fn g(a: u32, b: u32, c: u32, d: u32, mx: u32, my: u32) -> (u32, u32, u32, u32) {
     let a = (a as u34 + b as u34 + mx as u34) as u32;
     let d = rotr16(d ^ a);
