@@ -10,7 +10,7 @@ use mavros_artifacts::{Bls12_381, Bn254, FieldId, Goldilocks};
 use crate::{
     ConstraintsLayout, FlamegraphProfile, FlamegraphStackId, LogupStrides, TableKind,
     WitnessLayout,
-    array::{BoxedLayout, BoxedValue, DataType},
+    array::{BlockPool, BoxedLayout, BoxedValue, DataType},
     int_limbs,
     interpreter::{Frame, Handler},
 };
@@ -1063,6 +1063,10 @@ impl Default for InstructionProfile {
 pub struct VM {
     pub data: Arrays,
     pub allocation_instrumenter: AllocationInstrumenter,
+
+    /// The values a free still has to visit, kept between frees for its capacity.
+    pub(crate) free_worklist: Vec<BoxedValue>,
+    pub(crate) blocks: BlockPool,
     pub tables: Vec<TableInfo>,
 
     /// Lazily-allocated rangecheck tables, indexed by table size in bits (a `2^bits`-row table).
@@ -1128,6 +1132,8 @@ impl VM {
                 },
             },
             allocation_instrumenter: AllocationInstrumenter::new(),
+            free_worklist: vec![],
+            blocks: BlockPool::new(),
             tables: vec![],
             rgchk_tables: [None; NUM_TABLE_SIZE_SLOTS],
             spread_tables: [None; NUM_TABLE_SIZE_SLOTS],
@@ -1190,6 +1196,8 @@ impl VM {
         Self {
             data,
             allocation_instrumenter: AllocationInstrumenter::new(),
+            free_worklist: vec![],
+            blocks: BlockPool::new(),
             tables: vec![],
             rgchk_tables: [None; NUM_TABLE_SIZE_SLOTS],
             spread_tables: [None; NUM_TABLE_SIZE_SLOTS],
@@ -4109,6 +4117,16 @@ mod tests {
             ptr::null_mut(),
             vec![],
         )
+    }
+
+    #[test]
+    #[should_panic(expected = "a freed value was released again")]
+    fn releasing_a_freed_value_panics() {
+        let mut tapes = vec![<Goldilocks as mavros_artifacts::MavrosField>::ZERO; 8];
+        let mut vm = witgen_vm_on(&mut tapes);
+        let array = BoxedValue::alloc(BoxedLayout::array(4, false), &mut vm);
+        array.dec_rc(&mut vm);
+        array.dec_rc(&mut vm);
     }
 
     /// The number of the first Goldilocks copy, `goldilocks_r1c`, which `opcode_numbers_are_pinned`

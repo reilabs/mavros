@@ -1,6 +1,5 @@
 use std::{
     alloc::{self, Layout},
-    collections::VecDeque,
     ptr,
 };
 
@@ -140,13 +139,63 @@ pub struct ADSum<F> {
     pub dc: F,
 }
 
+/// The freed blocks of one VM, kept by size so that a run reuses them rather than going back to
+/// the system allocator for every value and call frame.
+pub(crate) struct BlockPool {
+    /// `free[n]` holds blocks of `n` words.
+    free: [Vec<*mut u64>; Self::SIZES],
+}
+
+impl BlockPool {
+    /// Blocks of this many words or more go straight to the system allocator.
+    const SIZES: usize = 64;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            free: std::array::from_fn(|_| vec![]),
+        }
+    }
+
+    /// A block of `words` words, whose contents are unspecified.
+    #[inline(always)]
+    pub(crate) fn alloc(&mut self, words: usize) -> *mut u64 {
+        match self.free.get_mut(words).and_then(Vec::pop) {
+            Some(block) => block,
+            None => unsafe { alloc::alloc(Layout::array::<u64>(words).unwrap()) as *mut u64 },
+        }
+    }
+
+    /// Takes back a block that [`Self::alloc`] gave out for `words` words.
+    #[inline(always)]
+    pub(crate) fn free(&mut self, block: *mut u64, words: usize) {
+        match self.free.get_mut(words) {
+            Some(blocks) => blocks.push(block),
+            None => unsafe {
+                alloc::dealloc(block as *mut u8, Layout::array::<u64>(words).unwrap());
+            },
+        }
+    }
+}
+
+impl Drop for BlockPool {
+    fn drop(&mut self) {
+        for (words, blocks) in self.free.iter().enumerate() {
+            for block in blocks {
+                unsafe {
+                    alloc::dealloc(*block as *mut u8, Layout::array::<u64>(words).unwrap());
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct BoxedValue(pub *mut u64);
 
 impl BoxedValue {
     pub fn alloc(layout: BoxedLayout, vm: &mut VM) -> Self {
         let arr_size = layout.underlying_array_size();
-        let ptr = unsafe { alloc::alloc(Layout::array::<u64>(arr_size).unwrap()) } as *mut u64;
+        let ptr = vm.blocks.alloc(arr_size);
         vm.allocation_instrumenter
             .alloc(AllocationType::Heap, arr_size);
         unsafe {
@@ -309,11 +358,11 @@ impl BoxedValue {
 
     fn free(&self, vm: &mut VM) {
         let arr_size = self.layout().underlying_array_size();
-        unsafe {
-            alloc::dealloc(self.0 as *mut u8, Layout::array::<u64>(arr_size).unwrap());
-            vm.allocation_instrumenter
-                .free(AllocationType::Heap, arr_size);
-        }
+        // A freed value has no references, which lets a second release of it be caught.
+        unsafe { *self.rc() = 0 };
+        vm.blocks.free(self.0, arr_size);
+        vm.allocation_instrumenter
+            .free(AllocationType::Heap, arr_size);
     }
 
     // #[inline(always)]
@@ -334,9 +383,10 @@ impl BoxedValue {
     /// Frees a value whose reference count is 1, with everything only it holds. A dying AD node
     /// back-propagates its derivatives, which are elements of `F`, into its children first.
     pub(crate) fn free_last_ref<F: mavros_artifacts::MavrosField>(self, vm: &mut VM) {
-        let mut queue = VecDeque::<BoxedValue>::new();
-        queue.push_back(self);
-        while let Some(item) = queue.pop_front() {
+        // The VM lends its worklist, so that a free does not allocate one.
+        let mut queue = std::mem::take(&mut vm.free_worklist);
+        queue.push(self);
+        while let Some(item) = queue.pop() {
             let rc = item.rc();
             let rc_val = unsafe { *rc };
             if rc_val == 1 {
@@ -348,7 +398,7 @@ impl BoxedValue {
                     DataType::BoxedArray => {
                         for i in 0..layout.array_size() {
                             let elem = unsafe { *(item.array_idx(i, 1) as *mut BoxedValue) };
-                            queue.push_back(elem);
+                            queue.push(elem);
                         }
                         item.free(vm);
                     }
@@ -356,7 +406,7 @@ impl BoxedValue {
                         if layout.ref_cell_elem_is_refcounted() {
                             let elem = unsafe { *(item.data() as *mut BoxedValue) };
                             if !elem.0.is_null() {
-                                queue.push_back(elem);
+                                queue.push(elem);
                             }
                         }
                         item.free(vm);
@@ -375,8 +425,8 @@ impl BoxedValue {
                         ad_sum.b.bump_da(ad_sum.da, vm);
                         ad_sum.b.bump_db(ad_sum.db, vm);
                         ad_sum.b.bump_dc(ad_sum.dc, vm);
-                        queue.push_back(ad_sum.a);
-                        queue.push_back(ad_sum.b);
+                        queue.push(ad_sum.a);
+                        queue.push(ad_sum.b);
                         item.free(vm);
                     }
                     DataType::ADMulConst => {
@@ -390,16 +440,18 @@ impl BoxedValue {
                         ad_mul_const
                             .value
                             .bump_dc(ad_mul_const.dc * ad_mul_const.coeff, vm);
-                        queue.push_back(ad_mul_const.value);
+                        queue.push(ad_mul_const.value);
                         item.free(vm);
                     }
                 }
             } else {
+                assert_ne!(rc_val, 0, "a freed value was released again");
                 unsafe {
                     *rc -= 1;
                 }
             }
         }
+        vm.free_worklist = queue;
         // let rc = self.rc();
         // let rc_val = unsafe { *rc };
         // // println!("dec_array_rc from {} at {:?}", unsafe { *rc }, self.0);
@@ -491,5 +543,32 @@ impl BoxedValue {
             }
         }
         new_array
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_freed_block_is_handed_out_again_for_its_size() {
+        let mut pool = BlockPool::new();
+        let block = pool.alloc(8);
+        pool.free(block, 8);
+
+        let other_size = pool.alloc(9);
+        assert_ne!(other_size, block);
+        assert_eq!(pool.alloc(8), block);
+
+        pool.free(other_size, 9);
+        pool.free(block, 8);
+    }
+
+    #[test]
+    fn a_block_past_the_pooled_sizes_is_not_kept() {
+        let mut pool = BlockPool::new();
+        let block = pool.alloc(BlockPool::SIZES);
+        pool.free(block, BlockPool::SIZES);
+        assert!(pool.free.iter().all(Vec::is_empty));
     }
 }
