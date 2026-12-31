@@ -449,7 +449,7 @@ mod tests {
         passes::shared::limbs::widest_cell_sum_bits,
         ssa::{
             Terminator,
-            hlssa::{BinaryArithOpKind, CmpKind, LookupTarget},
+            hlssa::{BinaryArithOpKind, CastTarget, CmpKind, LookupTarget},
         },
     };
     use mavros_artifacts::FieldConfig;
@@ -516,6 +516,74 @@ mod tests {
             .run(&mut ssa, &AnalysisStore::new())
             .unwrap();
         (ssa, op)
+    }
+
+    /// `main(guard: WitnessOf<u1>, lhs, rhs: WitnessOf<int(operand_bits)>)` returning the guarded
+    /// int32 `kind` of the two operands, through the integer lowerings alone: how many lookups and
+    /// how many products it lowers to.
+    fn guarded_int32_costs(kind: BinaryArithOpKind, operand_bits: usize) -> (usize, usize) {
+        let mut ssa = HLSSA::with_main(FieldConfig::goldilocks(), "main".to_string());
+        let [guard, lhs, rhs, wide_lhs, wide_rhs, result] =
+            std::array::from_fn(|_| ssa.fresh_value());
+        let function = ssa.get_unique_entrypoint_mut();
+        let entry = function.get_entry_mut();
+        entry.push_parameter(guard, Type::witness_of(Type::int(1)));
+        for value in [lhs, rhs] {
+            entry.push_parameter(value, Type::witness_of(Type::int(operand_bits)));
+        }
+        for (result, value) in [(wide_lhs, lhs), (wide_rhs, rhs)] {
+            entry.push_test_instruction(OpCode::Cast {
+                result,
+                value,
+                target: CastTarget::Int(32),
+            });
+        }
+        entry.push_test_instruction(OpCode::Guard {
+            condition: guard,
+            inner: Box::new(OpCode::BinaryArithOp {
+                kind,
+                result,
+                lhs: wide_lhs,
+                rhs: wide_rhs,
+            }),
+        });
+        function.add_return_type(Type::witness_of(Type::int(32)));
+        function
+            .get_entry_mut()
+            .set_terminator(Terminator::Return(vec![result]));
+
+        InstructionLowering::witness_integer_ops()
+            .run(&mut ssa, &AnalysisStore::new())
+            .unwrap();
+        let count = |wanted: fn(&OpCode) -> bool| {
+            ssa.get_unique_entrypoint()
+                .get_entry()
+                .get_instructions()
+                .filter(|op| wanted(op))
+                .count()
+        };
+        (
+            count(|op| matches!(op, OpCode::Lookup { .. })),
+            count(|op| {
+                matches!(
+                    op,
+                    OpCode::BinaryArithOp {
+                        kind: BinaryArithOpKind::UMul,
+                        ..
+                    }
+                )
+            }),
+        )
+    }
+
+    /// Two bytes cannot overflow an int32, so their guarded sum or product is left as computed. Two
+    /// int32 can: that result is range-checked under the guard and multiplied by it.
+    #[test]
+    fn a_guarded_result_is_checked_and_zeroed_only_where_it_can_overflow() {
+        for (kind, products) in [(BinaryArithOpKind::UAdd, 0), (BinaryArithOpKind::UMul, 1)] {
+            assert_eq!(guarded_int32_costs(kind, 8), (0, products), "{kind:?}");
+            assert_eq!(guarded_int32_costs(kind, 32), (1, products + 1), "{kind:?}");
+        }
     }
 
     fn past_the_bn254_cell() -> usize {

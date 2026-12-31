@@ -8,10 +8,13 @@ use crate::{
             flow_analysis::FlowAnalysis,
             types::{FunctionTypeInfo, Types, pool_constant_types},
             value_definitions::{FunctionValueDefinitions, ValueDefinition},
+            value_range_analysis::field_modulus,
         },
         pass_manager::{AnalysisId, AnalysisStore, Pass, PassResult},
         passes::shared::{
-            limbs::widest_injective_int_bits,
+            limbs::{
+                single_cell_division_fits_modulus, widest_cell_sum_bits, widest_injective_int_bits,
+            },
             value_replacements::{ReplaceScope, ValueReplacements},
         },
         ssa::{
@@ -24,6 +27,7 @@ use crate::{
         },
     },
 };
+use mavros_int_semantics::IntBits;
 
 pub struct Simplifier<R: PipelineSimplifier = R1csRules> {
     max_iterations: usize,
@@ -60,7 +64,7 @@ impl PipelineSimplifier for R1csRules {
 pub struct WitgenRules;
 
 impl PipelineSimplifier for WitgenRules {
-    /// Remove Int(w) -> Field -> Int(w) roundtrips when Field holds Int(w) injectively.
+    /// Rewrites a cast of a field value to an integer by how that value was made.
     fn try_rewrite(
         &self,
         instruction: &OpCode,
@@ -76,7 +80,85 @@ impl PipelineSimplifier for WitgenRules {
         else {
             return None;
         };
-        let Some(ValueDefinition::Instruction(
+        match defs.get_definition(*value)? {
+            // Remove Int(w) -> Field -> Int(w) roundtrips when Field holds Int(w) injectively.
+            ValueDefinition::Instruction(
+                _,
+                _,
+                OpCode::Cast {
+                    result: _,
+                    value: inner,
+                    target: CastTarget::Field,
+                },
+            ) => {
+                let held = *bits <= widest_injective_int_bits(fb.field())
+                    && is_int_of(types, *inner, *bits);
+                held.then_some(Rewrite::Alias {
+                    result: *result,
+                    target: *inner,
+                })
+            }
+            // A field sum or product of two Int(w) that cannot reach the modulus is exact, and
+            // the cast keeps its low `w` bits: what the integer operation, which wraps here, gives.
+            ValueDefinition::Instruction(
+                _,
+                _,
+                OpCode::BinaryArithOp {
+                    kind,
+                    result: _,
+                    lhs,
+                    rhs,
+                },
+            ) => {
+                let exact = match kind {
+                    BinaryArithOpKind::UAdd => *bits <= widest_cell_sum_bits(fb.field()),
+                    // The bound of a division's `q·d + r`, which is above any product.
+                    BinaryArithOpKind::UMul => {
+                        single_cell_division_fits_modulus(&field_modulus(fb.field()), *bits)
+                    }
+                    _ => false,
+                };
+                if !exact {
+                    return None;
+                }
+                let lhs = int_of_field_operand(*lhs, *bits, defs, types, fb)?;
+                let rhs = int_of_field_operand(*rhs, *bits, defs, types, fb)?;
+                Some(Rewrite::Replace(vec![OpCode::BinaryArithOp {
+                    kind: *kind,
+                    result: *result,
+                    lhs,
+                    rhs,
+                }]))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn is_int_of(types: &FunctionTypeInfo, value: ValueId, bits: usize) -> bool {
+    matches!(
+        types.get_value_type(value).peel_witness().expr,
+        TypeExpr::Int(value_bits) if value_bits == bits
+    )
+}
+
+/// The `Int(bits)` that the field value `operand` was cast from, or is as a constant.
+fn int_of_field_operand(
+    operand: ValueId,
+    bits: usize,
+    defs: &FunctionValueDefinitions,
+    types: &FunctionTypeInfo,
+    fb: &mut HLFunctionBuilder<'_>,
+) -> Option<ValueId> {
+    if let Some(Constant::Field(element)) = fb.ssa.get_const(operand).as_deref() {
+        let limbs = element.canonical_limbs();
+        return IntBits::field_limbs_fit(&limbs, bits).then(|| {
+            fb.ssa
+                .add_const(Constant::Int(IntBits::from_field_limbs(&limbs, bits)))
+        });
+    }
+    match defs.get_definition(operand)? {
+        ValueDefinition::Instruction(
             _,
             _,
             OpCode::Cast {
@@ -84,19 +166,8 @@ impl PipelineSimplifier for WitgenRules {
                 value: inner,
                 target: CastTarget::Field,
             },
-        )) = defs.get_definition(*value)
-        else {
-            return None;
-        };
-        let held = *bits <= widest_injective_int_bits(fb.field())
-            && matches!(
-                types.get_value_type(*inner).peel_witness().expr,
-                TypeExpr::Int(inner_bits) if inner_bits == *bits
-            );
-        held.then_some(Rewrite::Alias {
-            result: *result,
-            target: *inner,
-        })
+        ) if is_int_of(types, *inner, bits) => Some(*inner),
+        _ => None,
     }
 }
 
@@ -885,6 +956,104 @@ mod tests {
         assert!(
             matches!(entry.get_terminator(), Some(Terminator::Return(values)) if values == &vec![outer])
         );
+    }
+
+    /// Whether the witgen simplifier turns `((x as Field) <kind> rhs) as int(bits)` into the integer
+    /// `kind` of `x: int(operand_bits)` and `rhs`: the field constant `constant`, or else
+    /// `y as Field` for a second parameter `y`.
+    fn field_arith_becomes_integer(
+        operand_bits: usize,
+        bits: usize,
+        kind: BinaryArithOpKind,
+        constant: Option<u64>,
+    ) -> bool {
+        let mut ssa = HLSSA::with_main(FieldConfig::goldilocks(), "main".to_string());
+        let main = ssa.get_unique_entrypoint_id();
+        let [x, y, x_field, y_field, wide, result] = std::array::from_fn(|_| ssa.fresh_value());
+        let rhs = match constant {
+            Some(value) => ssa.add_const(Constant::Field(ssa.field().constant(value))),
+            None => y_field,
+        };
+        HLSSABuilder::new(&mut ssa).modify_function(main, |fb| {
+            fb.function.add_return_type(Type::int(bits));
+            let entry = fb.function.get_entry_id();
+            for parameter in [x, y] {
+                fb.function
+                    .get_block_mut(entry)
+                    .push_parameter(parameter, Type::int(operand_bits));
+            }
+            let mut block = fb.test_block(entry);
+            for (result, value) in [(x_field, x), (y_field, y)] {
+                block.emit(OpCode::Cast {
+                    result,
+                    value,
+                    target: CastTarget::Field,
+                });
+            }
+            block.emit(OpCode::BinaryArithOp {
+                kind,
+                result: wide,
+                lhs: x_field,
+                rhs,
+            });
+            block.emit(OpCode::Cast {
+                result,
+                value: wide,
+                target: CastTarget::Int(bits),
+            });
+            block.terminate_return(vec![result]);
+        });
+
+        let flow = FlowAnalysis::run(&ssa);
+        Simplifier::witgen().do_run(&mut ssa, &flow);
+
+        let function = ssa.get_function(main);
+        let entry = function.get_block(function.get_entry_id());
+        entry.get_instructions().any(|op| {
+            matches!(
+                op,
+                OpCode::BinaryArithOp { kind: lowered, result: defined, lhs, rhs }
+                    if *lowered == kind
+                        && *defined == result
+                        && *lhs == x
+                        && (constant.is_some() || *rhs == y)
+            )
+        })
+    }
+
+    #[test]
+    fn a_field_sum_or_product_of_integers_cast_back_is_the_integer_operation() {
+        for (bits, kind, constant) in [
+            // The widest of each on Goldilocks.
+            (62, BinaryArithOpKind::UAdd, None),
+            (32, BinaryArithOpKind::UMul, None),
+            (8, BinaryArithOpKind::UMul, Some(255)),
+        ] {
+            assert!(
+                field_arith_becomes_integer(bits, bits, kind, constant),
+                "{kind:?} at {bits} bits"
+            );
+        }
+    }
+
+    #[test]
+    fn a_field_result_that_differs_from_the_integer_one_stays_a_field_result() {
+        for (operand_bits, bits, kind, constant) in [
+            // Past the modulus on Goldilocks.
+            (63, 63, BinaryArithOpKind::UAdd, None),
+            (33, 33, BinaryArithOpKind::UMul, None),
+            // A borrow is `p - d`.
+            (32, 32, BinaryArithOpKind::USub, None),
+            // Narrower operands would wrap at their own width.
+            (8, 32, BinaryArithOpKind::UAdd, None),
+            // A constant that is no `int8`.
+            (8, 8, BinaryArithOpKind::UMul, Some(258)),
+        ] {
+            assert!(
+                !field_arith_becomes_integer(operand_bits, bits, kind, constant),
+                "{kind:?} at {bits} bits"
+            );
+        }
     }
 
     /// An integer's `0 - x` traps for any `x` but zero, so `0 - (0 - x)` keeps both subtractions.

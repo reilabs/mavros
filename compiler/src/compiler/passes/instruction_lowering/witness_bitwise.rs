@@ -885,8 +885,9 @@ fn wrap_shifted_product(
 
     // Unguarded on purpose: an honest product is in range on every path. `factor` is at most
     // `2^(bits - 1)`, and an honest `lhs` is within its width even where its guard is off, since a
-    // guarded lowering either zeroes its result (`guarded_or_zero_field`) or answers with an
-    // in-range hint, as a guarded spread or limbed division does.
+    // guarded lowering either zeroes its result (`guarded_or_zero_field`), leaves a sum, difference
+    // or product proven to fit, or answers with an in-range hint, as a guarded spread or limbed
+    // division does.
     b.rangecheck(discarded, discarded_bits);
 
     let two_pow_bits = b.field_const(b.field().two_pow(bits));

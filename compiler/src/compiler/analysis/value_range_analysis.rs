@@ -1997,9 +1997,9 @@ fn guard_may_produce_zero(inner: &OpCode, types: &FunctionTypeInfo) -> bool {
 /// `WideWitnessInts::shift_amount` for a witnessed amount. A single-cell `>>` answers zero instead,
 /// and a pure amount is never zeroed.
 ///
-/// The operand can lie outside the computed range of a shift whose amount excludes zero. A consumer
-/// sizing an every-path check from that range would reject an honest run that skips the branch.
-/// No consumer does, so only `a_guarded_witness_shift_can_produce_its_operand` pins this.
+/// The operand can lie outside the computed range of a shift whose amount excludes zero, and a
+/// consumer trusting that range on every path would then reject an honest run that skips the
+/// branch. `LowerWitnessIntegerArithOps` is one: it leaves a result proven to fit unguarded.
 fn shift_passing_its_operand_through(inner: &OpCode, types: &FunctionTypeInfo) -> Option<ValueId> {
     match inner {
         OpCode::BinaryArithOp { kind, lhs, rhs, .. }
