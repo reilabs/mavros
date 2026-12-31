@@ -172,11 +172,15 @@ impl LowerWitnessIntegerArithOps {
             ArithGroup::Sub => context.urange(lhs).sub(&context.urange(rhs)),
             _ => ice_unreachable!(),
         };
-        if !range.proves_fits_in_unsigned_bits(bits) {
+        // A result proven to fit cannot fail, so it needs no guard. Where the guard is off it is
+        // left as computed: in range, but not zero.
+        let value = if range.proves_fits_in_unsigned_bits(bits) {
+            value
+        } else {
             let rc_bits = narrow_rangecheck_width(&range, bits);
             guarded_rangecheck(b, value, rc_bits, guard);
-        }
-        let value = guarded_or_zero_field(b, value, guard);
+            guarded_or_zero_field(b, value, guard)
+        };
         b.emit(OpCode::Cast {
             result,
             value,
@@ -261,11 +265,13 @@ impl LowerWitnessIntegerArithOps {
         let lhs_field = b.cast_to_field(lhs);
         let rhs_field = b.cast_to_field(rhs);
         let value = b.umul(lhs_field, rhs_field);
-        if !product_range.proves_fits_in_unsigned_bits(bits) {
+        let value = if product_range.proves_fits_in_unsigned_bits(bits) {
+            value
+        } else {
             let rc_bits = narrow_rangecheck_width(&product_range, bits);
             guarded_rangecheck(b, value, rc_bits, guard);
-        }
-        let value = guarded_or_zero_field(b, value, guard);
+            guarded_or_zero_field(b, value, guard)
+        };
         b.emit(OpCode::Cast {
             result,
             value,

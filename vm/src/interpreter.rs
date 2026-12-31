@@ -1,7 +1,4 @@
-use std::{
-    alloc::{self, Layout},
-    mem::{self, size_of},
-};
+use std::mem::{self, size_of};
 
 use tracing::instrument;
 
@@ -92,8 +89,7 @@ impl Frame {
     /// Pushes a new frame onto the stack with the provided `size` and the given `parent`.
     pub fn push(size: u64, parent: Frame, vm: &mut VM) -> Self {
         unsafe {
-            let layout = Layout::array::<u64>(size as usize + 2).unwrap();
-            let data = alloc::alloc(layout) as *mut u64;
+            let data = vm.blocks.alloc(size as usize + 2);
             *data = size;
 
             // This punning is safe by the assertion above.
@@ -115,10 +111,7 @@ impl Frame {
             let real_data = self.data.offset(-2);
             let parent_data = *real_data.offset(1) as *mut u64;
             let size = *real_data;
-            alloc::dealloc(
-                real_data as *mut u8,
-                Layout::array::<u64>(size as usize + 2).unwrap(),
-            );
+            vm.blocks.free(real_data, size as usize + 2);
             vm.allocation_instrumenter
                 .free(AllocationType::Stack, size as usize + 2);
             Frame { data: parent_data }

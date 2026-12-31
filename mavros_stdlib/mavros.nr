@@ -20,7 +20,7 @@ pub fn spread<let N: u32>(value: u32) -> u64 {
 }
 
 #[foreign(unspread_inner)]
-fn unspread_inner(value: u64, bits: u32) -> (u32, u32) {}
+fn unspread_inner<T, H>(value: T, bits: u32) -> (H, H) {}
 
 /// Splits the low `2N` bits of `value` into its odd-indexed and even-indexed bits, each an `N`-bit
 /// stream: `unspread::<N>(spread::<N>(x))` is `(0, x)`. `N` is 1 to 32.
@@ -30,6 +30,16 @@ fn unspread_inner(value: u64, bits: u32) -> (u32, u32) {}
 pub fn unspread<let N: u32>(value: u64) -> (u32, u32) {
     unspread_inner(value, N)
 }
+
+/// [`unspread`] of an integer `T`, whose halves `H` are half its width.
+pub(crate) fn unspread_any<T, H, let N: u32>(value: T) -> (H, H) {
+    unspread_inner(value, N)
+}
+
+/// The low `N` bits of the integer `value`, least significant first. On a witness, a set bit
+/// above them fails the proof.
+#[builtin(to_le_bits)]
+pub(crate) fn to_le_bits<T, let N: u32>(value: T) -> [bool; N] {}
 
 pub mod replacements;
 pub mod vendor;

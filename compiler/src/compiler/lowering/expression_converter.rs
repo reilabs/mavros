@@ -2245,11 +2245,17 @@ impl<'a> ExpressionConverter<'a> {
             }
             "unspread_inner" => {
                 let bits = Self::extract_const_u32(&call.arguments[1]);
-                // `N` is the width of each half, so twice it is read of the `u64`.
-                if !(1..=32).contains(&bits) {
+                let width = match Self::expression_type(&call.arguments[0]) {
+                    AstType::Integer(_, bit_size) => bit_size,
+                    other => ice!("unspread of a non-integer {other:?}"),
+                };
+                // `N` is the width of each half, so twice it is read of the operand.
+                let half = width / 2;
+                if !(1..=half).contains(&bits) {
                     self.reject_unsupported(
                         format!(
-                            "`unspread::<{bits}>` must take halves of 1..=32 bits of its `u64`"
+                            "`unspread::<{bits}>` must take halves of 1..={half} bits of its \
+                             `u{width}`"
                         ),
                         Some(call.location),
                     );
@@ -2259,7 +2265,8 @@ impl<'a> ExpressionConverter<'a> {
                 let value = self.convert_expression(&call.arguments[0], b).unwrap();
                 let result = self.emit_located(b, Some(call.location), |e| {
                     let (odd, even) = e.unspread(value, 2 * bits as usize);
-                    e.mk_tuple(vec![odd, even], vec![Type::int(32), Type::int(32)])
+                    let half = Type::int(half as usize);
+                    e.mk_tuple(vec![odd, even], vec![half.clone(), half])
                 });
                 Some(result)
             }
